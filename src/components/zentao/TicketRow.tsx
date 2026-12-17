@@ -1,0 +1,209 @@
+/**
+ * 两个禅道入口的列表行。网页详情交由后端重建 URL，复制仍使用列表返回的原始地址。
+ * @author ahui
+ */
+import { Checkbox } from "../ui/checkbox";
+import type { TicketAction } from "./TicketPrompt";
+import * as Menu from "@radix-ui/react-context-menu";
+import {
+  CheckSquare,
+  ExternalLink,
+  Square,
+  ClipboardCopy,
+  Hash,
+  Text,
+  Layers3,
+  MessageSquarePlus,
+  ListFilter,
+  Link2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { HoverTip, IconButton } from "../ui/HoverTip";
+import { desktop } from "../../hooks/useZentao";
+import { names, statusLabel, type Ticket } from "../../lib/zentao";
+
+interface Props {
+  ticket: Ticket;
+  generation: number;
+  checked: boolean;
+  disabled: boolean;
+  run: (action: TicketAction) => void;
+  hint: string;
+  toggle: (checked: boolean) => void;
+}
+
+const opening = new Set<string>();
+/** 仅传递已授权的代次、类型与编号给 Rust，连续激活同一工单不重复唤起浏览器。 */
+export async function openTicket(t: Ticket, generation: number) {
+  if (opening.has(t.link)) return;
+  opening.add(t.link);
+  try {
+    await desktop("open_link", { target: t.kind, id: t.id, generation });
+  } catch {
+    toast.error("无法打开详情，请检查默认浏览器和登录状态，或复制链接");
+  } finally {
+    opening.delete(t.link);
+  }
+}
+/** 只有完成的提示词进入历史，工单链接和编号只写剪贴板。 */
+export async function copyTicketText(value: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success("已复制" + label);
+  } catch {
+    toast.error("复制失败，请检查剪贴板权限");
+  }
+}
+
+/** 标题、状态、项目均作为纯文本展示。窄窗口仅压缩标题列，其他列按内容保留可辨认的宽度。 */
+export function TicketRow({
+  ticket: t,
+  generation,
+  checked,
+  toggle,
+  disabled,
+  run,
+  hint,
+}: Props) {
+  const scope = [
+    ...new Set([t.project, t.product, t.execution].filter(Boolean)),
+  ].join(" / ");
+  const status = statusLabel(t);
+  const details = [
+    names[t.kind] + " #" + t.id + " · " + t.title,
+    scope,
+    [t.priority && "P" + t.priority, status, t.deadline]
+      .filter(Boolean)
+      .join(" · "),
+    "点击在默认浏览器打开",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const open = () => openTicket(t, generation);
+  const copy = () => copyTicketText(t.link, "链接");
+  return (
+    <Menu.Root>
+      <Menu.Trigger asChild>
+        <div className="ticket" data-checked={checked}>
+          <Checkbox
+            aria-label={"选择 #" + t.id}
+            checked={checked}
+            disabled={!checked && disabled}
+            onChange={(event) => toggle(event.target.checked)}
+          />
+          <HoverTip content={details} delay={320}>
+            <button
+              type="button"
+              className="ticket-link"
+              onClick={open}
+              aria-label={
+                "在浏览器打开" + names[t.kind] + " #" + t.id + " " + t.title
+              }
+            >
+              <strong className="flex items-center gap-2">
+                <span className="accent shrink-0">#{t.id}</span>
+                <span className="truncate">{t.title}</span>
+                <ExternalLink />
+              </strong>
+              <span className="block truncate muted text-caption">
+                {t.warning ? (
+                  <span className="danger">{t.warning} · </span>
+                ) : null}
+                {scope || "—"}
+              </span>
+            </button>
+          </HoverTip>
+          <span className="accent text-caption">
+            {t.priority ? "P" + t.priority : "—"}
+          </span>
+          <HoverTip content={status} overflowOnly>
+            <span className="truncate muted">{status}</span>
+          </HoverTip>
+          <small className="muted">{t.deadline || "—"}</small>
+          <IconButton title="复制链接" onClick={copy}>
+            <Link2 />
+          </IconButton>
+          <HoverTip side="left" content={hint}>
+            <button
+              type="button"
+              className="icon ticket-copy"
+              disabled={disabled}
+              aria-label={"复制" + names[t.kind] + " #" + t.id + " 提示词"}
+              onClick={() => run("copy")}
+            >
+              <ClipboardCopy />
+            </button>
+          </HoverTip>
+          <IconButton
+            title="选择使用场景"
+            disabled={disabled}
+            onClick={() => run("scene")}
+          >
+            <ListFilter />
+          </IconButton>
+        </div>
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content
+          className="menu ticket-menu"
+          aria-label={"工单 #" + t.id}
+          collisionPadding={8}
+        >
+          <Menu.Label className="ticket-caption muted text-caption">
+            {names[t.kind]} #{t.id} · {t.title}
+            {scope && <span className="block mt-1">{scope}</span>}
+          </Menu.Label>
+          <Menu.Separator className="menu-separator" />
+          <Menu.Item
+            disabled={!checked && disabled}
+            onSelect={() => toggle(!checked)}
+          >
+            {checked ? <CheckSquare /> : <Square />}
+            {checked ? "取消选择" : "选择此项"}
+          </Menu.Item>
+          <Menu.Item disabled={disabled} onSelect={() => run("copy")}>
+            <ClipboardCopy />
+            使用默认场景复制提示词
+          </Menu.Item>
+          <Menu.Item disabled={disabled} onSelect={() => run("scene")}>
+            <ListFilter />
+            选择其他使用场景
+          </Menu.Item>
+          <Menu.Item disabled={disabled} onSelect={() => run("add")}>
+            <Layers3 />
+            套用场景到工作台
+          </Menu.Item>
+          <Menu.Item disabled={disabled} onSelect={() => run("associate")}>
+            <Link2 />
+            仅关联到工作台预览
+          </Menu.Item>
+          <Menu.Item disabled={disabled} onSelect={() => run("note")}>
+            <MessageSquarePlus />
+            填写单项说明
+          </Menu.Item>
+          <Menu.Separator className="menu-separator" />
+          <Menu.Item onSelect={open}>
+            <ExternalLink />
+            在默认浏览器打开
+          </Menu.Item>
+          <Menu.Item onSelect={copy}>
+            <Link2 />
+            复制链接
+          </Menu.Item>
+          <Menu.Item onSelect={() => copyTicketText(String(t.id), "编号")}>
+            <Hash />
+            复制编号
+          </Menu.Item>
+          <Menu.Item
+            onSelect={() =>
+              copyTicketText("#" + t.id + " " + t.title, "编号及标题")
+            }
+          >
+            <Text />
+            复制编号及标题
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}

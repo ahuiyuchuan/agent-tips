@@ -1,0 +1,272 @@
+/** 设置分组、关于页和响应式列表布局。@author ahui */
+.settings nav .nav {
+  margin: 0;
+}
+.settings .scroll.grow {
+  scrollbar-gutter: stable;
+}
+.settings-caption,
+.version {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-3);
+  padding: 11px 8px 3px;
+}
+.version {
+  margin-top: auto;
+  padding-bottom: 5px;
+}
+.new-dot {
+  width: 6px;
+  height: 6px;
+  background: #16a34a;
+  border-radius: 50%;
+  margin-left: auto;
+}
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+  width: min(760px, 100%);
+  margin: 0 auto;
+  padding: 24px;
+}
+.settings-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  overflow: hidden;
+  background: var(--bg-card);
+}
+.settings-card > * {
+  min-width: 0;
+  padding: var(--panel-inset) 16px;
+  overflow-wrap: anywhere;
+}
+.settings-card > .buttons {
+  gap: var(--panel-gap);
+  flex-wrap: wrap;
+}
+.setting-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.settings-card p.muted {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.settings-card > * + * {
+  border-top: 1px solid var(--border);
+}
+.setting-row,
+.setting-stack {
+  display: flex;
+  min-width: 0;
+  gap: 12px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.setting-stack {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 12px;
+}
+.setting-stack > .setting-row {
+  padding: 0;
+}
+.setting-row img {
+  border-radius: 8px;
+  margin-right: 4px;
+}
+.setting-row.links {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.setting-row.links .btn,
+.star-strip .btn,
+.settings-card .btn {
+  height: var(--control-sm);
+  padding: 0 12px;
+}
+.setting-row.links .btn,
+.star-strip .btn {
+  background: var(--bg-app);
+}
+.setting-row.links svg.lucide,
+.star-strip .btn svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.star-strip {
+  background: var(--action-soft);
+  padding: 14px 12px 14px 20px;
+  gap: 10px;
+}
+.star-strip > svg.lucide {
+  width: 20px;
+  height: 20px;
+  color: #f59e0b;
+}
+.settings .nav svg.lucide {
+  width: 17px;
+  height: 17px;
+}
+.settings .nav {
+  gap: 9px;
+}
+
+/* 滚动容器为规则表单底部操作预留高度，键盘聚焦和保存失败定位都不会落在遮挡区。 */
+.settings .scroll.grow:has(.settings-footer) {
+  scroll-padding-block: 40px 64px;
+}
+.settings-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--bg-app);
+}
+.settings-card.rules {
+  overflow: clip;
+}
+.setting-rule-fields {
+  display: grid;
+  grid-template-columns:
+    auto minmax(112px, 0.7fr) minmax(0, 1fr) minmax(0, 1fr)
+    28px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.setting-rule-mappings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.setting-rule-mappings > label {
+  min-width: 0;
+}
+.setting-materials {
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.setting-materials-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding-bottom: 8px;
+}
+.setting-materials-head > div {
+  min-width: 0;
+}
+.setting-materials .material-row {
+  padding: 8px 0;
+}
+.setting-stack .notice {
+  color: var(--danger);
+}
+.setting-row input[type="url"] {
+  font-family: Consolas, monospace;
+}
+@media (max-width: 620px) {
+  .settings-content {
+    padding: 16px;
+  }
+  .setting-rule-fields {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 28px;
+  }
+  .setting-rule-fields > :nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .setting-rule-fields > :nth-child(2) {
+    grid-column: 2 / 4;
+    grid-row: 1;
+  }
+  .setting-rule-fields > :nth-child(3) {
+    grid-column: 1 / 3;
+    grid-row: 2;
+  }
+  .setting-rule-fields > :nth-child(4) {
+    grid-column: 3 / 5;
+    grid-row: 2;
+  }
+  .setting-rule-fields > :nth-child(5) {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .setting-rule-mappings {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .setting-materials-head {
+    align-items: flex-start;
+  }
+}
+
+/* 授权只对本次登录有效，与长期偏好分行；长说明沿文字左边界换行。 */
+.setting-stack .notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+  border-radius: var(--r-control);
+  font-size: 12px;
+  line-height: 18px;
+}
+.setting-stack .notice .ui-checkbox {
+  align-self: center;
+}
+.setting-row > *,
+.setting-stack > *,
+.material-row > *,
+.setting-rule-fields > * {
+  min-width: 0;
+}
+.setting-row > .ui-switch {
+  min-width: 30px;
+}
+.setting-rule-fields,
+.material-row {
+  align-items: end;
+}
+.setting-rule-fields > .ui-switch {
+  margin-block: 7px;
+}
+.setting-rule-fields > .icon,
+.material-row > .icon {
+  margin-bottom: 2px;
+}
+.material-value-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.material-value-control .field {
+  min-width: 0;
+  flex: 1;
+}
+.material-value-control .icon {
+  flex: none;
+}
+.setting-stack .field-name {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.settings-card .setting-row > label[for],
+.setting-stack label[for^="pref-"] {
+  cursor: pointer;
+}
+.setting-row .server-field {
+  flex: 1 1 270px;
+}

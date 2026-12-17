@@ -1,0 +1,33 @@
+[package]
+name = "agent-tips"
+version = "0.1.0"
+authors = ["ahui"]
+license = "GPL-3.0-or-later"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = [] }
+tauri-plugin-single-instance = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 禅道仅用 HTTPS/HTTP JSON，禁用自动 Cookie、重定向和非必要的传输功能。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+keyring = { version = "3", features = ["windows-native"] }
+tokio = { version = "1", features = ["macros"] }
+tokio-util = "0.7"
+zeroize = "1"
+url = "2"
+semver = "1"
+tauri-plugin-global-shortcut = "=2.2.0"
+
+# 与 Tauri 共享 Windows SDK 绑定。ShellExecuteExW 的类型依赖 Registry 特性，应用不直接读写注册表。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Registry", "Win32_Storage_FileSystem"] }
+
+# 通过 Tauri CLI 打包时使用嵌入页面，开发时保持 Vite 热更新。
+[features]
+custom-protocol = ["tauri/custom-protocol"]
