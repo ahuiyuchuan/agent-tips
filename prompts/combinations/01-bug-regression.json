@@ -1,0 +1,13 @@
+{
+  "id": "690aa2b1-cdde-4bb8-98be-7ecdacfc7110",
+  "name": "线上 Bug 定位与回归",
+  "category": "Bug",
+  "description": "先保留复现证据，再做最小修复并复查重复触发与事务边界。",
+  "tags": ["定位", "修复", "回归"],
+  "author": "ahui",
+  "ids": [
+    "fc9f0fee-59e3-4608-b6dc-b341ab4eb345",
+    "dc2484cf-a787-4dea-acd3-66997f753e52",
+    "9f8ff85b-75dc-4d03-ae14-2f8178486455"
+  ]
+}

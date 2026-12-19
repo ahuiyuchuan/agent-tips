@@ -1,0 +1,19 @@
+# @author ahui
+name: 软件功能建议
+description: 讨论当前工作流程中的问题及需要改进的交互。
+title: "[建议] "
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: 当前的操作流程
+      description: 描述实际场景、操作步骤及遇到的不便，请勿提供敏感资料。
+    validations:
+      required: true
+  - type: textarea
+    id: expectation
+    attributes:
+      label: 希望达到的效果
+      description: 说明期望的操作和结果，以及现有方式无法满足的原因。
+    validations:
+      required: true

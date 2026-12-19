@@ -1,0 +1,67 @@
+/** 本机副本沿用设置卡片与按钮尺寸，窄窗口下优先换行，路径只在用户展开后显示多行。@author ahui */
+.settings .backup-path {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: Consolas, monospace;
+  user-select: text;
+}
+.backup-path:hover {
+  color: var(--text-1);
+}
+.backup-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  gap: var(--panel-inset);
+}
+.backup-options > div {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 6px;
+}
+.backup-options .field-name {
+  align-self: center;
+}
+.backup-options .select-trigger {
+  min-width: 0;
+  width: 100%;
+}
+.backup-list {
+  max-height: min(14rem, 50dvh);
+  margin-top: var(--panel-gap);
+}
+.backup-list .backup-item {
+  padding: 8px 12px;
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+  flex-wrap: wrap;
+  gap: var(--panel-gap);
+}
+.backup-item + .backup-item {
+  margin-top: 6px;
+}
+.backup-item .grow {
+  flex: 1 1 168px;
+}
+.backup-item > :last-child {
+  margin-left: auto;
+}
+.backup-item .truncate:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* 持久提示与创建失败分开，窄屏让操作自然换行，避免挤压风险说明。 */
+.backup-warning {
+  padding: 10px 14px;
+  border-radius: var(--r-panel);
+  background: color-mix(in srgb, var(--warning-text) 9%, var(--bg-card));
+}
+.backup-warning > svg {
+  color: var(--warning-text);
+}
+.backup-warning .grow {
+  flex: 1 1 230px;
+  overflow-wrap: anywhere;
+}

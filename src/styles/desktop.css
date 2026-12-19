@@ -1,0 +1,108 @@
+/** 主窗口、设置、Portal 共用密度与字号。窗口缩放由 WebView 处理，不在容器上叠加变换。@author ahui */
+:root {
+  --fs-badge: 11px;
+  --fs-caption: 12px;
+  --fs-body: 13px;
+  --lh-body: 20px;
+  --fs-section: 15px;
+  --lh-section: 22px;
+  --nav-height: 28px;
+  --row-height: 58px;
+}
+html[data-density="comfortable"] {
+  --fs-badge: 12px;
+  --fs-caption: 13px;
+  --fs-body: 14px;
+  --lh-body: 22px;
+  --fs-section: 16px;
+  --lh-section: 24px;
+  --control: 36px;
+  --control-sm: 32px;
+  --nav-height: 34px;
+  --row-height: 68px;
+  --panel-inset: 14px;
+  --panel-gap: 10px;
+}
+html[data-density="comfortable"] :is(.btn, .mini, .icon, .setting-row) {
+  column-gap: 8px;
+}
+html[data-density="comfortable"]
+  :is(
+    .setting-note,
+    .settings-card p.muted,
+    .muted.text-caption,
+    .hover-tip,
+    .help-card,
+    .menu,
+    .select-popup
+  ) {
+  font-size: var(--fs-caption);
+}
+html[data-density="comfortable"] :is(.setting-row, .setting-stack) {
+  row-gap: var(--panel-gap);
+}
+html[data-density="comfortable"] .side-list .combo {
+  min-height: var(--nav-height);
+}
+html[data-density="comfortable"] :is(.page-tabs, .page-tabs button) {
+  min-height: 40px;
+}
+html[data-density="comfortable"] .modal {
+  padding: 18px;
+}
+html[data-density="comfortable"] .source-panel {
+  width: min(460px, 100vw);
+}
+html[data-density="comfortable"] .settings-card > .setting-row {
+  padding-block: var(--panel-inset);
+}
+html[data-density="comfortable"] .segments button {
+  min-height: var(--control-sm);
+}
+html[data-density="comfortable"] .rail .nav {
+  height: 36px;
+}
+html.app-theme-changing * {
+  transition: none !important;
+}
+/* 暂停装饰动画，保留浮层关闭所需的卸载事件。 */
+html[data-window-hidden] :is(.animate-spin, .animate-pulse) {
+  animation-play-state: paused;
+}
+.side-bottom .nav {
+  flex: 1;
+  min-width: 0;
+}
+.change-tag {
+  padding: 2px 6px;
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+}
+.recovery-screen {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-sidebar);
+}
+.recovery-screen .settings-card {
+  width: min(520px, calc(100% - 32px));
+  margin-top: min(15vh, 100px);
+}
+@media (max-width: 810px) {
+  .settings .settings-content {
+    padding: var(--panel-inset);
+  }
+  .settings .settings-content .setting-row {
+    flex-wrap: wrap;
+  }
+  .settings .setting-row > .grow {
+    flex: 1 1 130px;
+  }
+  .settings .setting-row .filters {
+    flex-wrap: wrap;
+  }
+  .settings .settings-content .setting-row > kbd {
+    white-space: normal;
+  }
+}

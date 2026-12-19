@@ -1,0 +1,4 @@
+# MSVC 发布程序静态链接 C/C++ 运行库，避免接收方另装 VC++ Redistributable。
+# 只作用于此目标，保留 GNU 目标原有构建方式。作者 ahui。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

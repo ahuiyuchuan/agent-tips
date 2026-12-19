@@ -1,0 +1,82 @@
+# @author ahui
+# 仅读取 main 上已经合入的内容。没有发布权限的构建任务先校验，部署任务只消费本轮受信任的站点。
+name: 发布在线提示词
+on:
+  push:
+    branches: [main]
+    paths:
+      - "prompts/**"
+      - "docs/examples/**"
+      - "scripts/*catalog*.mjs"
+      - "scripts/validate-prompts.mjs"
+      - "src/data/scope.txt"
+      - "src/data/commit.txt"
+      - ".github/workflows/publish-prompts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 部署中的版本允许完成。只重跑部署任务时也要复查目录来源，避免用旧产物回退站点。
+concurrency:
+  group: publish-prompts-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: 构建并检查目录
+        run: |
+          test ! -e .build/site
+          node --test scripts/check-catalog.mjs
+          node scripts/build-catalog.mjs
+          test -s .build/site/prompts/catalog.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .build/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # 构建始终对应触发工作流的提交。此处仅查询 Git 历史，不运行仓库脚本。
+      # 允许其后无关的软件改动，拒绝目录变更后重跑旧部署或分支历史已被替换的情况。
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 确认构建仍对应正式目录
+        id: freshness
+        shell: bash
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          changes=$(git rev-list -1 "$GITHUB_SHA..HEAD" -- prompts/ docs/examples/ 'scripts/*catalog*.mjs' scripts/validate-prompts.mjs src/data/scope.txt src/data/commit.txt .github/workflows/publish-prompts.yml)
+          if [[ -n "$changes" ]]; then
+            echo "::notice::正式目录已有新提交，跳过过期部署"
+          else
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 更新正式目录
+        id: deployment
+        if: steps.freshness.outputs.current == 'true'
+        uses: actions/deploy-pages@v4

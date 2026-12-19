@@ -1,0 +1,37 @@
+[package]
+name = "agent-tips"
+version = "1.0.0"
+authors = ["ahui"]
+license = "GPL-3.0-or-later"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 在线来源可使用系统信任的企业 CA，其他服务继续只信任原有根证书。客户端不自动携带 Cookie 或跟随重定向。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
+uuid = { version = "1", features = ["v4"] }
+# 与 rustls 共用加密库，私有目录和 ETag 用凭据管理器中的独立随机密钥加密后再持久化。
+ring = "0.17"
+keyring = { version = "3", features = ["windows-native"] }
+# HTTP 仅在每次确认访问后解析一次域名，显式依赖异步 DNS 和超时能力。
+tokio = { version = "1", features = ["macros", "net", "time"] }
+tokio-util = "0.7"
+zeroize = "1"
+url = "2"
+semver = "1"
+
+# 与 Tauri 共享 Windows SDK 绑定。ShellExecuteExW 的类型依赖 Registry 特性，自启仅管理当前用户的本应用登记。
+# 按住 Ctrl 再双击 Shift 使用独立的 Windows 消息线程，仅由用户的全局搜索开关启停。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_System_Registry", "Win32_Storage_FileSystem"] }
+
+# 通过 Tauri CLI 打包时使用嵌入页面，开发时保持 Vite 热更新。
+[features]
+custom-protocol = ["tauri/custom-protocol"]
