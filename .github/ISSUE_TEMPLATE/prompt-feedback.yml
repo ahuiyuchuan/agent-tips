@@ -1,0 +1,26 @@
+# @author ahui
+name: 提示词问题或需求
+description: 反馈现有模板或组合的问题，讨论新场景。贡献正文请直接提交 PR。
+title: "[提示词] "
+body:
+  - type: input
+    id: item
+    attributes:
+      label: 条目名称或需求场景
+      description: 现有内容请注明名称、来源和版本。新需求请简述使用场景。
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 实际表现及期望
+      description: 说明具体问题、触发条件和期望结果。如需示例，请只使用虚拟数据。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开信息确认
+      options:
+        - label: 已确认反馈中没有真实工单、私有仓库地址、登录凭据或个人资料。
+          required: true

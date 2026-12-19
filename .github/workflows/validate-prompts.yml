@@ -1,0 +1,35 @@
+# @author ahui
+# 外部贡献在一次性的托管环境中校验，不使用 pull_request_target 或任何发布密钥。
+name: 校验在线提示词
+on:
+  # 作为分支保护的必需检查时，路径过滤会让纯代码 PR 一直等待。目录校验不安装项目依赖。
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-prompts-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: 检查字段、变量、敏感信息及组合依赖
+        run: node scripts/validate-prompts.mjs
+      # 网页投稿和本地提交使用同一组必需检查，教学示例只在临时库中生成。
+      - name: 复核异常输入、教程示例和目录生成一致性
+        run: node --test scripts/check-catalog.mjs
+      - name: 验证完整目录可以构建
+        run: node scripts/build-catalog.mjs
