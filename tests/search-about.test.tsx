@@ -1,0 +1,344 @@
+// @vitest-environment jsdom
+/**
+ * 使用真实搜索弹窗和更新状态，只替换桌面调用及网络边界，防止测试打开浏览器或访问发布服务。
+ * @author ahui
+ */
+import { useState } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
+import { invoke } from "@tauri-apps/api/core";
+import { version } from "../package.json";
+import { GlobalSearch } from "../src/components/GlobalSearch";
+import { About } from "../src/components/settings/About";
+import { defaults } from "../src/data/defaults";
+import { useUpdates } from "../src/hooks/useUpdates";
+import type { Prompt } from "../src/lib/prompts";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: () => true,
+}));
+const desktop = vi.mocked(invoke);
+const button = (name: string) => screen.getByRole("button", { name });
+
+beforeEach(() => {
+  desktop.mockReset().mockResolvedValue(undefined);
+  vi.stubGlobal("fetch", vi.fn());
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+/** 只在组件中保存 Star 提示偏好，避免对真实设置及持久化逻辑产生影响。 */
+function AboutPage() {
+  const [show, setShow] = useState(true);
+  return (
+    <TooltipProvider>
+      <About
+        updates={useUpdates()}
+        showStar={show}
+        dismiss={() => setShow(false)}
+      />
+    </TooltipProvider>
+  );
+}
+
+it("打开关于和关闭 Star 都不请求更新，主页只有一个，外链只传固定目标", () => {
+  render(<AboutPage />);
+  expect(screen.getByText("版本 v" + version)).toBeTruthy();
+  expect(screen.queryByText("近期更新")).toBeNull();
+  expect(button("项目主页")).toBeTruthy();
+  fireEvent.click(button("关闭提示"));
+  expect(screen.queryByText(/点个 Star/)).toBeNull();
+  expect(desktop).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const name of ["项目主页", "更新日志", "问题反馈"])
+    fireEvent.click(button(name));
+  expect(desktop.mock.calls).toEqual([
+    ["open_link", { target: "home" }],
+    ["open_link", { target: "releases" }],
+    ["open_link", { target: "issues" }],
+  ]);
+});
+
+const release = {
+  version: "1.2.3",
+  published: "2026-01-02T10:00:00Z",
+  newer: true,
+  notes: "<b>更新内容</b>",
+};
+
+it("未发布、失败重试和空白说明不显示近期更新或下载，检查期间禁用按钮", async () => {
+  desktop
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce("暂时无法检查更新")
+    .mockResolvedValueOnce({
+      ...release,
+      newer: false,
+      version,
+      notes: " \n ",
+    });
+  render(<AboutPage />);
+  for (const message of [
+    "暂未发布正式版本",
+    "暂时无法检查更新",
+    "当前已是最新版本",
+  ]) {
+    fireEvent.click(button("检查更新"));
+    expect(button("正在检查")).toHaveProperty("disabled", true);
+    await screen.findByText(message);
+    expect(button("检查更新")).toHaveProperty("disabled", false);
+    expect(screen.queryByText("近期更新")).toBeNull();
+    expect(screen.queryByText(/^下载 v/)).toBeNull();
+  }
+  expect(desktop.mock.calls).toEqual(Array(3).fill(["check_update"]));
+});
+
+it("正式更新说明保留段落与校验值，折叠仓库长链接且不创建可执行内容", async () => {
+  const hash = "a".repeat(64);
+  desktop.mockResolvedValueOnce({
+    ...release,
+    notes:
+      "## 下载\n[说明](https://github.com/ahuiyuchuan/agent-tips/blob/main/CHANGELOG.md)\n" +
+      hash +
+      "\n<script>demo</script>",
+  });
+  render(<AboutPage />);
+  fireEvent.click(button("检查更新"));
+  fireEvent.click(await screen.findByRole("button", { name: "近期更新" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain(
+    "下载\n说明\n" + hash + "\n<script>demo</script>",
+  );
+  expect(dialog.querySelector("script,a")).toBeNull();
+});
+
+it("新版下载与完整发布仅在点击后打开，近期更新复用已获取的纯文本", async () => {
+  desktop.mockResolvedValueOnce(release);
+  render(<AboutPage />);
+  fireEvent.click(button("检查更新"));
+  const notes = await screen.findByRole("button", { name: "近期更新" });
+  expect(button("重新检查")).toBeTruthy();
+  fireEvent.click(button("下载 v1.2.3"));
+  notes.focus();
+  fireEvent.click(notes);
+  const dialog = screen.getByRole("dialog", { name: "近期更新 · v1.2.3" });
+  expect(within(dialog).getByText(release.notes)).toBeTruthy();
+  expect(within(dialog).getByText("2026-01-02")).toBeTruthy();
+  expect(desktop.mock.calls).toEqual([
+    ["check_update"],
+    ["open_link", { target: "latest" }],
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(button("查看完整发布"));
+  expect(desktop).toHaveBeenCalledTimes(3);
+  expect(desktop).toHaveBeenLastCalledWith("open_link", { target: "latest" });
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(notes));
+  desktop.mockResolvedValueOnce(null);
+  fireEvent.click(button("重新检查"));
+  expect(notes).toHaveProperty("disabled", true);
+  await screen.findByText("暂未发布正式版本");
+  expect(screen.queryByText("近期更新")).toBeNull();
+});
+
+// 让可直接复制的提示词、组合、带必填项的快捷追问出现在同一屏，检验跨行操作。
+const prompt: Prompt = {
+  id: "review",
+  name: "复核",
+  category: "需求",
+  body: "请复核。{{说明?}}",
+  star: true,
+};
+const followUp: Prompt = {
+  ...prompt,
+  id: "next",
+  name: "继续检查",
+  body: "补充检查{{范围}}",
+  star: false,
+};
+const combo = {
+  id: "both",
+  name: "完整检查",
+  star: true,
+  ids: [prompt.id, followUp.id],
+};
+const data = {
+  ...defaults,
+  prompts: [prompt, followUp],
+  combos: [combo],
+  shortcutIds: [followUp.id],
+};
+const row = (name: string) => screen.getByRole("group", { name });
+
+/** 回调刻意不卸载弹窗，以便捕获同一次事件意外触发的第二次调用。 */
+function search(selectedIds: string[] = [], library = data) {
+  const actions = {
+    close: vi.fn(),
+    copy: vi.fn(),
+    fill: vi.fn(),
+    useCombo: vi.fn(),
+    appendCombo: vi.fn(),
+    appendPrompt: vi.fn(),
+  };
+  render(
+    <TooltipProvider>
+      <GlobalSearch
+        data={library}
+        selectedIds={selectedIds}
+        appendScope="快捷组合"
+        {...actions}
+      />
+    </TooltipProvider>,
+  );
+  return { ...actions, input: screen.getByRole("textbox") };
+}
+
+it.each(["{{说明?}}", "{{补充需求}}"])(
+  "仅有 %s 时先填写，避免直接复制空白",
+  (body) => {
+    const item = { ...prompt, body };
+    const { input, fill, copy } = search([], {
+      ...data,
+      prompts: [item],
+      combos: [],
+      shortcutIds: [],
+    });
+    expect(screen.getByRole("status").textContent).toContain("Enter 填写");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(fill).toHaveBeenCalledWith(item);
+    expect(copy).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["Enter", "标题", "操作按钮"])(
+  "%s 根据结果类型执行复制、使用组合或填写",
+  (method) => {
+    const { input, close, copy, useCombo, fill } = search();
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("option")).toBeNull();
+    const results = within(row("搜索结果"));
+    const activate = (name: string, action: string, target: string) => {
+      const current = row(name);
+      if (method === "Enter") {
+        expect(document.activeElement).toBe(input);
+        expect(current.getAttribute("aria-current")).toBe("true");
+        expect(results.getByRole("status").textContent).toBe(
+          name + "，在搜索框按 Enter " + action,
+        );
+        fireEvent.keyDown(input, { key: "Enter" });
+        fireEvent.keyDown(input, { key: "ArrowDown" });
+      } else {
+        // 鼠标可直接点击未选中行，不能复用键盘当前行的预览或必填规则。
+        fireEvent.click(
+          method === "标题"
+            ? within(current).getByText(name)
+            : within(current).getByRole("button", { name: target }),
+        );
+      }
+    };
+    activate(prompt.name, "复制", "复制「复核」");
+    expect(copy).toHaveBeenCalledWith(prompt.name, "请复核。", prompt);
+    activate(combo.name, "使用组合", "使用");
+    expect(useCombo).toHaveBeenCalledWith(combo.ids);
+    activate(followUp.name, "填写", "复制「继续检查」");
+    expect(fill).toHaveBeenCalledWith(followUp);
+    expect(close).toHaveBeenCalledTimes(3);
+    for (const action of [copy, useCombo, fill])
+      expect(action).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("聚焦操作后选中所在行，移过其他行不抢焦点，填写按钮可手动填写选填项", async () => {
+  const { input, fill, copy } = search();
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(row(followUp.name).getAttribute("aria-current")).toBe("true");
+  for (const [name, tip] of [
+    ["复制「复核」", "复制，有必填变量时先填写"],
+    ["填写「复核」", "填写后复制，不修改工作台"],
+  ]) {
+    const action = button(name);
+    expect(action.hasAttribute("title")).toBe(false);
+    fireEvent.keyDown(document, { key: "Tab" });
+    act(() => action.focus());
+    fireEvent.keyUp(action, { key: "Tab" });
+    fireEvent.mouseMove(row(combo.name));
+    expect(document.activeElement).toBe(action);
+    expect(row(prompt.name).getAttribute("aria-current")).toBe("true");
+    expect((await screen.findByRole("tooltip")).textContent).toBe(tip);
+  }
+  fireEvent.click(button("填写「复核」"));
+  expect(fill).toHaveBeenCalledWith(prompt);
+  expect(copy).not.toHaveBeenCalled();
+});
+
+it("结果按钮上的 Esc 逐层关闭提示、清空并回焦、关闭搜索", async () => {
+  const { input, close } = search();
+  fireEvent.change(input, { target: { value: "继续" } });
+  const action = button("填写「继续检查」");
+  fireEvent.keyDown(input, { key: "Tab" });
+  act(() => action.focus());
+  fireEvent.keyUp(action, { key: "Tab" });
+  await screen.findByRole("tooltip");
+  fireEvent.keyDown(action, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  expect(input).toHaveProperty("value", "继续");
+  expect(document.activeElement).toBe(action);
+  fireEvent.keyDown(action, { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  expect(input).toHaveProperty("value", "");
+  expect(document.activeElement).toBe(input);
+  expect(row(prompt.name).getAttribute("aria-current")).toBe("true");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("中文选字、长按回车及空结果均不执行，清空后 Shift+Enter 可设为主提示词", () => {
+  const { input, close, appendPrompt } = search();
+  fireEvent.change(input, { target: { value: "复核" } });
+  for (const event of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ["ArrowDown", "Enter", "Escape"])
+      fireEvent.keyDown(input, { key, ...event });
+    expect(row(prompt.name).getAttribute("aria-current")).toBe("true");
+    expect(input).toHaveProperty("value", "复核");
+  }
+  fireEvent.keyDown(input, { key: "Enter", repeat: true });
+  fireEvent.change(input, { target: { value: "没有这条" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(button("清空搜索内容"));
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "Shift+Enter 设为主提示词",
+  );
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+  expect(appendPrompt).toHaveBeenCalledWith(prompt);
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("已选项禁止再次追加，焦点在组合按钮时 Shift+Enter 只追加组合", () => {
+  const { input, close, appendPrompt, appendCombo, useCombo } = search([
+    prompt.id,
+  ]);
+  expect(button("已选")).toHaveProperty("disabled", true);
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+  expect(close).not.toHaveBeenCalled();
+  expect(appendPrompt).not.toHaveBeenCalled();
+  const use = button("使用");
+  act(() => use.focus());
+  fireEvent.keyDown(use, { key: "Enter", shiftKey: true, repeat: true });
+  fireEvent.keyDown(use, { key: "Enter", shiftKey: true });
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(appendCombo).toHaveBeenCalledWith(combo.ids);
+  expect(useCombo).not.toHaveBeenCalled();
+});

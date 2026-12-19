@@ -10,7 +10,8 @@ import { toast } from "sonner";
 import {
   buildBackup,
   buildShare,
-  byteLimit,
+  checkPackageSize,
+  parsePackage,
   encodePackage,
   shareReview,
   type Selection,
@@ -30,7 +31,8 @@ export const reason = (err: unknown) =>
 /** 调试页只读取显式选择或拖入的文件，UTF-8 解码错误不替换为乱码。 */
 export async function readLocal(file: File) {
   if (!supported(file.name)) throw Error("请选择 Agent Tips 分享或备份文件。");
-  if (file.size > byteLimit) throw Error("文件超过 8 MiB，请分批导出。");
+  const personal = /-backup\.json$/i.test(file.name);
+  checkPackageSize(file.size, personal);
   const bytes = await file.arrayBuffer();
   let raw: string;
   try {
@@ -38,6 +40,11 @@ export async function readLocal(file: File) {
   } catch {
     throw Error("文件编码错误，请使用 UTF-8。");
   }
+  if (
+    bytes.byteLength !== file.size ||
+    (parsePackage(raw).type === "backup") !== personal
+  )
+    throw Error("文件已变化或类型与扩展名不符，请重新选择。");
   return raw;
 }
 /** 系统保存取消返回 false。调试页使用下载，不将保存请求发到网络。 */
@@ -63,7 +70,7 @@ export async function saveLocal(name: string, body: string) {
  * @throws 编码校验、写入或回读失败时拒绝恢复，保留原库。
  */
 export async function safetyBackup(data: Library) {
-  const body = encodePackage(buildBackup(data, true, true));
+  const body = encodePackage(buildBackup(data, true, true, true));
   if (isTauri()) return invoke<string>("safety_backup", { body });
   const key = "agent-tips.safety." + crypto.randomUUID();
   localStorage.setItem(key, body);

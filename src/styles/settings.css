@@ -270,3 +270,46 @@
 .setting-row .server-field {
   flex: 1 1 270px;
 }
+
+/* 说明与操作共享原有设置卡片和主题色；窄窗口不足以容纳两列时，操作移到下一行。 */
+.settings-reset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-top: calc(28px - var(--panel-gap));
+}
+.settings-reset > h2 {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-sm);
+}
+.settings-reset .setting-row,
+.search-preference {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.settings-reset .setting-row > .grow,
+.search-preference > .grow {
+  flex: 1 1 260px;
+}
+.settings-reset .setting-row > .btn,
+.search-preference > :last-child {
+  margin-left: auto;
+}
+.search-preference label {
+  cursor: pointer;
+}
+.search-preference kbd {
+  color: var(--text-2);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+.reset-impact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+  overflow-wrap: anywhere;
+}
+.reset-impact > p {
+  flex: none;
+}

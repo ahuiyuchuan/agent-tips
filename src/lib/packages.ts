@@ -15,15 +15,16 @@ import {
 } from "./prompts";
 import { roleOf } from "./workflow";
 import { references } from "./references";
+import { accountInfo, internalAddress } from "./privacy";
 
 export const byteLimit = 8 * 1024 * 1024;
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
-const localId = z.string().min(1).max(200);
+const localId = z.string().min(1);
 const refs = z.array(key).max(2000);
-const localRefs = z.array(localId).max(10000);
+const localRefs = z.array(localId);
 const head = { format: z.literal("AgentTips"), version: z.literal(1) };
 const prompt = promptSchema
-  .omit({ id: true, star: true })
+  .omit({ id: true, star: true, online: true, passive: true })
   .extend({
     key,
     body: z
@@ -33,7 +34,7 @@ const prompt = promptSchema
   })
   .strict();
 const combo = comboSchema
-  .omit({ id: true, ids: true, star: true })
+  .omit({ id: true, ids: true, star: true, online: true })
   .extend({ key, refs: refs.min(1) })
   .strict();
 const share = z
@@ -51,41 +52,37 @@ const backup = z
     ...head,
     type: z.literal("backup"),
     created: z.string().datetime(),
-    prompts: z.array(promptSchema.extend({ id: localId }).strict()).max(10000),
-    combos: z
-      .array(
-        comboSchema.extend({ id: localId, ids: localRefs.min(1) }).strict(),
-      )
-      .max(2000),
+    prompts: z.array(promptSchema.extend({ id: localId }).strict()),
+    combos: z.array(
+      comboSchema.extend({ id: localId, ids: localRefs.min(1) }).strict(),
+    ),
     shortcutIds: localRefs,
     // 个人导出默认省略资料，恢复前的本机安全副本保留资料。缺省与显式空数组含义不同。
-    rules: z
-      .array(
-        z
-          .object({
-            match: z.string(),
-            name: z.string(),
-            exact: z.boolean(),
-            enabled: z.boolean(),
-            task: z.string(),
-            bug: z.string(),
-            materials: z
-              .array(
-                z
-                  .object({
-                    id: z.string().uuid(),
-                    name: z.string().min(1).max(80),
-                    variable: z.string().min(1).max(80),
-                    value: z.string().max(4096),
-                  })
-                  .strict(),
-              )
-              .max(30)
-              .optional(),
-          })
-          .strict(),
-      )
-      .max(2000),
+    rules: z.array(
+      z
+        .object({
+          match: z.string(),
+          name: z.string(),
+          exact: z.boolean(),
+          enabled: z.boolean(),
+          task: z.string(),
+          bug: z.string(),
+          materials: z
+            .array(
+              z
+                .object({
+                  id: z.string().uuid(),
+                  name: z.string().min(1).max(80),
+                  variable: z.string().min(1).max(80),
+                  value: z.string().max(4096),
+                })
+                .strict(),
+            )
+            .max(30)
+            .optional(),
+        })
+        .strict(),
+    ),
     theme: stored.theme,
     remember: stored.remember,
     dismissStar: z.boolean(),
@@ -112,6 +109,21 @@ export type Transfer = {
   error?: string;
 };
 
+/** WebView 的字符串、JSON 对象和 IPC 转义会同时占用内存。
+ * 按设备内存的 1/16 预算并为 V8 最大字符串（约 512 Mi 个代码单元）留双倍转义空间。
+ * 桌面端还按可用物理内存复核；无设备信息的预览环境采用 2 GiB 基线。
+ */
+export function checkPackageSize(bytes: number, personal: boolean) {
+  const memory =
+    (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 2;
+  const budget = Math.min(255, memory * 64) * 1024 * 1024;
+  if (bytes > (personal ? budget : byteLimit))
+    throw Error(
+      personal
+        ? "备份超过当前设备的安全处理容量，请在内存更充足的电脑上恢复。"
+        : "分享文件超过 8 MiB，请分批导出。",
+    );
+}
 function unique(keys: string[], allowed?: Set<string>) {
   if (new Set(keys).size !== keys.length)
     throw Error("包内标识或引用重复，无法确定顺序，请重新导出。");
@@ -123,17 +135,16 @@ function unique(keys: string[], allowed?: Set<string>) {
 }
 /** 版本 1 是首个交换格式。数据库目录版本独立迁移，拒绝误传的快照、未知版本和任意 JSON。 */
 export function parsePackage(raw: string): Share | Backup {
-  if (
-    raw.length > byteLimit ||
-    new TextEncoder().encode(raw).length > byteLimit
-  )
-    throw Error("文件超过 8 MiB，请分批导出。");
+  // 大备份采用独立资源预算。只有通过封装和结构校验的备份才享受该额度。
+  const bytes = new Blob([raw]).size;
+  checkPackageSize(bytes, true);
   let value;
   try {
     value = JSON.parse(raw.replace(/^\uFEFF/, ""));
   } catch {
     throw Error("内容不是完整 JSON，请重新复制分享内容。");
   }
+  if (value?.type !== "backup") checkPackageSize(bytes, false);
   if (value?.format !== "AgentTips")
     throw Error("未识别 Agent Tips 分享或备份标识。");
   if (value.version !== 1)
@@ -162,13 +173,7 @@ export function parsePackage(raw: string): Share | Backup {
     const combos = new Map(pack.combos.map((c) => [c.id, c]));
     const types = new Map(pack.prompts.map((p) => [p.id, issueKind(p)]));
     for (const r of pack.rules) {
-      if (
-        !r.name.trim() ||
-        !r.match.trim() ||
-        r.name.length > 1024 ||
-        r.match.length > 1024
-      )
-        throw Error("项目规则不完整");
+      if (!r.name.trim() || !r.match.trim()) throw Error("项目规则不完整");
       for (const k of ["task", "bug"] as const) {
         const target = r[k];
         if (!target) continue;
@@ -275,13 +280,16 @@ export function buildShare(data: Library, selection: Selection): Share {
  * @param data 当前提示词库快照。
  * @param history 是否包含复制历史，个人导出默认关闭。
  * @param materials 是否包含项目资料路径和链接，个人导出默认关闭。
+ * @param previous 是否携带有效模板的上一版，恢复前安全副本显式启用。
  * @returns 可供编码校验的个人备份，不读取文件实体。
  */
 export function buildBackup(
   data: Library,
   history = false,
   materials = false,
+  previous = false,
 ): Backup {
+  const valid = new Set(data.prompts.map((p) => p.id));
   return {
     format: "AgentTips",
     version: 1,
@@ -296,7 +304,10 @@ export function buildBackup(
     theme: data.theme,
     remember: data.remember,
     dismissStar: data.dismissStar,
-    previousPrompts: data.previousPrompts,
+    // 空数组明确表示排除。旧包缺字段时只沿用仍然是同一内容的本机版本。
+    previousPrompts: previous
+      ? data.previousPrompts.filter((e) => valid.has(e.prompt.id))
+      : [],
     ...(history ? { history: data.history } : {}),
   };
 }
@@ -307,6 +318,8 @@ export function buildBackup(
  * @throws 合并结果不符合本地库结构时抛出校验错误。
  */
 export function restoredLibrary(data: Library, pack: Backup): Library {
+  const targets = new Map(pack.prompts.map((p) => [p.id, p]));
+  const local = new Map(data.prompts.map((p) => [p.id, p]));
   const currentMaterials = new Map(
     data.integration.rules.map((rule) => [
       JSON.stringify([rule.name, rule.match, rule.exact]),
@@ -322,7 +335,12 @@ export function restoredLibrary(data: Library, pack: Backup): Library {
     theme: pack.theme,
     remember: pack.remember,
     dismissStar: pack.dismissStar,
-    previousPrompts: pack.previousPrompts ?? data.previousPrompts,
+    previousPrompts: (pack.previousPrompts ?? data.previousPrompts).filter(
+      ({ prompt: { id } }) =>
+        targets.has(id) &&
+        (pack.previousPrompts !== undefined ||
+          JSON.stringify(targets.get(id)) === JSON.stringify(local.get(id))),
+    ),
     history: pack.history ?? data.history,
     integration: {
       ...data.integration,
@@ -381,18 +399,8 @@ export function shareReview(pack: Share) {
     references(p.body).forEach((r) => files.add(r.path));
     fileSlots(p.body).forEach((r) => slots.add(r.path));
     const text = p.name + "\n" + p.body;
-    if (
-      /\b(?:localhost|127\.0\.0\.1|10\.\d+\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)|\\\\[^\\\n]+\\/i.test(
-        text,
-      )
-    )
-      risks.add("内网地址或共享路径");
-    if (
-      /(?:账号|密码|token|password|api[_-]?key|secret|authorization)\s*[:=：]|Bearer\s+\S+|https?:\/\/[^/\s]+@/i.test(
-        text,
-      )
-    )
-      risks.add("可能包含账号或认证信息");
+    if (internalAddress.test(text)) risks.add("内网地址或共享路径");
+    if (accountInfo.test(text)) risks.add("可能包含账号或认证信息");
     if (/[a-z]:[\\/]|\/(?:home|Users)\//i.test(text)) risks.add("本机目录");
   }
   const used = new Set(fields);

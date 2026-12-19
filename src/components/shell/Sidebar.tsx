@@ -181,7 +181,7 @@ export function RailMenu({
           )}
           <Menu.Item onSelect={add}>
             <Plus />
-            {label === "快捷追问" ? "新建快捷追问" : "新建组合"}
+            {label === "快捷追问" ? "新建快捷追问" : "新建常用组合"}
           </Menu.Item>
         </Menu.Content>
       </Menu.Portal>

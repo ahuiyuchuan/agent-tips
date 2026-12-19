@@ -1,0 +1,15 @@
+{
+  "id": "5dd51c1e-961c-4664-926b-b763d126582a",
+  "name": "Bug 复核与提交消息",
+  "category": "Bug",
+  "description": "逐行核对禅道 Bug 修复、关联项目和流程影响，按实际差异生成提交消息。",
+  "tags": ["禅道", "Bug", "Git"],
+  "author": "ahui",
+  "ids": [
+    "7e21f5ca-efee-453c-964f-e8907a688324",
+    "7dfb530f-d054-42b0-b1b5-06e830445710",
+    "e61d5dfb-f541-46ad-8e97-0dc703b079e9",
+    "2595bab5-659d-453c-a28a-e3e65f1ac1a1",
+    "2fc042a8-8d77-4f33-a741-9bed03718e7a"
+  ]
+}

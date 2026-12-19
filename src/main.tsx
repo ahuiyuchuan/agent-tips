@@ -17,7 +17,8 @@ const client = new QueryClient({
 });
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={client}>
-    <TooltipProvider delayDuration={0}>
+    {/* 相邻操作仍立即显示，长摘要则始终遵循各自延时，避免从图标经过时跳过等待。 */}
+    <TooltipProvider delayDuration={0} skipDelayDuration={0}>
       <App />
     </TooltipProvider>
   </QueryClientProvider>,

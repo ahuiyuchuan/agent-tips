@@ -64,6 +64,15 @@ struct Inner {
     cancel: CancellationToken,
     active: Option<Arc<Auth>>,
 }
+impl Inner {
+    /// 只注销内存会话并撤销旧请求。重置提示词库时保留系统凭据供原始备份恢复后使用。
+    fn detach(&mut self) {
+        self.cancel.cancel();
+        self.active = None;
+        self.cancel = CancellationToken::new();
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
 #[derive(Default)]
 pub struct Connection(Mutex<Inner>);
 
@@ -266,10 +275,7 @@ impl Connection {
     /// 切换时先取消旧网络 Future，互斥锁只用于本地状态和凭据变更，不跨越 await。
     fn reset(&self, clear: bool) -> Result<(u32, CancellationToken), String> {
         let mut state = self.state()?;
-        state.cancel.cancel();
-        state.active = None;
-        state.cancel = CancellationToken::new();
-        state.generation = state.generation.wrapping_add(1);
+        state.detach();
         if clear {
             forget()?
         }
@@ -277,6 +283,16 @@ impl Connection {
     }
     pub fn logout(&self) -> Result<(), String> {
         self.reset(true).map(|_| ())
+    }
+    /// 仅在出厂重置最终提交时短暂阻止旧登录写回。失败时保留会话，成功后不调用清除凭据的退出命令。
+    pub(crate) fn commit_factory_reset(
+        &self,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut state = self.state()?;
+        commit()?;
+        state.detach();
+        Ok(())
     }
     /// 使用官方账号密码换取令牌，或从系统凭据库恢复与目标站点严格匹配的令牌。
     /// 网络失败、账号不符或恢复过期均不会自动重试密码。
@@ -418,6 +434,20 @@ mod tests {
         assert!(cancelled.is_cancelled());
         assert!(connection.current_state(old).is_err_and(|e| e == CANCELLED));
         assert!(connection.current_state(current).is_ok());
+    }
+    /// 仅模拟本地提交成败，不调用 Windows 凭据 API 或远程禅道。
+    #[test]
+    fn factory_reset_only_expires_sessions_after_commit() {
+        let connection = Connection::default();
+        let (old, request) = connection.reset(false).unwrap();
+        assert!(connection
+            .commit_factory_reset(|| Err("fixture".into()))
+            .is_err());
+        assert!(!request.is_cancelled());
+        assert!(connection.current_state(old).is_ok());
+        connection.commit_factory_reset(|| Ok(())).unwrap();
+        assert!(request.is_cancelled());
+        assert!(connection.current_state(old).is_err_and(|e| e == CANCELLED));
     }
     #[test]
     fn subdirectory_and_input_boundary() {

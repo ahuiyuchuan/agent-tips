@@ -2,6 +2,7 @@
  * 提示词管理与编辑。编辑器使用独立草稿，只有显式保存才更新引用它的组合和快捷追问。
  * @author ahui
  */
+import { useUnsaved } from "../hooks/useUnsaved";
 import { Checkbox } from "./ui/checkbox";
 import { roleOf } from "../lib/workflow";
 import { SortableList } from "./ui/sortable-list";
@@ -9,9 +10,10 @@ import { defaults } from "../data/defaults";
 import { InsertFiles, ReferenceList } from "./References";
 import { HelpTip } from "./ui/HelpTip";
 import { SegmentedControl } from "./ui/segmented-control";
-import { IconButton } from "./ui/HoverTip";
-import { SearchInput } from "./ui/search-input";
-import { useRef, useState } from "react";
+import { HoverTip, IconButton } from "./ui/HoverTip";
+import { excerpt } from "../lib/fragmentSearch";
+import { Highlight, SearchInput } from "./ui/search-input";
+import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   ListPlus,
@@ -27,7 +29,14 @@ import {
   Eye,
   RotateCcw,
 } from "lucide-react";
-import { categories, compose, matches, type Prompt } from "../lib/prompts";
+import {
+  copyName,
+  categories,
+  compose,
+  matches,
+  type Prompt,
+} from "../lib/prompts";
+import type { OnlineStatus } from "../lib/online/catalog";
 import { Select } from "./ui/select";
 import { Actions, FieldLabel, Glyph, Modal } from "./ui";
 import { PromptFields } from "./PromptFields";
@@ -35,6 +44,8 @@ import { insertTemplateVariable } from "../lib/template-insertion";
 import { Preview } from "./Composer";
 
 interface LibraryProps {
+  /** 工作台输入时保留检索和位置，不渲染不可见的拖拽列表。 */
+  visible?: boolean;
   prompts: Prompt[];
   filter: string;
   setFilter: (filter: string) => void;
@@ -49,10 +60,19 @@ interface LibraryProps {
   share: (p: Prompt, file: boolean) => void;
   importContent: () => void;
   exportContent: () => void;
+  /** 只有用户明确保存过的在线条目才具备关联关系，来源移除后仍能正常编辑本地正文。 */
+  onlineState?: (p: Prompt) =>
+    | {
+        name: string;
+        status: OnlineStatus;
+        open?: () => void;
+      }
+    | undefined;
 }
 
 /** 列表展示摘要，完整正文可在编辑器查看。变量模板通过“使用”回到填写区。 */
 export function LibraryView({
+  visible = true,
   prompts,
   filter,
   setFilter,
@@ -67,8 +87,20 @@ export function LibraryView({
   share,
   importContent,
   exportContent,
+  onlineState,
 }: LibraryProps) {
   const [query, setQuery] = useState("");
+  const list = useRef<HTMLDivElement>(null);
+  const position = useRef({ filter, query, top: 0 });
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    const saved = position.current;
+    const top =
+      filter === saved.filter && query === saved.query ? saved.top : 0;
+    list.current.scrollTop = top;
+    position.current = { filter, query, top };
+  }, [visible, query, filter]);
+  if (!visible) return null;
   const pinned = new Map(shortcutIds.map((id, i) => [id, i]));
   const found = prompts.filter(
     (p) =>
@@ -91,18 +123,22 @@ export function LibraryView({
           onChange={setQuery}
         />
         <div role="group" aria-label="提示词导入导出" className="buttons">
-          <button className="btn" onClick={importContent}>
-            <Upload />
-            导入
-          </button>
-          <button
-            className="btn"
-            onClick={exportContent}
-            aria-label="导出提示词及组合"
-          >
-            <Download />
-            导出
-          </button>
+          <HoverTip content="从分享文件或剪贴板导入提示词及组合">
+            <button className="btn" onClick={importContent}>
+              <Upload />
+              导入
+            </button>
+          </HoverTip>
+          <HoverTip content="选择要分享的提示词、组合和快捷追问">
+            <button
+              className="btn"
+              onClick={exportContent}
+              aria-label="导出提示词及组合"
+            >
+              <Download />
+              导出
+            </button>
+          </HoverTip>
         </div>
       </div>
       <SegmentedControl
@@ -117,7 +153,13 @@ export function LibraryView({
       >
         <span className="muted ml-auto">{found.length} 条</span>
       </SegmentedControl>
-      <div className="scroll grow">
+      <div
+        className="scroll grow library-records"
+        ref={list}
+        onScroll={(e) => {
+          position.current.top = e.currentTarget.scrollTop;
+        }}
+      >
         <SortableList
           items={found}
           disabled={filter === "快捷追问"}
@@ -129,62 +171,122 @@ export function LibraryView({
             )
           }
         >
-          {(p) => (
-            <div className="record" key={p.id}>
-              <Glyph category={p.category} />
-              <button
-                className="text-left grow min-w-0"
-                onClick={() => edit(p)}
-              >
-                <strong className="block truncate">{p.name}</strong>
-                <span className="block truncate muted mt-1">{p.body}</span>
-              </button>
-              <IconButton
-                className={"icon " + (p.star ? "accent" : "")}
-                title={p.star ? "取消收藏" : "收藏"}
-                aria-pressed={p.star}
-                onClick={() => star(p)}
-              >
-                <Star fill={p.star ? "currentColor" : "none"} />
-              </IconButton>
-              <IconButton title="使用" onClick={() => usePrompt(p, false)}>
-                <FilePlus2 />
-              </IconButton>
-              <IconButton
-                className="icon"
-                title="复制原文（保留变量）"
-                onClick={() => copy(p)}
-              >
-                <Copy />
-              </IconButton>
-              <Actions
-                name={p.name}
-                items={[
-                  ["追加到组合", Plus, () => usePrompt(p, true)],
-                  pinned.has(p.id)
-                    ? ["移出快捷追问", ListMinus, () => toggleShortcut(p)]
-                    : ["加入快捷追问", ListPlus, () => toggleShortcut(p)],
-                  ["编辑", Pencil, () => edit(p)],
-                  ["复制分享内容", Copy, () => share(p, false)],
-                  ["导出提示词文件", Download, () => share(p, true)],
-                  [
-                    "创建副本",
-                    FilePlus2,
-                    () =>
-                      edit({
-                        ...p,
-                        source: undefined,
-                        role: roleOf(p),
-                        id: "",
-                        name: p.name.slice(0, 75) + " 副本",
-                        star: false,
-                      }),
-                  ],
-                  ["删除提示词", Trash2, () => remove(p)],
-                ]}
-              />
-            </div>
-          )}
+          {(p) => {
+            const origin = onlineState?.(p);
+            const label = origin ? origin.name + " · " + origin.status : "";
+            return (
+              <div className="record" key={p.id}>
+                <Glyph category={p.category} />
+                <HoverTip
+                  content={() =>
+                    p.name +
+                    "\n" +
+                    (query.trim()
+                      ? excerpt(p.body, query)
+                      : p.body.slice(0, 180))
+                  }
+                  overflowOnly
+                  delay={320}
+                >
+                  <button
+                    className="text-left grow min-w-0"
+                    onClick={() => edit(p)}
+                  >
+                    <strong className="block truncate">
+                      <Highlight text={p.name} query={query} />
+                    </strong>
+                    <span className="block truncate muted mt-1">
+                      <Highlight
+                        text={query.trim() ? excerpt(p.body, query) : p.body}
+                        query={query}
+                      />
+                    </span>
+                  </button>
+                </HoverTip>
+                {origin && (
+                  <HoverTip
+                    content={origin.open ? label + " · 查看差异" : label}
+                  >
+                    {origin.open ? (
+                      <button
+                        type="button"
+                        className={
+                          "local-origin mini " +
+                          (origin.status === "已添加" ? "" : "accent")
+                        }
+                        onClick={origin.open}
+                        aria-label={label}
+                      >
+                        <span className="truncate">{origin.name}</span>
+                        {origin.status !== "已添加" && (
+                          <span>{origin.status}</span>
+                        )}
+                      </button>
+                    ) : (
+                      <span
+                        className="local-origin text-caption muted"
+                        tabIndex={0}
+                      >
+                        <span className="truncate">{origin.name}</span>
+                        <span>{origin.status}</span>
+                      </span>
+                    )}
+                  </HoverTip>
+                )}
+                <IconButton
+                  className={"icon " + (p.star ? "accent" : "")}
+                  title={p.star ? "取消收藏" : "添加到收藏"}
+                  aria-label={p.star ? "取消收藏" : "收藏"}
+                  aria-pressed={p.star}
+                  onClick={() => star(p)}
+                >
+                  <Star fill={p.star ? "currentColor" : "none"} />
+                </IconButton>
+                <IconButton
+                  title="仅使用这条提示词，替换当前组合"
+                  aria-label="使用"
+                  onClick={() => usePrompt(p, false)}
+                >
+                  <FilePlus2 />
+                </IconButton>
+                <IconButton
+                  className="icon"
+                  title="复制原文，保留变量占位符"
+                  onClick={() => copy(p)}
+                >
+                  <Copy />
+                </IconButton>
+                <Actions
+                  name={p.name}
+                  items={[
+                    ["追加到组合", Plus, () => usePrompt(p, true)],
+                    pinned.has(p.id)
+                      ? ["移出快捷追问", ListMinus, () => toggleShortcut(p)]
+                      : ["加入快捷追问", ListPlus, () => toggleShortcut(p)],
+                    ["编辑", Pencil, () => edit(p)],
+                    ["复制分享内容", Copy, () => share(p, false)],
+                    ["导出提示词文件", Download, () => share(p, true)],
+                    [
+                      "创建副本",
+                      FilePlus2,
+                      () =>
+                        edit({
+                          ...p,
+                          source: undefined,
+                          online: undefined,
+                          passive: p.online ? true : p.passive,
+                          role: roleOf(p),
+                          id: "",
+                          name: copyName(p.name, prompts),
+                          star: false,
+                        }),
+                    ],
+                    ["删除提示词", Trash2, () => remove(p)],
+                  ]}
+                />
+              </div>
+            );
+          }}
         </SortableList>
         {!found.length && (
           <div className="empty">
@@ -192,7 +294,33 @@ export function LibraryView({
               ? "还没有快捷追问，可在提示词的更多操作中加入"
               : prompts.length
                 ? "没有匹配的提示词"
-                : "还没有提示词，点击右上角新建"}
+                : "还没有提示词"}
+            {prompts.length ? (
+              <button
+                className="btn mx-auto mt-3"
+                onClick={() => {
+                  setFilter("全部");
+                  setQuery("");
+                }}
+              >
+                清除筛选
+              </button>
+            ) : (
+              <button
+                className="btn mx-auto mt-3"
+                onClick={() =>
+                  edit({
+                    id: "",
+                    name: "",
+                    category: "需求",
+                    body: "",
+                    star: false,
+                  })
+                }
+              >
+                新建提示词
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -203,6 +331,8 @@ export function LibraryView({
 /** 编辑时在选区插入变量，不直接解释正文。取消有改动的草稿前明确确认。 */
 export function Editor({
   initial,
+  transient = false,
+  allPrompts = [],
   shortcut,
   references,
   previous,
@@ -211,6 +341,9 @@ export function Editor({
   busy,
 }: {
   initial: Prompt;
+  /** 临时模板编辑后另存到本地，禁止把工作台临时 ID 写入提示词库。 */
+  transient?: boolean;
+  allPrompts?: Prompt[];
   shortcut: boolean;
   references: string[];
   previous?: Prompt;
@@ -221,8 +354,16 @@ export function Editor({
   const builtin = defaults.prompts.find((p) => p.id === initial.id);
   const [comparing, setComparing] = useState(false);
   const [draft, setDraft] = useState(initial);
+  // 旧版正文与本次恢复的模板同样只用于展示。副本解除更新关联后仍不应自动检查其中的文件路径。
+  const passive = !!(
+    draft.online ||
+    draft.passive ||
+    initial.online ||
+    initial.passive
+  );
   const [pinned, setPinned] = useState(shortcut);
   const [discard, setDiscard] = useState(false);
+  const [duplicateName, setDuplicateName] = useState("");
   const [saveChoice, setSaveChoice] = useState(false);
   const [trial, setTrial] = useState(false);
   const [trialValues, setTrialValues] = useState<Record<string, string>>({});
@@ -231,15 +372,11 @@ export function Editor({
   const trialResult = compose([draft], trialValues);
   const changed =
     pinned !== shortcut || JSON.stringify(initial) !== JSON.stringify(draft);
+  useUnsaved(changed || Object.values(trialValues).some(Boolean), "提示词编辑");
   const cancel = () => {
-    if (!busy) {
-      if (
-        pinned !== shortcut ||
-        JSON.stringify(initial) !== JSON.stringify(draft)
-      )
-        setDiscard(true);
-      else close();
-    }
+    if (busy) return;
+    if (changed || Object.values(trialValues).some(Boolean)) setDiscard(true);
+    else close();
   };
   const insert = (key: string) => {
     const el = area.current;
@@ -259,11 +396,13 @@ export function Editor({
     <Modal
       wide
       title={
-        initial.id
-          ? "编辑提示词"
-          : shortcut && pinned
-            ? "新建快捷追问"
-            : "新建提示词"
+        transient
+          ? "编辑并另存为本地提示词"
+          : initial.id
+            ? "编辑提示词"
+            : shortcut && pinned
+              ? "新建快捷追问"
+              : "新建提示词"
       }
       close={cancel}
     >
@@ -273,8 +412,22 @@ export function Editor({
         onSubmit={(e) => {
           e.preventDefault();
           if (!draft.name.trim() || !draft.body.trim() || busy) return;
-          if (initial.id && references.length && changed) setSaveChoice(true);
-          else save(draft, pinned, "update");
+          if (initial.id && !transient && !changed) return;
+          if (
+            !transient &&
+            initial.id &&
+            references.length &&
+            (initial.body !== draft.body ||
+              initial.role !== draft.role ||
+              initial.name !== draft.name)
+          ) {
+            setDuplicateName(
+              draft.name.trim() === initial.name
+                ? copyName(initial.name, allPrompts)
+                : draft.name,
+            );
+            setSaveChoice(true);
+          } else save(draft, pinned, "update");
         }}
       >
         <div className="flex gap-3">
@@ -315,9 +468,10 @@ export function Editor({
             <FieldLabel htmlFor="body" required>
               提示词正文
             </FieldLabel>
-            <HelpTip title="模板变量和引用">
-              同名变量只填写一次。变量名后加 ?
-              表示选填。在已有变量内插入会替换整个变量；要添加下一项，先将光标移到右花括号后。文件和图片仅引用路径。
+            <HelpTip title="如何使用模板变量">
+              {
+                "{{名称}} 必填，{{名称?}} 和补充需求选填。同名变量只填一次。在已有变量内插入会替换整个变量，连续添加请将光标移到右花括号后。"
+              }
             </HelpTip>
           </div>
           <div className="field-actions">
@@ -331,17 +485,18 @@ export function Editor({
               </button>
             )}
 
-            <button
-              type="button"
-              className="mini"
-              onClick={() => {
-                setTrialValues({});
-                setTrial(true);
-              }}
-            >
-              <Eye />
-              试填预览
-            </button>
+            <HoverTip content="临时填写变量，不修改工作台">
+              <button
+                type="button"
+                className="mini"
+                onClick={() => {
+                  setTrial(true);
+                }}
+              >
+                <Eye />
+                试填预览
+              </button>
+            </HoverTip>
             {previous && (
               <button
                 type="button"
@@ -387,15 +542,17 @@ export function Editor({
           onChange={(e) => setDraft({ ...draft, body: e.target.value })}
           placeholder="输入或粘贴提示词，使用 {{变量名}} 添加填写项"
         />
-        <ReferenceList
-          text={draft.body}
-          change={(body) => setDraft((old) => ({ ...old, body }))}
-        />
-        <span className="muted">
-          同名变量只填写一次。{"{{名称}}"} 必填，{"{{名称?}}"} 和补充需求选填。
-        </span>
+        {!passive && (
+          <ReferenceList
+            text={draft.body}
+            change={(body) => setDraft((old) => ({ ...old, body }))}
+          />
+        )}
         {!!references.length && (
-          <div className="reference-impact" role="status">
+          <div
+            className="reference-impact scroll max-h-24 break-words"
+            role="status"
+          >
             <strong>此提示词被 {references.length} 个位置引用</strong>
             <span className="muted">{references.join(" · ")}</span>
           </div>
@@ -423,12 +580,38 @@ export function Editor({
           <button type="button" className="btn" onClick={cancel}>
             取消
           </button>
-          <button
-            disabled={busy || !draft.name.trim() || !draft.body.trim()}
-            className="btn primary"
+          <HoverTip
+            content={
+              busy
+                ? "正在保存，请稍候"
+                : !draft.name.trim()
+                  ? "请先填写提示词名称"
+                  : !draft.body.trim()
+                    ? "请先填写提示词正文"
+                    : initial.id && !transient && !changed
+                      ? "当前内容尚未发生变化"
+                      : transient
+                        ? "另存本地副本并用于当前组合"
+                        : ""
+            }
           >
-            {!initial.id && shortcut && pinned ? "保存快捷追问" : "保存提示词"}
-          </button>
+            <button
+              type="submit"
+              disabled={
+                busy ||
+                !draft.name.trim() ||
+                !draft.body.trim() ||
+                (!!initial.id && !transient && !changed)
+              }
+              className="btn primary"
+            >
+              {transient
+                ? "另存并使用"
+                : !initial.id && shortcut && pinned
+                  ? "保存快捷追问"
+                  : "保存提示词"}
+            </button>
+          </HoverTip>
         </div>
       </form>
       {comparing && builtin && (
@@ -443,6 +626,7 @@ export function Editor({
             <button
               type="button"
               className="btn"
+              data-initial-focus
               onClick={() => setComparing(false)}
             >
               返回编辑
@@ -476,6 +660,7 @@ export function Editor({
                 <Preview
                   text={trialResult.text}
                   segments={trialResult.segments}
+                  passive={passive}
                 />
               ) : (
                 <p className="muted">填写变量后显示预览</p>
@@ -522,13 +707,23 @@ export function Editor({
             当前编辑内容保留。采用上一版后仍需保存，保存时会提示引用影响。
           </p>
           <div className="buttons mt-3">
-            <button className="btn" onClick={() => setShowPrevious(false)}>
+            <button
+              className="btn"
+              data-initial-focus
+              onClick={() => setShowPrevious(false)}
+            >
               返回
             </button>
             <button
               className="btn primary"
               onClick={() => {
-                setDraft(previous);
+                setDraft({
+                  ...previous,
+                  star: draft.star,
+                  source: initial.source,
+                  online: initial.online,
+                  passive: initial.passive || previous.passive,
+                });
                 setShowPrevious(false);
               }}
             >
@@ -542,20 +737,37 @@ export function Editor({
           title="提示词被引用，如何保存？"
           close={() => setSaveChoice(false)}
         >
-          <p className="muted whitespace-pre-wrap mb-4">
-            {references.join("\n")}
-            \n\n同步保存会更新所有引用。另存为会保留原提示词及这些引用，并创建独立副本。
+          <p className="muted whitespace-pre-wrap mb-4 scroll max-h-[35vh] break-words">
+            {references.join("\n") + "\n\n"}
+            同步保存会更新所有引用。另存为会保留原提示词及这些引用，并创建独立副本。
           </p>
+          <label className="block mb-4">
+            副本名称（仅另存时使用）
+            <input
+              className="field mt-2 w-full"
+              maxLength={80}
+              value={duplicateName}
+              onChange={(event) => setDuplicateName(event.target.value)}
+            />
+          </label>
           <div className="buttons">
-            <button className="btn" onClick={() => setSaveChoice(false)}>
+            <button
+              className="btn"
+              data-initial-focus
+              onClick={() => setSaveChoice(false)}
+            >
               取消
             </button>
             <button
               className="btn"
-              disabled={busy}
+              disabled={busy || !duplicateName.trim()}
               onClick={() => {
                 setSaveChoice(false);
-                save(draft, pinned, "duplicate");
+                save(
+                  { ...draft, name: duplicateName.trim() },
+                  pinned,
+                  "duplicate",
+                );
               }}
             >
               另存为新提示词

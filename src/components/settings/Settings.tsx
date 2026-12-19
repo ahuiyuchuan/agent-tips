@@ -2,12 +2,20 @@
  * 独立设置页与主窗口共享标题栏、主题与快照写入入口。连接表单的口令仅在本页内存中存在。
  * @author ahui
  */
+import { useUnsaved } from "../../hooks/useUnsaved";
 import { Checkbox } from "../ui/checkbox";
 import { Sidebar } from "../shell/Sidebar";
 import { HelpTip } from "../ui/HelpTip";
 import { SegmentedControl } from "../ui/segmented-control";
-import { IconButton } from "../ui/HoverTip";
-import { useState, useRef } from "react";
+import { HoverTip, IconButton } from "../ui/HoverTip";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useState,
+  useRef,
+  type Ref,
+} from "react";
 import {
   ArrowLeft,
   SlidersHorizontal,
@@ -30,12 +38,13 @@ import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { WindowBar } from "../WindowBar";
 import { About } from "./About";
+import { ResetSection } from "./ResetSection";
+import type { ResetKind } from "../../lib/reset";
 import type { useUpdates } from "../../hooks/useUpdates";
 import { issueKind } from "../../lib/prompts";
 import { desktop, type Zen } from "../../hooks/useZentao";
 import { historyLimit, validUrl, type Library } from "../../lib/prompts";
 import type { WorkspaceDraft } from "../../lib/prompts";
-import { validateAccelerator } from "../../lib/shortcuts";
 import { chooseFiles } from "../../lib/references";
 import type { TransferMode } from "../../lib/packages";
 const tabs = {
@@ -46,6 +55,11 @@ const tabs = {
   关于: Info,
 };
 export type Tab = keyof typeof tabs;
+/** 外部弹窗只能请求离开，未保存的地址和规则始终由当前设置页判断。 */
+export type LeaveSettings = (target: {
+  label: string;
+  run: () => void;
+}) => void;
 interface Base {
   data: Library;
   save: (next: Library, done?: () => void) => void;
@@ -60,10 +74,22 @@ interface Props extends Base {
   updates: ReturnType<typeof useUpdates>;
   open: () => void;
   openTransfer: (mode: TransferMode) => void;
+  requestLeave?: Ref<LeaveSettings>;
   shortcutStatus: "off" | "registering" | "active" | "failed" | "unavailable";
   drafts: WorkspaceDraft[];
   saveDrafts: (enabled: boolean, drafts: WorkspaceDraft[]) => void;
+  /** 由工作台先完成自动备份并执行恢复。成功返回备份位置，拒绝时保留确认窗口和错误。 */
+  reset?: (kind: ResetKind) => Promise<string>;
 }
+
+// 偏好写入与桌面监听是两个步骤，只展示当前监听状态，注册失败时仍可从应用内搜索。
+const searchStatus: Record<Props["shortcutStatus"], string> = {
+  off: "桌面全局搜索已关闭，仅在应用内生效。",
+  registering: "正在启用桌面全局搜索…",
+  active: "桌面全局搜索已启用，可在其他应用中唤起。",
+  failed: "桌面全局搜索启用失败，仍可在应用内搜索。",
+  unavailable: "当前环境不支持桌面全局搜索，仍可在应用内搜索。",
+};
 
 /** 连接测试不发送账号。修改地址后先保存再登录，防止把原站点口令意外发送至其他服务器。 */
 function Connection({
@@ -76,21 +102,32 @@ function Connection({
   setServer,
   pending,
   setPending,
+  markSecret,
 }: Base &
   Pick<Props, "open"> & {
     server: string;
     setServer: (v: string) => void;
     pending: boolean;
     setPending: (b: boolean) => void;
+    markSecret: (present: boolean) => void;
   }) {
   const config = data.integration;
   const [account, setAccount] = useState(zen.session?.account ?? "");
   const [password, setPassword] = useState("");
+  // 父级只知是否有输入，不接收口令。离开后仍随表单销毁，避免秘密随页面驻留。
+  useEffect(() => {
+    markSecret(!!password);
+    return () => markSecret(false);
+  }, [!!password, markSecret]);
   const [allow, setAllow] = useState(false);
   const [notice, setNotice] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const lock = useRef(false);
   const changed = server.trim() !== config.server;
   const insecure = /^http:/i.test(server.trim());
+  // 测试和保存使用同一站点约束。输入中不报错，保存失败后错误留在字段旁。
+  const validServer = validUrl(server.trim()) && !/[?#]/.test(server);
+  const invalidServer = submitted && changed && !validServer;
   const run = async (action: () => Promise<void>, success: string) => {
     if (lock.current) return;
     lock.current = true;
@@ -152,7 +189,11 @@ function Connection({
           <label htmlFor="pref-integration">
             <strong>启用禅道集成</strong>
           </label>
-          <p className="muted">仅在主动连接和查看待办时请求 REST v1</p>
+          <p className="muted">
+            {config.enabled && (zen.session || config.remember)
+              ? "关闭集成或记住登录会退出账号并清除保存的禅道凭据。"
+              : "连接后可在工作台选择指派给你的任务和 Bug。"}
+          </p>
         </div>
         <Switch
           id="pref-integration"
@@ -173,38 +214,54 @@ function Connection({
                 id="zen-server"
                 placeholder="http://127.0.0.1:83"
                 aria-required="true"
+                aria-invalid={invalidServer}
+                aria-describedby={
+                  invalidServer ? "zen-server-error" : undefined
+                }
                 type="url"
                 autoComplete="off"
                 className="field mt-2"
                 value={server}
                 onChange={(e) => {
                   setServer(e.target.value);
+                  setSubmitted(false);
                   setAllow(false);
                   setPassword("");
                   setNotice("");
                 }}
               />
             </div>
-            <button
-              className="btn self-end"
-              disabled={!isTauri() || !validUrl(server.trim())}
-              onClick={() =>
-                run(
-                  () => desktop("zen_test", { server: server.trim() }),
-                  "REST v1 可访问，尚未验证账号权限",
-                )
+            <HoverTip
+              content={
+                !isTauri()
+                  ? "请在桌面端测试连接"
+                  : validServer
+                    ? "测试服务器连接，不发送账号和密码"
+                    : "请填写不含账号、查询参数和片段的完整站点地址"
               }
             >
-              测试连接
-            </button>
+              <button
+                className="btn self-end"
+                disabled={!isTauri() || !validServer}
+                onClick={() =>
+                  run(
+                    () => desktop("zen_test", { server: server.trim() }),
+                    "服务器可访问，尚未验证账号权限",
+                  )
+                }
+              >
+                测试连接
+              </button>
+            </HoverTip>
             {changed && (
               <button
                 className="btn self-end"
                 onClick={() => {
-                  if (!validUrl(server.trim()) || /[?#]/.test(server))
-                    return toast.error(
-                      "请使用无账号、查询参数和片段的 HTTP(S) 站点地址",
-                    );
+                  if (!validServer) {
+                    setSubmitted(true);
+                    document.getElementById("zen-server")?.focus();
+                    return;
+                  }
                   update({ server: server.trim() }, true);
                 }}
               >
@@ -212,6 +269,23 @@ function Connection({
                   ? "保存并退出原账号"
                   : "保存地址"}
               </button>
+            )}
+            {invalidServer && (
+              <p
+                id="zen-server-error"
+                role="alert"
+                className="danger text-caption w-full"
+              >
+                请输入完整的 HTTP 或 HTTPS
+                站点地址，不含账号、密码、查询参数或片段。
+              </p>
+            )}
+            {changed && (
+              <p className="muted w-full">
+                请先保存新地址再登录。
+                {(zen.session || config.remember) &&
+                  "保存后会退出原账号并清除已保存的禅道凭据。"}
+              </p>
             )}
           </fieldset>
           <div className="setting-row">
@@ -323,9 +397,8 @@ function Connection({
                 <strong>记住登录</strong>
               </label>
               <HelpTip title="登录信息保存在哪里">
-                下次登录起，令牌交给 Windows 凭据管理器。HTTPS
-                会在启动时验证并恢复有效登录。HTTP
-                仅在首次登录时确认风险，之后会自动发送已保存的令牌，直到禅道判定登录过期。关闭后退出当前账号并删除保存的凭据。
+                启用后，登录令牌由 Windows
+                凭据管理器保存。下次启动时自动验证并恢复有效登录，无需保存密码。
               </HelpTip>
               <div className="grow" />
               <Switch
@@ -362,13 +435,25 @@ function Connection({
                   恢复登录
                 </button>
               )}
-              <button
-                className="btn primary"
-                disabled={!account.trim() || !password || (insecure && !allow)}
-                onClick={() => login(false)}
+              <HoverTip
+                content={
+                  !account.trim() || !password
+                    ? "请先填写账号和密码"
+                    : insecure && !allow
+                      ? "请先确认本次 HTTP 登录风险"
+                      : ""
+                }
               >
-                {zen.session ? "重新认证" : "登录"}
-              </button>
+                <button
+                  className="btn primary"
+                  disabled={
+                    !account.trim() || !password || (insecure && !allow)
+                  }
+                  onClick={() => login(false)}
+                >
+                  {zen.session ? "重新认证" : "登录"}
+                </button>
+              </HoverTip>
             </div>
           </fieldset>
         </>
@@ -434,12 +519,31 @@ function Rules({
       }
     }
   };
-  const errorId = submitted ? firstIssue()?.id : undefined;
+  const issue = submitted ? firstIssue() : undefined;
+  const errorId = issue?.id;
+  // 同一次只标记第一个错误控件，辅助说明与可见错误共享同一个 ID。
+  const field = (id: string) => ({
+    id,
+    "aria-invalid": errorId === id,
+    "aria-describedby": errorId === id ? "rule-error" : undefined,
+  });
+  // 文件选择器返回时，原设置页可能已离开、资料可能已删除或被手动编辑。不以旧快照覆盖新规则。
+  const current = useRef<typeof rules>();
+  useLayoutEffect(() => {
+    current.current = rules;
+    return () => {
+      current.current = undefined;
+    };
+  }, [rules]);
   /** 规则资料只保存用户明确选择的路径，不读取文件内容，也不改变模板正文。 */
   const chooseMaterial = async (ruleIndex: number, materialId: string) => {
     try {
       const [path] = await chooseFiles(false);
-      if (!path) return;
+      if (!path || !current.current) return;
+      if (rules !== current.current) {
+        toast.info("项目规则已变化，请重新选择文件");
+        return;
+      }
       setRules(
         rules.map((rule, index) =>
           index === ruleIndex
@@ -459,13 +563,22 @@ function Rules({
   return (
     <section className="settings-card rules">
       <div className="setting-row">
-        <span className="grow">
-          精确匹配优先。项目环境仅供推荐，请核实实际代码归属。
-        </span>
-        <HelpTip title="项目规则如何匹配">
-          精确匹配项目、产品或执行名称，也可以填写列表中的
-          #编号。关键词同时匹配工单标题。冲突时需要你确认，规则不会决定源码归属。
-        </HelpTip>
+        <div className="flex items-center gap-1 grow">
+          <strong>项目规则</strong>
+          <HelpTip title="项目规则如何匹配">
+            项目、产品或执行名称优先精确匹配，也可填写列表中的
+            #编号。关键词还会匹配工单标题，多项匹配时需确认。请自行核实代码归属。
+          </HelpTip>
+          {!!rules.length && (
+            <>
+              <span className="ml-3">默认组合</span>
+              <HelpTip title="默认组合如何生效">
+                任务和 Bug
+                可分别指定默认组合。匹配时优先使用手动选择的场景，批量操作还会优先沿用适用的工作台工单模板。
+              </HelpTip>
+            </>
+          )}
+        </div>
         <button
           className="btn"
           onClick={() =>
@@ -494,7 +607,7 @@ function Rules({
           <div key={i} className="setting-stack">
             <div className="setting-rule-fields">
               <Switch
-                label="启用规则"
+                label={"启用第 " + (i + 1) + " 条项目规则"}
                 checked={r.enabled}
                 onChange={(enabled) => patch({ enabled })}
               />
@@ -517,8 +630,7 @@ function Rules({
                   匹配内容
                 </FieldLabel>
                 <input
-                  id={"match-" + i}
-                  aria-invalid={errorId === "match-" + i}
+                  {...field("match-" + i)}
                   aria-required="true"
                   className="field"
                   placeholder="项目 / 产品 / 执行"
@@ -535,8 +647,7 @@ function Rules({
                   推荐工作区
                 </FieldLabel>
                 <input
-                  id={"name-" + i}
-                  aria-invalid={errorId === "name-" + i}
+                  {...field("name-" + i)}
                   aria-required="true"
                   className="field"
                   placeholder="推荐工作区"
@@ -546,12 +657,17 @@ function Rules({
               </div>
               <IconButton
                 className="icon"
-                title="移除规则"
+                title="移除这条项目规则及其资料"
                 onClick={() => setRules(rules.filter((v) => v !== r))}
               >
                 <Trash2 />
               </IconButton>
             </div>
+            {(errorId === "match-" + i || errorId === "name-" + i) && (
+              <p id="rule-error" className="danger text-caption" role="alert">
+                {issue?.message}
+              </p>
+            )}
             <div className="setting-rule-mappings">
               {(["task", "bug"] as const).map((k) => (
                 <label
@@ -589,26 +705,32 @@ function Rules({
                     只保存路径或链接文本。仅在提示词存在同名变量时提供手动填入，不自动读取或附加文件。
                   </p>
                 </div>
-                <button
-                  className="btn"
-                  disabled={r.materials.length >= 30}
-                  onClick={() =>
-                    patch({
-                      materials: [
-                        ...r.materials,
-                        {
-                          id: crypto.randomUUID(),
-                          name: "",
-                          variable: "",
-                          value: "",
-                        },
-                      ],
-                    })
+                <HoverTip
+                  content={
+                    r.materials.length >= 30 ? "每条规则最多添加 30 条资料" : ""
                   }
                 >
-                  <Plus />
-                  添加资料
-                </button>
+                  <button
+                    className="btn"
+                    disabled={r.materials.length >= 30}
+                    onClick={() =>
+                      patch({
+                        materials: [
+                          ...r.materials,
+                          {
+                            id: crypto.randomUUID(),
+                            name: "",
+                            variable: "",
+                            value: "",
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    <Plus />
+                    添加资料
+                  </button>
+                </HoverTip>
               </div>
               {r.materials.map((material) => (
                 <div className="material-row" key={material.id}>
@@ -621,8 +743,7 @@ function Rules({
                       资料名称
                     </FieldLabel>
                     <input
-                      id={"material-name-" + material.id}
-                      aria-invalid={errorId === "material-name-" + material.id}
+                      {...field("material-name-" + material.id)}
                       aria-required="true"
                       className="field"
                       aria-label="资料名称"
@@ -649,10 +770,7 @@ function Rules({
                       对应变量
                     </FieldLabel>
                     <input
-                      id={"material-variable-" + material.id}
-                      aria-invalid={
-                        errorId === "material-variable-" + material.id
-                      }
+                      {...field("material-variable-" + material.id)}
                       aria-required="true"
                       className="field"
                       aria-label="对应变量"
@@ -680,10 +798,7 @@ function Rules({
                     </FieldLabel>
                     <div className="material-value-control">
                       <input
-                        id={"material-value-" + material.id}
-                        aria-invalid={
-                          errorId === "material-value-" + material.id
-                        }
+                        {...field("material-value-" + material.id)}
                         aria-required="true"
                         className="field"
                         aria-label="资料路径或链接"
@@ -703,7 +818,6 @@ function Rules({
                       <IconButton
                         className="icon"
                         title="选择本地文件"
-                        aria-label="选择本地文件"
                         onClick={() => void chooseMaterial(i, material.id)}
                       >
                         <FolderOpen />
@@ -722,6 +836,20 @@ function Rules({
                   >
                     <Trash2 />
                   </IconButton>
+                  {issue &&
+                    [
+                      "material-name-",
+                      "material-variable-",
+                      "material-value-",
+                    ].some((prefix) => issue.id === prefix + material.id) && (
+                      <p
+                        id="rule-error"
+                        className="danger text-caption col-span-full"
+                        role="alert"
+                      >
+                        {issue.message}
+                      </p>
+                    )}
                 </div>
               ))}
             </div>
@@ -737,7 +865,7 @@ function Rules({
             if (issue) {
               setSubmitted(true);
               document.getElementById(issue.id)?.focus();
-              return toast.error(issue.message);
+              return;
             }
             setSubmitted(false);
             save({ ...data, integration: { ...data.integration, rules } }, () =>
@@ -755,47 +883,90 @@ function Rules({
 /** 子页面切换不卸载工作台状态，返回时恢复原位置。 */
 export function Settings(props: Props) {
   const { data, save, tab, change, back, updates, clear, busy } = props;
-  const [rules, setRules] = useState(data.integration.rules);
+  // 仅在有未保存修改时使用本地规则草稿。恢复内置组合可能将原组合的项目映射调整到副本，
+  // 直接读最新快照可以避免下次保存时用旧 ID 覆盖这些调整。
+  const [draftRules, setRules] = useState<Library["integration"]["rules"]>();
+  const rules = draftRules ?? data.integration.rules;
   const [pending, setPending] = useState(false);
   // 账号和口令随连接页卸载。尚未保存的站点和规则保留到离开设置并明确放弃为止。
   const [server, setServer] = useState(data.integration.server);
-  const [leaving, setLeaving] = useState<"back" | "zen">();
-  const [accelerator, setAccelerator] = useState(data.globalSearch.accelerator);
+  const [leaving, setLeaving] = useState<Parameters<LeaveSettings>[0]>();
+  const [secret, markSecret] = useState(false);
+  const [switchTo, setSwitchTo] = useState<Tab>();
   const [disableDrafts, setDisableDrafts] = useState(false);
-  const acceleratorError = validateAccelerator(accelerator);
   const dirtyRules =
+    !!draftRules &&
     JSON.stringify(rules) !== JSON.stringify(data.integration.rules);
+  useEffect(() => {
+    if (draftRules && !dirtyRules) setRules(undefined);
+  }, [draftRules, dirtyRules]);
   const dirtyServer =
     data.integration.enabled && server.trim() !== data.integration.server;
-  const leave = (target: "back" | "zen") => {
-    if (dirtyRules || dirtyServer) setLeaving(target);
-    else if (target === "zen") props.open();
-    else back();
+  useUnsaved(dirtyRules || dirtyServer, "禅道地址或项目规则");
+  useUnsaved(secret, "尚未提交的登录口令");
+  const leave: LeaveSettings = (target) => {
+    if (secret || dirtyRules || dirtyServer) setLeaving(target);
+    else target.run();
   };
+  useImperativeHandle(props.requestLeave, () => leave);
   return (
-    <div className="shell settings">
+    <div
+      className="shell settings"
+      data-search-blocked={
+        dirtyRules || dirtyServer || pending || tab === "禅道连接"
+      }
+    >
       <Sidebar
         back={{
           label: "返回",
           icon: ArrowLeft,
           disabled: pending || busy,
-          onClick: () => leave("back"),
+          onClick: () => leave({ label: "放弃并返回", run: back }),
         }}
         actions={(Object.keys(tabs) as Tab[]).map((t) => ({
           label: t,
           icon: tabs[t],
-          onClick: () => change(t),
+          onClick: () => (secret && t !== tab ? setSwitchTo(t) : change(t)),
           active: t === tab,
           disabled: pending || busy,
           dot: t === "关于" && updates.release?.newer,
         }))}
         footer={<div className="version">Agent Tips v{version}</div>}
       />
+      {switchTo && (
+        <Modal
+          title="放弃尚未提交的登录口令？"
+          close={() => setSwitchTo(undefined)}
+        >
+          <div className="buttons">
+            <button
+              data-initial-focus
+              className="btn"
+              onClick={() => setSwitchTo(undefined)}
+            >
+              继续编辑
+            </button>
+            <button
+              className="btn danger"
+              onClick={() => {
+                change(switchTo);
+                setSwitchTo(undefined);
+              }}
+            >
+              放弃并切换
+            </button>
+          </div>
+        </Modal>
+      )}
       {leaving && (
         <Modal title="设置尚未保存" close={() => setLeaving(undefined)}>
           <p className="muted mb-4">
             离开后将放弃对
-            {[dirtyServer ? "禅道地址" : "", dirtyRules ? "项目规则" : ""]
+            {[
+              secret ? "登录口令" : "",
+              dirtyServer ? "禅道地址" : "",
+              dirtyRules ? "项目规则" : "",
+            ]
               .filter(Boolean)
               .join("和")}
             的编辑。
@@ -805,26 +976,23 @@ export function Settings(props: Props) {
               className="btn"
               data-initial-focus
               onClick={() => {
-                change(dirtyServer ? "禅道连接" : "项目规则");
+                change(secret || dirtyServer ? "禅道连接" : "项目规则");
                 setLeaving(undefined);
               }}
             >
               继续编辑
             </button>
-            <button
-              className="btn danger"
-              onClick={leaving === "zen" ? props.open : back}
-            >
-              {leaving === "zen" ? "放弃并查看待办" : "放弃并返回"}
+            <button className="btn danger" onClick={leaving.run}>
+              {leaving.label}
             </button>
           </div>
         </Modal>
       )}
       {disableDrafts && (
-        <Modal title="关闭草稿持久化？" close={() => setDisableDrafts(false)}>
+        <Modal title="关闭本机草稿保存？" close={() => setDisableDrafts(false)}>
           <p className="muted mb-4">
-            将从本机数据库清除 {props.drafts.length}{" "}
-            份已暂存草稿。当前工作台内容只保留到本次应用会话结束。提示词、禅道待办缓存和复制历史不受影响。
+            将从本机清除 {props.drafts.length}{" "}
+            份暂存草稿和已保存的工作台版本。本次会话仍可使用，退出后不再保留。提示词、禅道待办缓存和复制历史不受影响。
           </p>
           <div className="buttons">
             <button
@@ -839,7 +1007,7 @@ export function Settings(props: Props) {
               disabled={busy}
               onClick={() => {
                 setDisableDrafts(false);
-                props.saveDrafts(false, []);
+                props.saveDrafts(false, props.drafts);
               }}
             >
               关闭并清除草稿
@@ -884,111 +1052,36 @@ export function Settings(props: Props) {
                 <div className="setting-row">
                   保存组合 <kbd className="ml-auto">Ctrl + S</kbd>
                 </div>
-                <div className="setting-row">
-                  统一搜索 <kbd className="ml-auto">Ctrl + K</kbd>
-                </div>
-                <div className="setting-stack">
-                  <div className="setting-row">
-                    <div className="grow">
-                      <label htmlFor="pref-global">
-                        <strong>桌面全局搜索</strong>
-                      </label>
-                      <p className="muted">
-                        只在桌面端注册。触发后显示统一搜索，不会读取剪贴板或向其他应用粘贴。
-                      </p>
+                <div className="setting-row search-preference">
+                  <div className="grow">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <strong>统一搜索</strong>
+                      <kbd>应用内双击 Shift</kbd>
+                      <kbd>全局按住 Ctrl 再双击 Shift</kbd>
                     </div>
+                    <p
+                      role="status"
+                      className={
+                        props.shortcutStatus === "failed"
+                          ? "danger text-caption mt-0.5"
+                          : "muted"
+                      }
+                    >
+                      {searchStatus[props.shortcutStatus]}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <label htmlFor="pref-global">桌面全局搜索</label>
                     <Switch
                       id="pref-global"
                       label="启用桌面全局搜索"
                       checked={data.globalSearch.enabled}
-                      disabled={
-                        busy ||
-                        (!data.globalSearch.enabled && !!acceleratorError)
-                      }
+                      disabled={busy}
                       onChange={(enabled) =>
-                        save(
-                          {
-                            ...data,
-                            globalSearch: {
-                              enabled,
-                              accelerator: acceleratorError
-                                ? data.globalSearch.accelerator
-                                : accelerator.trim(),
-                            },
-                          },
-                          // 保存偏好不代表系统已注册成功。启用结果由下方实时状态反馈。
-                          enabled
-                            ? undefined
-                            : () => toast.success("已关闭全局快捷键"),
-                        )
+                        save({ ...data, globalSearch: { enabled } })
                       }
                     />
                   </div>
-                  <div className="flex gap-2 items-center">
-                    <div className="grow min-w-0">
-                      <FieldLabel
-                        htmlFor="global-search-shortcut"
-                        required
-                        className="field-name field-label-block"
-                      >
-                        唤起快捷键
-                      </FieldLabel>
-                      <input
-                        id="global-search-shortcut"
-                        aria-required="true"
-                        className="field w-full"
-                        value={accelerator}
-                        onChange={(event) => setAccelerator(event.target.value)}
-                        placeholder="CommandOrControl+Shift+Space"
-                        aria-invalid={!!acceleratorError}
-                      />
-                    </div>
-                    <button
-                      className="btn self-end"
-                      disabled={
-                        busy ||
-                        !!acceleratorError ||
-                        accelerator.trim() === data.globalSearch.accelerator
-                      }
-                      onClick={() =>
-                        save(
-                          {
-                            ...data,
-                            globalSearch: {
-                              enabled: data.globalSearch.enabled,
-                              accelerator: acceleratorError
-                                ? data.globalSearch.accelerator
-                                : accelerator.trim(),
-                            },
-                          },
-                          data.globalSearch.enabled
-                            ? undefined
-                            : () => toast.success("已保存快捷键"),
-                        )
-                      }
-                    >
-                      保存
-                    </button>
-                  </div>
-                  <p
-                    className={
-                      acceleratorError || props.shortcutStatus === "failed"
-                        ? "danger text-caption"
-                        : "muted text-caption"
-                    }
-                    role="status"
-                  >
-                    {acceleratorError ||
-                      (props.shortcutStatus === "registering"
-                        ? "正在注册快捷键…"
-                        : props.shortcutStatus === "active"
-                          ? "快捷键已注册"
-                          : props.shortcutStatus === "failed"
-                            ? "注册失败或被其他程序占用，仍可使用应用内搜索按钮"
-                            : props.shortcutStatus === "unavailable"
-                              ? "当前浏览器调试环境不支持系统全局快捷键，应用内搜索仍可使用"
-                              : "已关闭，可随时启用。格式示例 · CommandOrControl+Shift+Space")}
-                  </p>
                 </div>
                 <div className="setting-row">
                   复制工作台预览 <kbd className="ml-auto">Ctrl + Enter</kbd>
@@ -1012,14 +1105,16 @@ export function Settings(props: Props) {
                 <section className="settings-card">
                   <div className="setting-row">
                     <div className="grow">
-                      <strong>提示词及组合分享</strong>
+                      <div className="flex items-center gap-1">
+                        <strong>提示词及组合分享</strong>
+                        <HelpTip title="分享与备份的区别">
+                          分享适合把选中的内容发给同事，组合会带上所需提示词。个人备份还可迁移偏好和项目规则，请妥善保管。
+                        </HelpTip>
+                      </div>
                       <p className="muted">
                         分享模板、组合关系和快捷追问，不包含工作台草稿、禅道账号或复制历史。
                       </p>
                     </div>
-                    <HelpTip title="分享与备份的区别">
-                      分享只包含你选择的提示词及组合依赖，适合发给同事。个人备份用于迁移本机资料，范围更广且可能是明文文件。
-                    </HelpTip>
                   </div>
                   <div className="setting-row buttons">
                     <button
@@ -1041,14 +1136,16 @@ export function Settings(props: Props) {
                 <section className="settings-card">
                   <div className="setting-row">
                     <div className="grow">
-                      <strong>个人数据备份与恢复</strong>
+                      <div className="flex items-center gap-1">
+                        <strong>个人数据备份与恢复</strong>
+                        <HelpTip title="恢复会替换什么">
+                          恢复将替换提示词、组合、快捷追问、规则和所含偏好。备份未包含历史时保留本机历史，禅道凭据和服务器配置不会迁移。
+                        </HelpTip>
+                      </div>
                       <p className="muted">
-                        备份提示词、组合、快捷追问、项目规则及偏好。恢复前会创建当前数据的安全副本。
+                        备份为明文文件，请妥善保管。恢复前会创建当前数据的安全副本。
                       </p>
                     </div>
-                    <HelpTip title="恢复会替换什么">
-                      恢复将替换备份实际包含的提示词、组合、追问、规则和偏好。默认未备份的本机复制历史会保留，禅道凭据和服务器配置不会迁移。
-                    </HelpTip>
                   </div>
                   <div className="setting-row buttons">
                     <button
@@ -1073,13 +1170,18 @@ export function Settings(props: Props) {
               <section className="settings-card">
                 <div className="setting-row">
                   <div className="grow">
-                    <label htmlFor="pref-drafts">
-                      <strong>工作台草稿暂存</strong>
-                    </label>
+                    <div className="flex items-center gap-1">
+                      <label htmlFor="pref-drafts">
+                        <strong>工作台草稿暂存</strong>
+                      </label>
+                      <HelpTip title="草稿会保存哪些内容">
+                        在工作台顶部「草稿」中暂存、切换或删除。草稿保留所选提示词、填写内容、工单关联和临时预览，不加入分享文件或个人备份。
+                      </HelpTip>
+                    </div>
                     <p className="muted">
                       {data.persistDrafts
                         ? `已启用本机保存 · ${props.drafts.length} 份暂存草稿`
-                        : "已关闭持久化，只保存在当前应用会话。启用后，工单链接、变量和本机路径会写入本机数据库。"}
+                        : "仅保留到退出应用。启用后可在重启后继续使用。"}
                     </p>
                   </div>
                   <Switch
@@ -1094,8 +1196,8 @@ export function Settings(props: Props) {
                   />
                 </div>
                 <p className="setting-note muted">
-                  草稿不会加入分享文件或个人备份。工作台顶部「草稿」入口可命名、切换和删除，最多保留
-                  8 份。
+                  除当前保存版本外，最多保留 8
+                  份暂存草稿。启用后，草稿中的工单链接、变量值和文件路径会保存在本机。
                 </p>
               </section>
             )}
@@ -1103,12 +1205,17 @@ export function Settings(props: Props) {
               <section className="settings-card">
                 <div className="setting-row">
                   <div className="grow">
-                    <label htmlFor="pref-history">
-                      <strong>保留复制历史</strong>
-                    </label>
+                    <div className="flex items-center gap-1">
+                      <label htmlFor="pref-history">
+                        <strong>保留复制历史</strong>
+                      </label>
+                      <HelpTip title="复制历史会记录什么">
+                        复制提示词后保存完整正文，片段排序会参考历史中的使用次数。关闭后停止记录，已有历史需单独清空。
+                      </HelpTip>
+                    </div>
                     <p className="muted">
                       本机最多保留 {historyLimit}{" "}
-                      条完整正文，包含链接和填写内容。片段排序参考历史中的使用次数，关闭后停止新增。
+                      条完整正文，包含链接和填写内容。
                     </p>
                   </div>
                   <Switch
@@ -1133,10 +1240,23 @@ export function Settings(props: Props) {
                 </div>
               </section>
             )}
+            {tab === "数据" && (
+              <ResetSection
+                reset={props.reset}
+                dirtySettings={dirtyRules || dirtyServer}
+                dirtyRules={dirtyRules}
+                editRules={() => change("项目规则")}
+                discardRules={() => setRules(undefined)}
+                busy={busy}
+                pending={pending}
+                setPending={setPending}
+              />
+            )}
             {tab === "禅道连接" && (
               <Connection
+                markSecret={markSecret}
                 {...props}
-                open={() => leave("zen")}
+                open={() => leave({ label: "放弃并查看待办", run: props.open })}
                 server={server}
                 setServer={setServer}
                 pending={pending}

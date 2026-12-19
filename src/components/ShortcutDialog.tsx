@@ -2,6 +2,7 @@
  * 快捷追问使用一次性的独立输入，仅按用户主动选择引用匹配的工作台字段，不自动携带附加片段或临时预览。
  * @author ahui
  */
+import { useUnsaved } from "../hooks/useUnsaved";
 import { useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import { toast } from "sonner";
@@ -51,6 +52,7 @@ export function ShortcutDialog({
       .map((k) => [k, context[k]]),
   );
   if (items.length) sources[linkKey] = items.map((t) => t.link).join("\n");
+  useUnsaved(Object.values(values).some(Boolean), "快捷追问填写");
   const cancel = () => {
     if (busy) return;
     if (Object.values(values).some(Boolean)) setDiscard(true);
@@ -147,7 +149,11 @@ export function ShortcutDialog({
         )}
         <div className="shortcut-preview">
           {result.text ? (
-            <Preview text={result.text} segments={result.segments} />
+            <Preview
+              passive={!!prompt.online || !!prompt.passive}
+              text={result.text}
+              segments={result.segments}
+            />
           ) : (
             <p className="muted text-center">填写后在这里预览</p>
           )}

@@ -2,11 +2,13 @@
  * 组合和快捷追问共用有序提示词选择器。所有调整留在弹窗草稿，确认保存才更新引用。
  * @author ahui
  */
+import { useUnsaved } from "../hooks/useUnsaved";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { FieldLabel, Modal } from "./ui";
 import { HoverTip, IconButton } from "./ui/HoverTip";
-import { SearchInput } from "./ui/search-input";
+import { excerpt } from "../lib/fragmentSearch";
+import { Highlight, SearchInput } from "./ui/search-input";
 import { HelpTip } from "./ui/HelpTip";
 import { matches, type Combo, type Prompt } from "../lib/prompts";
 import { SortableList } from "./ui/sortable-list";
@@ -52,6 +54,7 @@ export function OrderedPromptEditor(props: Props) {
   }, [ids]);
   const [search, setSearch] = useState("");
   const [discard, setDiscard] = useState(false);
+  useUnsaved(changed, "组合或快捷追问");
   const cancel = () => {
     if (busy) return;
     if (changed) setDiscard(true);
@@ -124,8 +127,8 @@ export function OrderedPromptEditor(props: Props) {
               无变量时点击即复制，有变量时先填写并预览。追问独立使用，不带入工作台的草稿或工单。
             </HelpTip>
           ) : (
-            <HelpTip title="组合如何使用">
-              第一项作为主提示词，其他片段按顺序追加。组合只保存提示词引用，工作台中的工单和本次填写内容不会保存到组合里。
+            <HelpTip title="如何保存和使用常用组合">
+              第一项是主提示词，其余片段按顺序追加。保存后可从侧栏使用，组合只记录提示词和顺序，不包含工单和本次填写内容。
             </HelpTip>
           )}
         </div>
@@ -159,7 +162,7 @@ export function OrderedPromptEditor(props: Props) {
                     <span className="truncate flex-1">{item.name}</span>
                   </HoverTip>
                   <IconButton
-                    title={shortcuts ? "移出快捷追问" : "移除"}
+                    title={shortcuts ? "移出快捷追问" : "从组合移除这条提示词"}
                     onClick={() =>
                       setIds((current) => current.filter((v) => v !== item.id))
                     }
@@ -193,7 +196,20 @@ export function OrderedPromptEditor(props: Props) {
                 }}
               >
                 <Plus />
-                <span className="truncate">{p.name}</span>
+                <span className="truncate">
+                  <Highlight text={p.name} query={search} />
+                  {search.trim() &&
+                    !p.name
+                      .toLowerCase()
+                      .includes(search.trim().toLowerCase()) && (
+                      <span className="muted ml-2">
+                        <Highlight
+                          text={excerpt(p.body, search)}
+                          query={search}
+                        />
+                      </span>
+                    )}
+                </span>
                 <small className="ml-auto shrink-0 muted text-caption">
                   {p.category}
                 </small>
@@ -216,9 +232,25 @@ export function OrderedPromptEditor(props: Props) {
           <button type="button" className="btn" onClick={cancel}>
             取消
           </button>
-          <button className="btn primary" disabled={!canSave}>
-            保存
-          </button>
+          <HoverTip
+            content={
+              busy
+                ? "正在保存，请稍候"
+                : shortcuts
+                  ? changed
+                    ? "更新侧栏快捷追问"
+                    : "尚未调整快捷追问"
+                  : !name.trim()
+                    ? "请先填写组合名称"
+                    : !ids.length
+                      ? "请至少选择一条提示词"
+                      : "保存提示词及顺序到常用组合"
+            }
+          >
+            <button type="submit" className="btn primary" disabled={!canSave}>
+              保存
+            </button>
+          </HoverTip>
         </div>
       </form>
       {discard && (

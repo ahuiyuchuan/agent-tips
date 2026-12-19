@@ -16,6 +16,7 @@ export function TicketList({
   generation,
   disabled,
   unifiedOrder = false,
+  linked = false,
 }: {
   items: Ticket[];
   change: (next: Ticket[]) => void;
@@ -23,6 +24,8 @@ export function TicketList({
   disabled: boolean;
   /** 独立尾部按用户选择顺序连续编号，模板批次仍按任务和 Bug 分开。 */
   unifiedOrder?: boolean;
+  /** 取消面板选择和移除工作台关联不会互相同步，提示需说明操作对象。 */
+  linked?: boolean;
 }) {
   const groupOf = (ticket: Pick<Ticket, "kind">) =>
     unifiedOrder ? "references" : ticket.kind;
@@ -88,13 +91,13 @@ export function TicketList({
                   </button>
                 </HoverTip>
                 <IconButton
-                  title="复制链接"
+                  title="复制工单链接"
                   onClick={() => copyTicketText(t.link, "链接")}
                 >
                   <Copy />
                 </IconButton>
                 <IconButton
-                  title="移除"
+                  title={linked ? "移除此关联工单" : "从面板已选中移除工单"}
                   onClick={() => change(items.filter((v) => v.link !== t.link))}
                 >
                   <X />

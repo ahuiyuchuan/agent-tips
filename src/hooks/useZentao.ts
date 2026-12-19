@@ -29,11 +29,11 @@ const initialView = () => ({
   recentOnly: false,
 });
 const initialViews = () => ({ task: initialView(), bug: initialView() });
-const preferenceKey = "agent-tips.zen.view";
+export const zenViewKey = "agent-tips.zen.view";
 /** 只持久化不含站点、账号、工单或搜索内容的视图偏好。存储不可用仅影响下次启动。 */
 function preferences() {
   try {
-    const p = JSON.parse(localStorage.getItem(preferenceKey) ?? "{}");
+    const p = JSON.parse(localStorage.getItem(zenViewKey) ?? "{}");
     return {
       kind: p?.kind === "bug" ? ("bug" as const) : ("task" as const),
       sort: (p?.sort === "deadline" || p?.sort === "priority"
@@ -89,7 +89,7 @@ export function useZentao(config: Config, detach: () => void) {
   useEffect(() => {
     if (!config.enabled) return;
     try {
-      localStorage.setItem(preferenceKey, JSON.stringify({ kind, sort }));
+      localStorage.setItem(zenViewKey, JSON.stringify({ kind, sort }));
     } catch {
       /* 隐私模式仍可在当前会话使用。 */
     }

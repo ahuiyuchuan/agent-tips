@@ -29,6 +29,16 @@ fn owner(handle: windows::Win32::Foundation::HWND) -> u32 {
     pid
 }
 
+/// 手势识别和显示窗口前的最终确认共用这一判断。应用在前台时只允许页面处理快捷键。
+/// 窗口切换过程中可能暂时没有前台窗口，此时既不唤起页面，也不返回无效的恢复目标。
+#[cfg(windows)]
+pub(super) fn external_foreground() -> Option<(isize, u32)> {
+    // SAFETY: 只借用现有顶层窗口句柄，不解引用、不关闭外部对象。
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let pid = owner(hwnd);
+    (pid != 0 && pid != std::process::id()).then_some((hwnd.0 as isize, pid))
+}
+
 /// 必须在显示工作台之前调用。应用自身已在前台时不产生可恢复的代次。
 #[tauri::command]
 pub fn capture_search_focus(state: State<'_, SearchFocus>) -> Option<u32> {
@@ -37,11 +47,8 @@ pub fn capture_search_focus(state: State<'_, SearchFocus>) -> Option<u32> {
     guard.1 = None;
     #[cfg(windows)]
     {
-        // SAFETY: 只借用现有顶层窗口句柄，不解引用、不关闭外部对象。
-        let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-        let pid = owner(hwnd);
-        if pid != 0 && pid != std::process::id() {
-            guard.1 = Some((hwnd.0 as isize, pid));
+        guard.1 = external_foreground();
+        if guard.1.is_some() {
             return Some(guard.0);
         }
     }

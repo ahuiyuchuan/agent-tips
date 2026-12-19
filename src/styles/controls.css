@@ -151,6 +151,11 @@ input.field,
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: var(--shadow-md);
+}
+/* 定位完成前浮层没有动画。若关闭时才读到入场动画，Presence 会将它当作退出动画，
+   暂留上一层。只在打开态淡入，让关闭态在同一次布局中卸载并释放交互。 */
+.select-popup[data-state="open"],
+.menu[data-state="open"] {
   animation: popup-in 0.12s ease-out;
 }
 .select-popup {
@@ -195,20 +200,39 @@ input.field,
   place-items: center;
   width: 14px;
 }
+/* 浮层中的 Radix 会为最高层内联设置 pointer-events:auto。
+   短提示和外层定位容器都必须透传鼠标，防止遮住下一行的操作。问号说明卡仍可移入阅读。 */
+[data-radix-popper-content-wrapper]:has(> .hover-tip),
 .hover-tip {
-  max-width: min(380px, calc(100vw - 16px));
+  pointer-events: none !important;
+}
+.hover-tip {
+  max-width: min(280px, var(--radix-tooltip-content-available-width));
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   line-height: 18px;
-  z-index: 150;
-  padding: 4px 10px;
+  z-index: 130;
+  padding: 6px 12px;
   background: var(--inverse-bg);
   color: var(--inverse-fg);
   border-radius: 999px;
   font-size: 12px;
+  font-weight: 500;
   box-shadow: var(--shadow-md);
-  animation: popup-in 0.08s ease-out;
-  pointer-events: none;
+}
+.hover-tip[data-state="delayed-open"],
+.hover-tip[data-state="instant-open"] {
+  animation: tip-in 0.1s ease-out;
+}
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+}
+/* 禁用原因的键盘阅读入口不参与布局，焦点框画在被解释的按钮上。 */
+button:disabled:has(+ .disabled-tip:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .ui-toast[data-sonner-toast] {
   overflow-wrap: anywhere;
@@ -220,6 +244,7 @@ input.field,
 }
 /* 多个长模板名不占满小窗口，完整名称仍可在通知内滚动查看。 */
 .ui-toast[data-sonner-toast] [data-content] {
+  white-space: pre-line;
   min-width: 0;
   max-height: 25vh;
   overflow-y: auto;
@@ -249,12 +274,14 @@ input.field,
   }
 }
 /* 指示块与文字层分离，允许同一组中的按钮按内容采用不同宽度。 */
-.segments {
+.segments,
+.page-tabs {
   position: relative;
   isolation: isolate;
   min-height: 36px;
 }
-.segments button {
+.segments button,
+.page-tabs button {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -269,35 +296,50 @@ input.field,
   transition: color 0.15s;
 }
 .segments button:hover:not(:disabled),
-.segments button[aria-pressed="true"] {
+.segments button[aria-pressed="true"],
+.page-tabs button:hover:not(:disabled),
+.page-tabs button[aria-selected="true"] {
   color: var(--text-1);
 }
-.segment-indicator {
+.segment-indicator,
+.tab-underline {
   position: absolute;
   pointer-events: none;
+}
+.segment-indicator {
   background: var(--bg-card);
   border-radius: 7px;
   box-shadow: var(--shadow-sm);
 }
-.segment-indicator[data-slide] {
+.segment-indicator[data-slide],
+.tab-underline[data-slide] {
   transition:
     left 0.2s ease-out,
     width 0.2s ease-out,
     height 0.2s ease-out;
 }
-.source-tabs {
+/* 页签只为当前面板画一条下划线，外层工具栏负责整行底边。 */
+.page-tabs {
   display: flex;
   align-items: stretch;
-  gap: 12px;
-  border-bottom: 1px solid var(--border);
+  margin-bottom: -1px;
+  gap: 16px;
+  height: 36px;
 }
-.source-tabs button {
-  padding: 0 6px;
-  white-space: nowrap;
-  color: var(--text-2);
+.page-tabs button {
+  padding: 0 2px;
+  border-radius: 0;
 }
-.source-tabs [aria-pressed="true"] {
-  color: var(--text-1);
+.page-tabs [aria-selected="true"] {
+  font-weight: 600;
+}
+.tab-underline::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--text-1);
+  border-radius: 999px;
 }
 .transfer {
   display: flex;
@@ -406,20 +448,10 @@ input.field,
     margin-left: 25px;
   }
 }
-.source-tabs .segment-indicator {
-  box-shadow: inset 0 -2px var(--text-1);
-  background: transparent;
-  border-radius: 0;
-}
 .ui-toast[data-sonner-toast] [data-close-button] {
   left: auto;
   right: 0;
   transform: translate(25%, -25%);
-}
-@media (prefers-reduced-motion: reduce) {
-  .segment-indicator[data-slide] {
-    transition: none;
-  }
 }
 .help-trigger {
   display: inline-grid;
@@ -429,6 +461,7 @@ input.field,
   width: 20px;
   height: 20px;
   color: var(--text-3);
+  vertical-align: middle;
 }
 .help-trigger:hover,
 .help-trigger[data-state="open"] {
@@ -438,20 +471,30 @@ input.field,
 .help-trigger svg.lucide {
   width: 14px;
   height: 14px;
+  stroke-width: 1.5;
 }
 .help-card {
   z-index: 120;
-  width: min(290px, 86vw);
+  width: max-content;
+  max-width: min(300px, var(--radix-popover-content-available-width));
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 18px;
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px;
+  border-radius: 8px;
+  padding: 9px 12px 10px;
   box-shadow: var(--shadow-md);
-  animation: popup-in 0.12s ease-out;
+}
+.help-card[data-state="open"] {
+  animation: tip-in 0.12s ease-out;
 }
 .help-card p {
-  color: var(--text-2);
-  margin-top: 3px;
+  margin-top: 2px;
   white-space: pre-line;
 }
 .file-list {
@@ -537,10 +580,17 @@ input.field,
   padding-bottom: 4px;
 }
 .hover-tip.long-tip {
+  max-width: min(380px, var(--radix-tooltip-content-available-width));
   max-height: min(12em, 50vh);
   overflow: hidden;
   border-radius: 8px;
   padding: 6px 10px;
+}
+/* 搜索框控件高 32，清空的操作热区独立于图标线条。 */
+.search svg.lucide {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.5;
 }
 
 .menu [data-disabled] {

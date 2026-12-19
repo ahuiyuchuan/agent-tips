@@ -5,11 +5,15 @@
  */
 import { defaultShortcutIds } from "../lib/workflow";
 import type { Library, Prompt } from "../lib/prompts";
-const texts = import.meta.glob<string>("./*.txt", {
-  eager: true,
-  query: "?raw",
-  import: "default",
-});
+// 明确列出随软件交付的正文。在线目录由独立构建发布，绝不按目录通配打包。
+const texts = import.meta.glob<string>(
+  "./{scope,commit,fix,develop,review,regression}.txt",
+  {
+    eager: true,
+    query: "?raw",
+    import: "default",
+  },
+);
 import integration from "./integration.json";
 const checks =
   "先核实业务依据、验收范围和实际调用链，查找并复用项目同类实现，保持命名、注释和交互一致。只处理本次范围，不增加特例，不覆盖既有改动。检查边界、空值、异常、权限、并发与兼容性，按需同步注释、文档和测试。完成后逐文件复核差异，执行适用检查并说明修改位置、验证结果、未验证风险和待确认事项。未经要求不提交、不推送。";
@@ -42,18 +46,6 @@ const additions: [string, string, Prompt["category"], string][] = [
       checks,
   ],
   [
-    "optimize",
-    "代码与性能优化",
-    "需求",
-    "先用实际证据定位瓶颈，确认数据量、调用次数和资源消耗，再参考项目已有实现优化。避免循环查询 SQL 或 API。保持原有行为和接口兼容，给出可复现的前后对比、回归结果与限制。",
-  ],
-  [
-    "style",
-    "页面样式、布局与交互调整",
-    "需求",
-    "先查看已有页面、公共组件和样式规范，按提供的截图及说明调整。核对缩放、宽窄窗口、长文本、明暗主题、焦点、加载及异常状态。提示词、组合、快捷追问、工单等所有有序列表统一复用拖拽排序组件及手柄，支持键盘排序并隔离不同业务分组；覆盖首项、末项、单项、空列表、筛选及快速增删，不混用上移/下移按钮。新增、删除或替换操作控件时，复核完整父级操作组在不同状态下的排列、对齐和点击热区。保持无关业务和页面不变，实际运行并说明验证范围。",
-  ],
-  [
     "diagnose",
     "仅分析，不修改代码",
     "Bug",
@@ -72,21 +64,6 @@ const additions: [string, string, Prompt["category"], string][] = [
     "对照【{{说明文档路径}}】逐项检查实际实现、遗漏和边界，直接修正范围内偏差，再核对验收结果。\n{{补充需求}}\n\n" +
       checks,
   ],
-  [
-    "bugAnalysis",
-    "禅道 Bug 问题分析",
-    "Bug",
-    "仅分析以下 Bug，暂不修改代码。逐项核对现象、复现路径、日志和业务依据，说明根因、影响、修复建议和回归要点。\n{{禅道链接}}",
-  ],
-  [
-    "platform",
-    "平台与流程引擎规范",
-    "规范",
-    texts["./project.txt"]
-      .trim()
-      .split(/\r?\n\r?\n/)
-      .at(-1)!,
-  ],
 ];
 export const addedIds = new Set(additions.map(([id]) => id));
 const items: [string, string, Prompt["category"], string?][] = [
@@ -94,46 +71,8 @@ const items: [string, string, Prompt["category"], string?][] = [
   ["fix", "Bug 定位与修复", "Bug"],
   ["review", "新需求全面复核", "需求"],
   ["regression", "Bug 修复复核", "Bug"],
-  ["sample", "新需求快速抽检", "需求"],
   ["scope", "范围控制与代码复用", "规范"],
-  ["project", "上游项目依赖与项目归属", "规范"],
   ["commit", "全面检查与 Git 提交消息", "复核"],
-  [
-    "browser",
-    "使用 Codex 内置浏览器",
-    "规范",
-    "使用 Codex 侧边内置浏览器访问提供的链接。无法访问时说明具体限制，不推测页面内容。",
-  ],
-  [
-    "batch",
-    "禁止循环查询 SQL 或 API",
-    "规范",
-    "禁止在循环中逐条查询数据库或调用 API。优先复用已有批量查询，按需分页，避免 N+1 请求。",
-  ],
-  [
-    "lock",
-    "禁止使用 FOR UPDATE",
-    "规范",
-    "禁止使用 FOR UPDATE。沿用项目已有的并发控制方式，验证重复提交、并发更新和失败回滚。",
-  ],
-  [
-    "check",
-    "复查并列出本次改动",
-    "复核",
-    "对照需求与本次差异再做一次全面检查，核实遗漏、交互、边界、异常和项目规范。范围内问题直接修复并复验，逐文件列出实际改动、影响范围、验证结果及未验证风险。",
-  ],
-  [
-    "analysis",
-    "禅道分析与 AI 开发说明",
-    "文档",
-    "仅分析以下禅道任务，结合当前项目编写可交给 AI 独立实施的开发说明。明确范围、业务依据、原型交互、数据与接口、同类实现、复用点、实施顺序、异常和边界、验收用例、回归与回滚。区分已确认事实与待确认项，最后单独列出需要我解答的问题。暂不修改业务代码或提供提交消息。\n{{禅道链接}}\n{{补充需求}}",
-  ],
-  [
-    "docReview",
-    "复核 AI 开发说明",
-    "文档",
-    "复核【{{说明文档路径}}】能否支撑 AI 独立开发。逐项对照需求、代码与验收标准，检查范围、数据、接口、交互、边界、异常、实施依赖及验证步骤。按影响列出缺漏、矛盾和待确认问题，给出具体修订建议，暂不开发。",
-  ],
   [
     "docDev",
     "按说明文档开发",
@@ -141,22 +80,10 @@ const items: [string, string, Prompt["category"], string?][] = [
     "依据【{{说明文档路径}}】实施开发。先对照现有代码核实范围和可复用实现，按文档逐项完成并验证正常流程、交互与异常边界。遇到矛盾时明确指出，不擅自扩大范围。交付改动清单及实际验证结果。",
   ],
   [
-    "accept",
-    "按原型与文档验收",
-    "文档",
-    "依据【{{资料目录}}】和需求文档【{{需求文档路径}}】逐模块验收。对照原型和现有组件，检查字段完整性、排列、输入对齐、操作反馈及异常恢复。核实 1920×1080 和缩放下的标签换行、遮挡与布局。\n样式规范：{{样式规范链接?}}\n逐文件核对后端业务规则、权限、数据边界与复用情况。按项目惯例直接修复范围内问题并再次检查，列出差异、修复和验证结果。",
-  ],
-  [
     "changes",
     "列出本轮改动",
     "复核",
     "请按仓库逐文件列出本次对话实际新增、修改和删除的内容，说明业务目的、改动边界和验证结果。区分原有未提交改动与本轮改动，不要漏掉公共模块及下游生效条件。",
-  ],
-  [
-    "remaining",
-    "核对 SQL 与平台配置",
-    "复核",
-    "对照本次需求再确认还差什么。分项列出需要执行的 SQL、平台或流程引擎配置、依赖生效条件、操作顺序、验证方式及仍需我确认的事项。能从当前项目核实的请先核实，不涉及的明确说明，不执行发布和外部写入。",
   ],
   [
     "files",
@@ -170,9 +97,6 @@ const items: [string, string, Prompt["category"], string?][] = [
     "复核",
     "请根据与本次任务有关的待提交业务代码，参考各仓库以往提交的风格、写法和规范，分别提供 Git 提交消息。覆盖本次全部业务改动，突出关键细节、边界和交互，详细但不赘述。排除测试、文档、已提交及无关改动。没有业务改动的仓库请明确说明。仅提供消息，不执行提交或推送。",
   ],
-  ["agents", "AGENTS.md 开发规范", "规范"],
-  ["taskReview", "禅道需求逐文件复核", "复核"],
-  ["bugReview", "禅道 Bug 逐行复核", "Bug"],
 ];
 export const defaults: Library = {
   version: 1,
@@ -185,7 +109,6 @@ export const defaults: Library = {
   shortcutIds: [...defaultShortcutIds],
   globalSearch: {
     enabled: true,
-    accelerator: "CommandOrControl+Shift+Space",
   },
   persistDrafts: true,
   workspaceDrafts: [],
@@ -195,27 +118,7 @@ export const defaults: Library = {
     name,
     category,
     star: ["general", "generalFix", "develop", "fix", "commit"].includes(id),
-    body:
-      id === "project"
-        ? texts["./project.txt"].split(/\r?\n\r?\n/)[0]
-        : (body ?? texts["./" + id + ".txt"].trim()),
+    body: body ?? texts["./" + id + ".txt"].trim(),
   })),
-  combos: [
-    {
-      id: "task",
-      name: "需求复核与提交消息",
-      ids: ["taskReview", "project", "platform", "scope", "commit"],
-    },
-    {
-      id: "bug",
-      name: "Bug 复核与提交消息",
-      ids: ["bugReview", "project", "platform", "scope", "commit"],
-    },
-    { id: "git", name: "提交前检查", ids: ["commit", "scope"] },
-    {
-      id: "projectRules",
-      name: "项目开发约束",
-      ids: ["project", "platform", "scope"],
-    },
-  ],
+  combos: [{ id: "git", name: "提交前检查", ids: ["commit", "scope"] }],
 };

@@ -7,7 +7,6 @@ import { useState } from "react";
 import {
   Download,
   RefreshCw,
-  Globe,
   ExternalLink,
   Sparkles,
   Star,
@@ -21,6 +20,16 @@ import logo from "../../../src-tauri/icons/icon.png";
 import { version } from "../../../package.json";
 import { Modal } from "../ui";
 import type { useUpdates } from "../../hooks/useUpdates";
+
+/** 折叠发布说明中的项目长链接和标题标记。保留校验值与段落，始终交由 React 作为文本转义。 */
+function readableNotes(notes: string) {
+  return notes
+    .replace(/^#{1,3} +/gm, "")
+    .replace(
+      /\[([^\]\n]+)\]\(https:\/\/github\.com\/ahuiyuchuan\/agent-tips\/[^\s)]+\)/g,
+      "$1",
+    );
+}
 /** 仅传递固定目的地，发布正文始终以纯文本展示，不执行其中的链接或 HTML。 */
 export function About({
   updates,
@@ -40,7 +49,7 @@ export function About({
     );
   };
   const message = busy
-    ? "正在检查 GitHub Releases…"
+    ? "正在检查更新…"
     : error ||
       (release === undefined
         ? "从 GitHub 检查最新稳定版本"
@@ -78,25 +87,27 @@ export function About({
         )}
       </div>
       <div className="setting-row links">
-        <button className="btn" onClick={() => open("home")}>
-          <Globe />
-          项目主页
-        </button>
+        {/* Star 条的按钮同时承担项目主页入口，关闭后再补回链接。 */}
+        {!showStar && (
+          <button className="btn" onClick={() => open("home")}>
+            <Github />
+            项目主页
+          </button>
+        )}
         <button className="btn" onClick={() => open("releases")}>
           <ExternalLink />
           更新日志
         </button>
-        <button
-          className="btn"
-          disabled={busy}
-          onClick={() => {
-            if (release) setNotes(true);
-            else open("releases");
-          }}
-        >
-          <Sparkles />
-          近期更新
-        </button>
+        {release?.notes.trim() && (
+          <button
+            className="btn"
+            disabled={busy}
+            onClick={() => setNotes(true)}
+          >
+            <Sparkles />
+            近期更新
+          </button>
+        )}
         <button className="btn" onClick={() => open("issues")}>
           <MessageSquarePlus />
           问题反馈
@@ -106,26 +117,26 @@ export function About({
         <div className="setting-row star-strip">
           <Star fill="currentColor" />
           <span className="grow">
-            如果 Agent Tips 帮到了你，请在 GitHub 点个 Star，这对我们意义重大
+            如果 Agent Tips 对你有帮助，欢迎在 GitHub 点个 Star。
           </span>
           <button className="btn" onClick={() => open("home")}>
             <Github />
-            去点 Star
+            项目主页
           </button>
           <IconButton className="icon" title="关闭提示" onClick={dismiss}>
             <X />
           </IconButton>
         </div>
       )}
-      {notes && release && (
+      {notes && release?.notes.trim() && (
         <Modal
           wide
           title={"近期更新 · v" + release.version}
           close={() => setNotes(false)}
         >
           <div className="muted">{release.published.slice(0, 10)}</div>
-          <div className="scroll whitespace-pre-wrap my-4">
-            {release.notes || "本次发布未提供更新说明"}
+          <div className="scroll whitespace-pre-wrap my-4 [overflow-wrap:anywhere]">
+            {readableNotes(release.notes)}
           </div>
           <button className="btn self-end" onClick={() => open("latest")}>
             查看完整发布

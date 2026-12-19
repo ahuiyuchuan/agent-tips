@@ -35,6 +35,7 @@
   --inverse-bg: #18181b;
   --inverse-fg: #fff;
   --danger: #b91c1c;
+  --warning-text: #a64a00;
   --source-extra-1: rgb(249 115 22 / 6%);
   --source-extra-2: rgb(14 165 233 / 6%);
   --source-extra-3: rgb(168 85 247 / 6%);
@@ -84,6 +85,7 @@
   --inverse-bg: #f4f4f5;
   --inverse-fg: #18181b;
   --danger: #fda4af;
+  --warning-text: #fcd34d;
   --source-extra-1: rgb(251 146 60 / 8%);
   --source-extra-2: rgb(56 189 248 / 8%);
   --source-extra-3: rgb(192 132 252 / 8%);
@@ -160,6 +162,9 @@ strong {
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   height: 100dvh;
+  /* 固定工作区边界，避免聚焦滚动区底部时连同标题栏一起上移。 */
+  position: fixed;
+  inset: 0;
 }
 main {
   isolation: isolate;
@@ -275,7 +280,7 @@ aside > .side-heading {
 }
 .combo:hover .icon,
 .combo:focus-within .icon,
-.combo .icon[data-state="open"] {
+.combo .icon[aria-expanded="true"] {
   opacity: 1;
 }
 header {
@@ -834,8 +839,8 @@ kbd {
   flex: 1 1 0%;
 }
 .search .icon {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
 }
 .search kbd {
   background: var(--bg-subtle);
@@ -1031,7 +1036,7 @@ kbd {
     height: auto;
   }
   .window-buttons {
-    display: none;
+    display: flex;
   }
   h1 {
     display: none;
@@ -1208,7 +1213,7 @@ h1 {
   width: 19px;
   height: 19px;
 }
-.rail .nav[data-state="open"] {
+.rail .nav[aria-expanded="true"] {
   background: var(--bg-selected);
 }
 .rail .new-dot {
@@ -1288,5 +1293,129 @@ main {
   header:has(.zen-access):has(.draft-trigger) .header-actions {
     order: 1;
     flex-basis: 100%;
+  }
+}
+
+/* 可用区不足常规最小值时优先保留标题栏和操作区。单栏用同一个外层滚动，
+   不把输入区和预览夹在两层短滚动视口里。 */
+@media (max-width: 850px) {
+  header {
+    flex: none;
+  }
+  .workflow {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+  .workflow .stage-list,
+  .filters {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-shrink: 1;
+  }
+  .workspace .builder {
+    max-height: none;
+    overflow: visible;
+  }
+  /* 单栏时片段区不再单独滚动，工具栏随内容自然离开，避免盖住下一块预览。 */
+  .workspace .fragment-toolbar {
+    position: static;
+  }
+  .workspace .fragment-picker {
+    min-height: 0;
+  }
+  .workspace .preview {
+    min-height: 260px;
+  }
+  .library-page .search-toolbar,
+  .library-tabs,
+  .online-filter {
+    flex-wrap: wrap;
+  }
+  .library-page .search-toolbar .search {
+    min-width: 120px;
+  }
+  .library-page .record {
+    gap: 4px;
+  }
+}
+@media (max-height: 619px) {
+  .modal {
+    max-height: calc(100dvh - 16px);
+    padding: 14px;
+  }
+  .modal > .buttons:last-child {
+    flex: none;
+  }
+  .modal .draft-list {
+    min-height: 66px;
+  }
+  .modal form {
+    overflow-y: auto;
+  }
+  .modal form > .buttons:last-child {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-app);
+    padding-block: 6px;
+    z-index: 1;
+  }
+  .modal .editor {
+    min-height: 88px;
+  }
+  .workflow {
+    padding-top: 6px;
+  }
+  .library-host:not([hidden]),
+  .library-page,
+  .online-list {
+    overflow-y: auto;
+  }
+  .library-records {
+    min-height: 110px;
+  }
+  .online-list > .online-note {
+    flex: none;
+  }
+  .workspace {
+    padding-block: 8px;
+  }
+  .workspace .preview {
+    min-height: 180px;
+  }
+  .rail {
+    overflow-y: auto;
+  }
+}
+/* 高缩放下可见正文区变短，通知移到预览操作上方。 */
+@media (max-height: 460px) {
+  :root {
+    --copy-notice-offset: 138px;
+  }
+}
+@media (max-width: 730px), (max-height: 460px) {
+  .header-actions {
+    gap: 4px;
+  }
+  .header-actions .btn {
+    padding-inline: 6px;
+  }
+  .header-actions .draft-trigger {
+    max-width: 125px;
+  }
+  .header-title h1 {
+    font-size: 15px;
+  }
+  .workflow .select-trigger {
+    width: 90px;
+  }
+  .workflow .stage-list button {
+    padding-inline: 5px;
+  }
+  .settings-content {
+    padding: 12px;
+  }
+  .record .muted.text-caption {
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 }

@@ -3,11 +3,13 @@
  * @author ahui
  */
 import { Checkbox } from "../ui/checkbox";
+import { isPassivePreview } from "../Composer";
 import { BatchPreview } from "./BatchPreview";
 import { Modal } from "../ui";
 import { SegmentedControl } from "../ui/segmented-control";
 import { TicketRow } from "./TicketRow";
 import { HoverTip, IconButton } from "../ui/HoverTip";
+import { HelpTip } from "../ui/HelpTip";
 import { SearchInput } from "../ui/search-input";
 import {
   useMemo,
@@ -187,29 +189,8 @@ export function Picker({
       const result = compose(promptsById(data.prompts, ids), {});
       return result.conflict || result.missing.some((key) => key !== linkKey);
     });
-  const hints = useMemo(() => {
-    const hint = (t: Ticket) => {
-      const { option, uncertain } = resolveScenario(data, t.kind, [t], "");
-      return !option || uncertain
-        ? "选择使用场景"
-        : "单条复制 · " +
-            option.name +
-            "\n" +
-            promptsById(data.prompts, option.ids)
-              .map((p) => p.name)
-              .join(" + ");
-    };
-    return new Map([...rows, ...z.recent].map((t) => [t.link, hint(t)]));
-  }, [rows, z.recent, data.prompts, data.combos, data.integration.rules]);
-  const runSingle = (
-    ticket: Ticket,
-    action: "scene" | "note" | "add" | "copy" | "associate",
-  ) => {
-    if (stale || busy || ticket.warning) return;
-    if (action === "associate") {
-      associate([selected.find((t) => t.link === ticket.link) ?? ticket]);
-      return;
-    }
+  // 悬停和实际复制按同一组输入判断是否需要先填写，不为整页预先构建所有场景和正文。
+  const singlePreview = (ticket: Ticket) => {
     const { option, uncertain } = resolveScenario(
       data,
       ticket.kind,
@@ -219,15 +200,33 @@ export function Picker({
     const prompts = promptsById(data.prompts, option?.ids ?? []);
     const one = { items: [ticket], secondary: [] };
     const output = renderBatch(prompts, {}, one, data.prompts, "all");
-    if (
-      action === "copy" &&
-      option &&
+    const ready =
       !uncertain &&
       !output.errors.length &&
       !output.missing.length &&
-      !output.conflict
-    ) {
-      copy(option.name, output.text, [ticket]);
+      !output.conflict;
+    return { option, uncertain, prompts, one, output, ready };
+  };
+  const runSingle = (
+    ticket: Ticket,
+    action: "scene" | "note" | "add" | "copy" | "associate",
+  ) => {
+    if (stale || busy || ticket.warning) return;
+    if (action === "associate") {
+      associate([selected.find((t) => t.link === ticket.link) ?? ticket]);
+      return;
+    }
+    const { option, uncertain, prompts, one, output, ready } =
+      singlePreview(ticket);
+    if (action === "copy" && option && ready) {
+      // 快捷复制跳过单条预览，仍须沿用同一条只读来源判断。
+      copy(
+        option.name,
+        output.text,
+        [ticket],
+        undefined,
+        isPassivePreview(output.segments, prompts),
+      );
     } else if (action === "add" && option && !uncertain)
       apply(one, option.ids, false);
     else setSingle({ ticket, action });
@@ -314,7 +313,7 @@ export function Picker({
       <div className="flex items-center gap-2">
         <SegmentedControl
           label="待办类型"
-          className="source-tabs"
+          className="stage-list"
           value={kind}
           items={kinds.map((k) => ({
             value: k,
@@ -325,29 +324,28 @@ export function Picker({
           }))}
           onValueChange={setKind}
         />
-        <HoverTip
-          content={
-            session.name + " (" + session.account + ") · " + session.server
-          }
-          delay={300}
-        >
-          <span className="muted truncate ml-auto">
-            指派给我 · {session.name} ({session.account})
-          </span>
-        </HoverTip>
+        <HelpTip title="多个工单如何组合使用">
+          勾选后可调整同类工单顺序并填写单项说明。仅关联会追加到预览末尾，套用场景会带入对应提示词。任务和
+          Bug 可分组预览。
+        </HelpTip>
+        <span className="muted truncate ml-auto">
+          指派给我 · {session.name} ({session.account})
+        </span>
         {quick && (
           <IconButton title="展开至我的禅道" onClick={expand}>
             <Maximize2 />
           </IconButton>
         )}
-        <button
-          className="btn"
-          disabled={z.busy}
-          onClick={() => z.load("refresh")}
-        >
-          <RefreshCw className={z.busy ? "animate-spin" : ""} />
-          刷新
-        </button>
+        <HoverTip content={z.busy ? "正在刷新任务和 Bug" : "刷新任务和 Bug"}>
+          <button
+            className="btn"
+            disabled={z.busy}
+            onClick={() => z.load("refresh")}
+          >
+            <RefreshCw className={z.busy ? "animate-spin" : ""} />
+            刷新
+          </button>
+        </HoverTip>
       </div>
       <div className="zen-filters">
         <SearchInput
@@ -404,7 +402,7 @@ export function Picker({
             }
             onChange={() => toggle(eligible, !all)}
           />{" "}
-          全选当前显示 ({eligible.length})
+          {all ? "取消全选当前显示" : "全选当前显示"} ({eligible.length})
         </label>
         <span>
           {recentOnly
@@ -445,7 +443,14 @@ export function Picker({
           <TicketRow
             disabled={busy || stale || !!t.warning || term !== search}
             run={(action) => runSingle(t, action)}
-            hint={hints.get(t.link) ?? "选择使用场景"}
+            hint={() => {
+              const { option, uncertain, ready } = singlePreview(t);
+              if (!option || uncertain) return "先选择场景，再复制本条提示词";
+              return (
+                (ready ? "复制本条提示词 · " : "先核对内容，再复制 · ") +
+                option.name
+              );
+            }}
             key={t.link}
             ticket={t}
             generation={session.generation}
@@ -477,14 +482,20 @@ export function Picker({
       {!!selected.length && (
         <div className="zen-actions">
           <div className="flex items-center gap-3">
-            <button
-              className="mini"
-              aria-expanded={show}
-              onClick={() => setShow(!show)}
+            <HoverTip
+              content={
+                show ? "收起已选工单" : "展开已选工单，调整顺序和单项说明"
+              }
             >
-              已选 {selected.length} · 排序与单项说明{" "}
-              {show ? <ChevronUp /> : <ChevronDown />}
-            </button>
+              <button
+                className="mini"
+                aria-expanded={show}
+                onClick={() => setShow(!show)}
+              >
+                已选 {selected.length} · 排序与单项说明{" "}
+                {show ? <ChevronUp /> : <ChevronDown />}
+              </button>
+            </HoverTip>
             <button
               className="mini"
               onClick={() => {
@@ -589,13 +600,15 @@ export function Picker({
                 仅关联工单
               </button>
             </HoverTip>
-            <button
-              disabled={blocked}
-              className="btn"
-              onClick={() => setPreview(true)}
-            >
-              独立预览
-            </button>
+            <HoverTip content="预览并复制已选工单，不修改工作台">
+              <button
+                disabled={blocked}
+                className="btn"
+                onClick={() => setPreview(true)}
+              >
+                独立预览
+              </button>
+            </HoverTip>
             {!previewOnly && (
               <button
                 disabled={blocked}

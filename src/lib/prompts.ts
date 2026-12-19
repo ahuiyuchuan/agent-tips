@@ -3,13 +3,28 @@
  * 编辑原文即可更新所有组合；历史保留复制时的文本，不受后续编辑影响。
  * @author ahui
  */
-import { defaultShortcutIds, roles, roleOf } from "./workflow";
-import { references as fileReferences } from "./references";
+import { roles, roleOf } from "./workflow";
+import { references as fileReferences, pathsIn } from "./references";
 import { z } from "zod";
 import integration from "../data/integration.json";
 export const categories = ["需求", "Bug", "文档", "复核", "规范"] as const;
 const label = z.string().trim().min(1).max(80);
+/** 只存不透明标识和比较基准。来源地址、访问令牌和缓存始终留在桌面服务中。 */
+const onlineLink = z
+  .object({
+    origin: z.string().min(1).max(100),
+    id: z.string().uuid(),
+    version: z.number().int().positive().safe(),
+    base: z.string().uuid(),
+    // 另存副本可能自动改名，单独记录原版摘要以区分本地和上游修改。
+    upstream: z.string().uuid(),
+  })
+  .strict();
+export type OnlineLink = z.infer<typeof onlineLink>;
 export const promptSchema = z.object({
+  // 在线副本脱离更新关系后仍不自动解析正文中的本机路径。
+  passive: z.boolean().optional(),
+  online: onlineLink.optional(),
   role: z.enum(roles).optional(),
   source: z.string().uuid().optional(),
   id: z.string().min(1),
@@ -35,6 +50,8 @@ const ticketSchema = z.object({
   warning: z.string().optional(),
 });
 export const workspaceDraftSchema = z.object({
+  // 临时模板只随引用它们的草稿存储。关闭持久化后仅驻留内存。
+  snapshots: z.array(promptSchema).max(2000).optional(),
   id: z.string().uuid(),
   name: label,
   updatedAt: z.number().nonnegative().default(0),
@@ -55,7 +72,12 @@ export const workspaceDraftSchema = z.object({
   lastFlow: z.enum(["通用", "需求", "Bug", "文档"]),
   values: z.record(z.string()).default({}),
   override: z
-    .object({ base: z.string(), text: z.string(), fromBatch: z.boolean() })
+    .object({
+      base: z.string(),
+      text: z.string(),
+      fromBatch: z.boolean(),
+      passive: z.boolean().optional(),
+    })
     .optional(),
   imported: z.record(z.string()).default({}),
   zenServer: z.string().optional(),
@@ -63,6 +85,7 @@ export const workspaceDraftSchema = z.object({
 });
 export type WorkspaceDraft = z.infer<typeof workspaceDraftSchema>;
 export const comboSchema = z.object({
+  online: onlineLink.optional(),
   source: z.string().uuid().optional(),
   star: z.boolean().optional(),
   id: z.string().min(1),
@@ -104,13 +127,13 @@ export const snapshotSchema = z.object({
       ),
     })
     .default(integration),
+  // 应用内双击 Shift，全局需同时按住 Ctrl。读取旧快照只继承桌面开关，忽略旧组合键配置。
   globalSearch: z
-    .object({
-      enabled: z.boolean().default(true),
-      accelerator: z.string().max(80).default("CommandOrControl+Shift+Space"),
-    })
-    .default({ enabled: true, accelerator: "CommandOrControl+Shift+Space" }),
+    .object({ enabled: z.boolean().default(true) })
+    .default({ enabled: true }),
   persistDrafts: z.boolean().default(true),
+  // 活动草稿的最近成功保存版本独立于八个暂存位。旧库无此字段，启动后由用户主动取回。
+  savedWorkspace: workspaceDraftSchema.optional(),
   workspaceDrafts: z.array(workspaceDraftSchema).max(8).default([]),
   previousPrompts: z
     .array(
@@ -120,7 +143,10 @@ export const snapshotSchema = z.object({
     .default([]),
   prompts: z.array(promptSchema),
   combos: z.array(comboSchema),
-  shortcutIds: z.array(z.string()).default(defaultShortcutIds),
+  // 缺字段的历史库保留当年的四个默认追问，后续按有效引用过滤。显式空数组不补回。
+  shortcutIds: z
+    .array(z.string())
+    .default(["changes", "remaining", "files", "message"]),
   history: z
     .array(
       z.object({
@@ -128,6 +154,7 @@ export const snapshotSchema = z.object({
         name: z.string(),
         text: z.string(),
         time: z.number(),
+        passive: z.literal(true).optional(),
         // 仅随历史保留来源。旧记录按一次使用处理，批量预览只记录实际输出的模板 ID。
         sourceId: z.string().optional(),
         promptIds: z.array(z.string()).optional(),
@@ -135,6 +162,7 @@ export const snapshotSchema = z.object({
         // 仅组合复制保存可继续编辑的当前字段，原文复制与旧历史仍可独立使用。
         draft: z
           .object({
+            snapshots: z.array(promptSchema).max(2000).optional(),
             ids: z.array(z.string()),
             values: z.record(z.string()),
           })
@@ -474,6 +502,37 @@ export function compose(
   };
 }
 
+/**
+ * 混用在线片段时，仅复核明确来自用户输入和本地正文的文件。先按生成区间切分再解析，
+ * 防止远端前后缀拼接出新的本机路径。手改预览丢失区间后，调用方不再从成文反推来源。
+ * @param result 当前生成器输出，正文和 UTF-16 区间必须出自同一次生成。
+ * @param local 本地库的 ID 索引，不含临时目录快照。
+ * @returns 按首次出现去重的路径，供复制前一次批量核实。未知来源、工单和在线静态文字均跳过。
+ */
+export function localReferencePaths(
+  result: Pick<ReturnType<typeof compose>, "text" | "segments">,
+  local: ReadonlyMap<string, Prompt>,
+) {
+  const paths = new Set<string>();
+  for (const segment of result.segments) {
+    const p = segment.promptId ? local.get(segment.promptId) : undefined;
+    if (
+      segment.kind !== "input" &&
+      segment.kind !== "variable" &&
+      !(
+        (segment.kind === "prompt" || segment.kind === "extra") &&
+        p &&
+        !p.online &&
+        !p.passive
+      )
+    )
+      continue;
+    for (const path of pathsIn(result.text.slice(segment.start, segment.end)))
+      paths.add(path);
+  }
+  return [...paths];
+}
+
 /** 输入区仅接收不含登录信息的绝对地址，端口与子目录交给 URL 标准解析。 */
 export function validUrl(text: string) {
   try {
@@ -542,30 +601,44 @@ export function restoreRemovedPrompt(
   for (const old of before.combos.filter((c) => c.ids.includes(id))) {
     const index = before.combos.findIndex((c) => c.id === old.id);
     const found = combos.findIndex((c) => c.id === old.id);
-    if (found < 0) combos.splice(Math.min(index, combos.length), 0, old);
-    else if (!combos[found].ids.includes(id)) {
+    // 只撤回本次删除造成的变化，后来改名、重排、删除或成员变化都具有更高优先级。
+    const expected = old.ids.filter((key) => key !== id);
+    if (found < 0) {
+      if (!expected.length)
+        combos.splice(Math.min(index, combos.length), 0, old);
+    } else if (
+      JSON.stringify(combos[found]) ===
+      JSON.stringify({ ...old, ids: expected })
+    ) {
       const ids = [...combos[found].ids];
       ids.splice(Math.min(old.ids.indexOf(id), ids.length), 0, id);
       combos[found] = { ...combos[found], ids };
     }
   }
+  // 只恢复因删除主模板而被清空的映射。若用户另行修改了该规则或对应组合，不恢复自动套用。
+  const restored = new Set(
+    before.combos
+      .filter(
+        (c) =>
+          c.ids[0] === id &&
+          combos.some(
+            (n) => n.id === c.id && JSON.stringify(n) === JSON.stringify(c),
+          ),
+      )
+      .map((c) => c.id),
+  );
   const originalRule = new Map(
     before.integration.rules.map((rule) => [ruleKey(rule), rule]),
   );
   const rules = current.integration.rules.map((rule) => {
     const old = originalRule.get(ruleKey(rule));
     if (!old) return rule;
-    return {
-      ...rule,
-      task:
-        !rule.task && old.task && combos.some((c) => c.id === old.task)
-          ? old.task
-          : rule.task,
-      bug:
-        !rule.bug && old.bug && combos.some((c) => c.id === old.bug)
-          ? old.bug
-          : rule.bug,
+    const expected = {
+      ...old,
+      task: restored.has(old.task) ? "" : old.task,
+      bug: restored.has(old.bug) ? "" : old.bug,
     };
+    return JSON.stringify(rule) === JSON.stringify(expected) ? old : rule;
   });
   const shortcutIndex = before.shortcutIds.indexOf(id);
   const shortcutIds = [...current.shortcutIds];
@@ -642,7 +715,10 @@ export function withCombos(data: Library, combos: Combo[]): Library {
       const id = rule[kind];
       if (!id || !changed.has(id)) return id;
       const combo = lookup.get(id);
+      // 删除组首后不让原附加约束成为项目默认入口；主动编辑组合仍沿用类型校验。
+      const primary = data.combos.find((c) => c.id === id)?.ids[0];
       return combo &&
+        (!primary || types.has(primary)) &&
         combo.ids.every((i) => !types.get(i) || types.get(i) === kind)
         ? id
         : "";
@@ -674,11 +750,25 @@ export function removePrompt(data: Library, id: string): Library {
   return withCombos(
     {
       ...data,
+      previousPrompts: data.previousPrompts.filter(
+        (entry) => entry.prompt.id !== id,
+      ),
       shortcutIds: setShortcut(data.shortcutIds, id, false),
       prompts: data.prompts.filter((p) => p.id !== id),
     },
     combos,
   );
+}
+
+// 正文可很长且可被多套组合引用。弱引用跟随库快照回收，正文变化时即使复用对象也会重建。
+const foldedBodies = new WeakMap<Prompt, { body: string; lower: string }>();
+/** 返回本地模板正文的大小写无关检索文本，不写入磁盘或收集搜索词。 */
+export function searchBody(p: Prompt) {
+  const found = foldedBodies.get(p);
+  if (found?.body === p.body) return found.lower;
+  const lower = p.body.toLowerCase();
+  foldedBodies.set(p, { body: p.body, lower });
+  return lower;
 }
 
 /**
@@ -688,12 +778,13 @@ export function removePrompt(data: Library, id: string): Library {
  * @returns 是否包含所有关键词，不区分英文大小写。
  */
 export function matches(p: Prompt, query: string) {
-  const content = [p.name, p.category, p.body].join(" ").toLowerCase();
+  if (!query.trim()) return true;
+  const content = [p.name, p.category].join(" ").toLowerCase();
   return query
     .toLowerCase()
     .trim()
     .split(/\s+/)
-    .every((word) => content.includes(word));
+    .every((word) => content.includes(word) || searchBody(p).includes(word));
 }
 
 /** 只对库和常用组合分区。组内保留快照的人工顺序，不改动组合、追问内部的 ID 顺序。 */
@@ -730,4 +821,20 @@ export function reorderGroup<T extends { id: string; star?: boolean }>(
   return items.map((i) =>
     shown.has(i.id) && !!i.star === !!source.star ? group[index++] : i,
   );
+}
+
+/** 同名模板允许存在。仅建议名称，不改变用户已编辑的名称或原有引用。
+ * 按存储校验的 UTF-16 长度预留后缀，避免截断代理对。
+ */
+export function copyName(name: string, prompts: Prompt[]) {
+  const used = new Set(prompts.map((p) => p.name));
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? "（副本）" : "（副本 " + n + "）";
+    const stem = name
+      .trim()
+      .slice(0, 80 - suffix.length)
+      .replace(/[\uD800-\uDBFF]$/, "")
+      .trimEnd();
+    if (!used.has(stem + suffix)) return stem + suffix;
+  }
 }

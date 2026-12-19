@@ -7,6 +7,10 @@ import { HoverTip } from "./HoverTip";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { ChevronDown, ChevronUp, Check } from "lucide-react";
 interface Props {
+  /** 和原生输入框一致，把字段标签、无效标记及错误说明关联到实际可聚焦的触发器。 */
+  id?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
   label: string;
   value: string;
   options: readonly (readonly [string, string])[];
@@ -25,6 +29,7 @@ export function Select({
   className = "",
   placeholder = "请选择",
   disabled,
+  ...field
 }: Props) {
   const selected = options.find(([id]) => id === value);
   return (
@@ -35,6 +40,7 @@ export function Select({
     >
       <HoverTip content={selected?.[1] ?? placeholder} overflowOnly>
         <SelectPrimitive.Trigger
+          {...field}
           className={"field select-trigger " + className}
           aria-label={label}
         >

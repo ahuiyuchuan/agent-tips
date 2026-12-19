@@ -23,6 +23,7 @@ import { reason, saveLocal } from "../../hooks/useImportExport";
 import { SearchInput } from "../ui/search-input";
 import { Select } from "../ui/select";
 import { HelpTip } from "../ui/HelpTip";
+import { HoverTip } from "../ui/HoverTip";
 import { SegmentedControl } from "../ui/segmented-control";
 import { FieldLabel } from "../ui";
 
@@ -43,6 +44,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
   const [snapshotName, setSnapshotName] = useState(
     transfer.snapshot?.name ?? "",
   );
+  const [previous, setPrevious] = useState(false);
   const [history, setHistory] = useState(false);
   const [materials, setMaterials] = useState(false);
   const [tab, setTab] = useState<Tab>("prompts");
@@ -94,6 +96,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
         );
   const selected = new Set(picked[tab]);
   const shown = options.filter((p) => !selectedOnly || selected.has(p.id));
+  const allShown = !!shown.length && shown.every((i) => selected.has(i.id));
   const toggle = (ids: string[], on: boolean) => {
     const changed = new Set(selected);
     ids.forEach((id) => (on ? changed.add(id) : changed.delete(id)));
@@ -136,7 +139,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
       setError("");
       try {
         const raw = personal
-          ? encodePackage(buildBackup(data, history, materials))
+          ? encodePackage(buildBackup(data, history, materials, previous))
           : result.body;
         if (!raw) return;
         if (file) {
@@ -220,6 +223,13 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
               />
               包含 {data.history.length} 条复制历史
             </label>
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={previous}
+                onChange={(event) => setPrevious(event.target.checked)}
+              />
+              包含现有提示词的上一版正文（可能含脱敏前的内容）
+            </label>
             <label className="flex gap-2 items-center">
               <Checkbox
                 checked={materials}
@@ -233,7 +243,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
               条常用资料路径或链接
             </label>
             <p className="transfer-warning">
-              备份为明文。历史和项目资料可能包含业务正文、内网链接、个人路径及输入内容，请保存在可信的本地目录。
+              备份为明文，不含草稿。未勾选上一版时，恢复将清除本机上一版记录。历史和项目资料可能包含业务正文、内网链接、个人路径及输入内容，请保存在可信的本地目录。
             </p>
           </>
         ) : !preview ? (
@@ -253,16 +263,19 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
                   label: tabs[value] + " " + picked[value].length,
                 }))}
               />
-              <button
-                className="mini ml-auto"
-                onClick={() => {
-                  setPicked(all);
-                  setConvert(false);
-                  setSelectedOnly(false);
-                }}
-              >
-                全部内容
-              </button>
+              <HoverTip content="选择全部提示词、组合和快捷追问，包含筛选外的内容">
+                <button
+                  className="mini ml-auto"
+                  onClick={() => {
+                    setPicked(all);
+                    setConvert(false);
+                    setCustom(new Map());
+                    setSelectedOnly(false);
+                  }}
+                >
+                  全部内容
+                </button>
+              </HoverTip>
               <button
                 className="mini"
                 disabled={!total}
@@ -270,6 +283,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
                   setPicked(none);
                   setSelectedOnly(false);
                   setConvert(false);
+                  setCustom(new Map());
                 }}
               >
                 清空选择
@@ -297,9 +311,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
             <div className="flex items-center gap-3 text-caption muted">
               <label>
                 <Checkbox
-                  checked={
-                    !!shown.length && shown.every((i) => selected.has(i.id))
-                  }
+                  checked={allShown}
                   mixed={
                     shown.some((i) => selected.has(i.id)) &&
                     shown.some((i) => !selected.has(i.id))
@@ -312,7 +324,8 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
                     )
                   }
                 />{" "}
-                全选当前结果 ({shown.length})
+                {allShown ? "取消全选当前结果" : "全选当前结果"} ({shown.length}
+                )
               </label>
               <label>
                 <Checkbox
@@ -501,14 +514,20 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
             </button>
           </>
         ) : (
-          <button
-            disabled={!total || !!prepared.error}
-            className="btn primary"
-            onClick={() => setPreview(true)}
+          <HoverTip
+            content={
+              !total ? "请先选择要分享的内容" : "核对本次分享的正文及组合依赖"
+            }
           >
-            <Eye />
-            预览分享
-          </button>
+            <button
+              disabled={!total || !!prepared.error}
+              className="btn primary"
+              onClick={() => setPreview(true)}
+            >
+              <Eye />
+              预览分享
+            </button>
+          </HoverTip>
         )}
       </div>
     </>

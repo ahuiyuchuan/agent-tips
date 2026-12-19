@@ -12,9 +12,16 @@ import {
   Search,
   type LucideIcon,
 } from "lucide-react";
-import { compose, matches, type Library, type Prompt } from "../lib/prompts";
+import {
+  compose,
+  matches,
+  searchBody,
+  type Library,
+  type Prompt,
+} from "../lib/prompts";
 import { Modal } from "./ui";
-import { historyPromptIds, matchRank } from "../lib/fragmentSearch";
+import { HoverTip, IconButton } from "./ui/HoverTip";
+import { excerpt, historyPromptIds, matchRank } from "../lib/fragmentSearch";
 import { Highlight, SearchInput } from "./ui/search-input";
 
 type Result =
@@ -32,14 +39,14 @@ const icons: Record<Result["kind"], LucideIcon> = {
   快捷追问: MessageSquareQuote,
 };
 
-/** 将长正文截为单行摘要，全文仍由对应编辑器查看，避免搜索结果挤压按钮。 */
-function excerpt(text: string) {
-  return text.replace(/\s+/g, " ").trim().slice(0, 150);
+/** 仅有选填变量的模板也可能生成空正文。此时先让用户填写，避免退出搜索后复制空白。 */
+function needsInput(result: ReturnType<typeof compose>) {
+  return result.required.length > 0 || !result.text.trim();
 }
 
 interface Props {
   data: Library;
-  open: boolean;
+  create?: () => void;
   close: () => void;
   copy: (name: string, text: string, prompt?: Prompt) => void;
   fill: (prompt: Prompt) => void;
@@ -52,11 +59,11 @@ interface Props {
 
 /**
  * 搜索结果包含收藏和有复制历史的最近提示词。没有持久最近使用字段的组合不虚构近期状态。
- * @param props 数据、显示状态以及与工作台隔离的复制和组合操作。
+ * @param props 数据以及与工作台隔离的复制和组合操作。
  */
 export function GlobalSearch({
   data,
-  open,
+  create,
   close,
   copy,
   fill,
@@ -69,6 +76,7 @@ export function GlobalSearch({
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const results = useMemo(() => {
     const prompts = new Map(data.prompts.map((prompt) => [prompt.id, prompt]));
     const recent = new Set(
@@ -84,7 +92,7 @@ export function GlobalSearch({
         kind: data.shortcutIds.includes(prompt.id) ? "快捷追问" : "提示词",
         key: "p:" + prompt.id,
         name: prompt.name,
-        preview: excerpt(prompt.body),
+        preview: excerpt(prompt.body, query),
         prompt,
       }));
     const recentCombos = new Set(
@@ -92,37 +100,48 @@ export function GlobalSearch({
         entry.draft ? [entry.draft.ids.join("\0")] : [],
       ),
     );
-    const comboResults = data.combos
-      .filter((combo) => {
-        const text = [
-          combo.name,
-          ...combo.ids.flatMap((id) => {
-            const prompt = prompts.get(id);
-            return prompt ? [prompt.name, prompt.body] : [];
+    const words = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    const comboResults = data.combos.flatMap<Result>((combo) => {
+      if (
+        !words.length &&
+        !combo.star &&
+        !recentCombos.has(combo.ids.join("\0"))
+      )
+        return [];
+      const members = combo.ids.flatMap((id) => prompts.get(id) ?? []);
+      const remaining = words.filter(
+        (word) => !combo.name.toLowerCase().includes(word),
+      );
+      let hit: Prompt | undefined;
+      if (
+        !remaining.every((word) =>
+          members.some((p) => {
+            if (
+              !p.name.toLowerCase().includes(word) &&
+              !searchBody(p).includes(word)
+            )
+              return false;
+            hit ??= p;
+            return true;
           }),
-        ].join(" ");
-        const words = query
-          .toLocaleLowerCase()
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-        return (
-          words.every((word) => text.toLocaleLowerCase().includes(word)) &&
-          (query.trim()
-            ? true
-            : combo.star || recentCombos.has(combo.ids.join("\0")))
-        );
-      })
-      .map((combo) => ({
-        kind: "组合" as const,
-        key: "c:" + combo.id,
-        name: combo.name,
-        preview: combo.ids
-          .map((id) => prompts.get(id)?.name)
-          .filter(Boolean)
-          .join(" → "),
-        ids: combo.ids,
-      }));
+        )
+      )
+        return [];
+      return [
+        {
+          kind: "组合",
+          key: "c:" + combo.id,
+          name: combo.name,
+          ids: combo.ids,
+          preview: hit
+            ? "命中片段 · " +
+              hit.name +
+              " · " +
+              excerpt(hit.body, remaining.join(" "))
+            : members.map((p) => p.name).join(" → "),
+        },
+      ];
+    });
     const shortcuts = data.shortcutIds
       .map((id) => prompts.get(id))
       .filter((prompt): prompt is Prompt => !!prompt)
@@ -133,7 +152,7 @@ export function GlobalSearch({
         kind: "快捷追问" as const,
         key: "p:" + prompt.id,
         name: prompt.name,
-        preview: excerpt(prompt.body),
+        preview: excerpt(prompt.body, query),
         prompt,
       }));
     const combined = [
@@ -154,33 +173,65 @@ export function GlobalSearch({
       );
     return query.trim() ? unique.sort((a, b) => rank(a) - rank(b)) : unique;
   }, [data.combos, data.history, data.prompts, data.shortcutIds, query]);
-  // 键盘选中项超出列表时只滚动列表，不改变搜索输入焦点。
+  // 只为当前结果解析完整模板，避免按方向键时反复拼接整库。名称点击、复制按钮和 Enter 同源。
+  const active = results[selected] ?? results[0];
+  const preview = useMemo(
+    () =>
+      active && active.kind !== "组合"
+        ? compose([active.prompt], {})
+        : undefined,
+    [active],
+  );
+  const isSelected = (item: Result) =>
+    item.kind !== "组合" && selectedIds.includes(item.prompt.id);
+  const action =
+    active?.kind === "组合"
+      ? "使用组合"
+      : preview && needsInput(preview)
+        ? "填写"
+        : "复制";
+  const appendLabel = (item: Result) =>
+    isSelected(item)
+      ? "已选"
+      : item.kind === "组合" || selectedIds.length
+        ? "追加"
+        : "设为主提示词";
+
   useLayoutEffect(() => {
-    if (open)
-      document
-        .querySelector(".search-results .active")
-        ?.scrollIntoView?.({ block: "nearest" });
-  }, [selected, open, query]);
-  // 只有显式追加才更改当前工作台，普通 Enter 和复制仍沿用独立的快捷调用。
+    list.current
+      ?.querySelector(".active")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
   const append = (item: Result) => {
-    if (item.kind !== "组合" && selectedIds.includes(item.prompt.id)) return;
+    if (isSelected(item)) return;
     close();
     if (item.kind === "组合") appendCombo(item.ids);
     else appendPrompt(item.prompt);
   };
-  const activate = (index: number) => {
-    const item = results[index];
-    if (!item) return;
+  const activate = (item: Result, edit = false) => {
     close();
-    if (item.kind === "组合") useCombo(item.ids);
-    else {
-      const result = compose([item.prompt], {});
-      if (result.required.length) fill(item.prompt);
-      else copy(item.name, result.text, item.prompt);
-    }
+    if (item.kind === "组合") return useCombo(item.ids);
+    const result =
+      item === active && preview ? preview : compose([item.prompt], {});
+    if (edit || needsInput(result)) fill(item.prompt);
+    else copy(item.name, result.text, item.prompt);
   };
-  return open ? (
-    <Modal title="统一搜索" close={close} wide>
+  const change = (value: string) => {
+    setQuery(value);
+    setSelected(0);
+  };
+  return (
+    <Modal
+      title="统一搜索"
+      close={close}
+      wide
+      onEscapeKeyDown={(event) => {
+        if (!query) return;
+        event.preventDefault();
+        change("");
+        input.current?.focus();
+      }}
+    >
       <SearchInput
         inputRef={input}
         autoFocus
@@ -204,43 +255,72 @@ export function GlobalSearch({
             );
           } else if (event.key === "Enter") {
             event.preventDefault();
-            if (event.shiftKey) {
-              if (results[selected]) append(results[selected]);
-            } else activate(selected);
+            if (!active) return;
+            if (event.shiftKey) append(active);
+            else activate(active);
           }
         }}
-        onChange={(value) => {
-          setQuery(value);
-          setSelected(0);
-        }}
+        onChange={change}
       />
       <p className="muted text-caption mt-2 flex flex-wrap justify-between gap-1">
-        {query.trim()
-          ? "搜索名称、分类和正文 · 多个关键词同时匹配"
-          : "最近使用和收藏 · 快捷追问按侧栏顺序显示"}
-        <span>↑↓ 选择 · Enter 打开 · Shift+Enter 追加到{appendScope}</span>
+        {query.trim() ? "多个关键词同时匹配" : "最近使用、收藏和快捷追问"}
+        {active && (
+          <span>
+            搜索框内 ↑↓ 选择 · Enter {action}
+            {!isSelected(active) && ` · Shift+Enter ${appendLabel(active)}`}
+          </span>
+        )}
       </p>
+      {/* 每行有多个独立操作，使用具名分组保留原生按钮的 Tab 顺序。方向键仍以输入框为起点。 */}
       <div
         className="scroll search-results"
-        role="listbox"
+        ref={list}
+        role="group"
         aria-label="搜索结果"
       >
+        <span className="sr-only" role="status">
+          {active
+            ? `${active.name}，在搜索框按 Enter ${action}`
+            : "没有匹配内容"}
+        </span>
         {results.map((item, index) => {
           const Icon = icons[item.kind];
+          const combo = item.kind === "组合";
+          const included = isSelected(item);
+          const addHint = included
+            ? `已在${appendScope}中`
+            : combo
+              ? `将组合中的新片段追加到${appendScope}`
+              : selectedIds.length
+                ? `保留当前内容，追加到${appendScope}末尾`
+                : `设为${appendScope}主提示词`;
           return (
             <div
               key={item.key}
-              className={
-                "search-result " + (index === selected ? "active" : "")
-              }
-              role="option"
-              aria-selected={index === selected}
-              onMouseEnter={() => setSelected(index)}
+              className={"search-result " + (item === active ? "active" : "")}
+              role="group"
+              aria-label={item.name}
+              aria-current={item === active ? "true" : undefined}
+              onFocusCapture={() => setSelected(index)}
+              onMouseMove={() => {
+                if (!list.current?.contains(document.activeElement))
+                  setSelected(index);
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" &&
+                  event.shiftKey &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  if (!event.repeat) append(item);
+                }
+              }}
             >
-              <Icon className="muted shrink-0" />
+              <Icon aria-hidden className="muted shrink-0" />
               <button
                 className="search-result-text"
-                onClick={() => activate(index)}
+                onClick={() => activate(item)}
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <strong className="truncate">
@@ -252,56 +332,38 @@ export function GlobalSearch({
                   <Highlight text={item.preview} query={query} />
                 </span>
               </button>
-              {item.kind === "组合" ? (
-                <>
-                  <button
-                    className="mini"
-                    onClick={() => {
-                      close();
-                      useCombo(item.ids);
-                    }}
-                  >
+              {combo && (
+                <HoverTip content="使用整套组合">
+                  <button className="mini" onClick={() => activate(item)}>
                     使用
                   </button>
-                  <button className="mini" onClick={() => append(item)}>
-                    追加
-                  </button>
-                </>
-              ) : (
+                </HoverTip>
+              )}
+              <HoverTip content={addHint}>
+                <button
+                  className="mini"
+                  disabled={included}
+                  onClick={() => append(item)}
+                >
+                  {appendLabel(item)}
+                </button>
+              </HoverTip>
+              {!combo && (
                 <>
-                  <button
-                    className="mini"
-                    disabled={selectedIds.includes(item.prompt.id)}
-                    onClick={() => append(item)}
-                  >
-                    {selectedIds.includes(item.prompt.id)
-                      ? "已选"
-                      : selectedIds.length
-                        ? "追加"
-                        : "设为主提示词"}
-                  </button>
-                  <button
-                    className="icon"
+                  <IconButton
+                    title="复制，有必填变量时先填写"
                     aria-label={"复制「" + item.name + "」"}
-                    onClick={() => {
-                      close();
-                      const result = compose([item.prompt], {});
-                      if (result.required.length) fill(item.prompt);
-                      else copy(item.name, result.text, item.prompt);
-                    }}
+                    onClick={() => activate(item)}
                   >
                     <Copy />
-                  </button>
-                  <button
-                    className="icon"
+                  </IconButton>
+                  <IconButton
+                    title="填写后复制，不修改工作台"
                     aria-label={"填写「" + item.name + "」"}
-                    onClick={() => {
-                      close();
-                      fill(item.prompt);
-                    }}
+                    onClick={() => activate(item, true)}
                   >
                     <PencilLine />
-                  </button>
+                  </IconButton>
                 </>
               )}
             </div>
@@ -313,9 +375,20 @@ export function GlobalSearch({
             {query.trim()
               ? "没有匹配内容，可在提示词库新建"
               : "暂无收藏或最近使用内容"}
+            {create && (
+              <button
+                className="btn mx-auto mt-3"
+                onClick={() => {
+                  close();
+                  create();
+                }}
+              >
+                新建提示词
+              </button>
+            )}
           </div>
         )}
       </div>
     </Modal>
-  ) : null;
+  );
 }

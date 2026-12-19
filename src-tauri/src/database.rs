@@ -4,7 +4,17 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
-use tauri::State;
+use tauri::{Manager, State};
+mod reset;
+
+/// 重置意图由用户确认，未识别的值在进入数据库事务前拒绝。
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ResetKind {
+    Settings,
+    Builtins,
+    Factory,
+}
 
 /// 连接在应用内共享，互斥范围仅覆盖单次读取或条件写入。
 pub struct Library(Mutex<Connection>);
@@ -85,9 +95,68 @@ pub fn save_library(
     library.write(revision, &content)
 }
 
+/// revision 为读库版本，before 为前端规范化后的原库，content 为已校验的重置结果。
+/// session 仅含当前工作台草稿和非敏感界面偏好。备份、双库提交和会话撤销均在阻塞线程协调，
+/// 成功返回新版本与本机备份目录，失败保留原状态，避免阻塞窗口事件循环。
+#[tauri::command]
+pub(crate) async fn reset_library(
+    app: tauri::AppHandle,
+    revision: u32,
+    content: String,
+    before: String,
+    kind: ResetKind,
+    session: serde_json::Value,
+) -> Result<reset::Receipt, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use crate::services::{online::Online, zentao};
+        reset::Request {
+            revision,
+            content,
+            before,
+            kind,
+            session,
+        }
+        .apply(
+            &app.state::<Library>(),
+            &app.state::<Online>(),
+            &app.state::<zentao::Connection>(),
+        )
+    })
+    .await
+    .map_err(|_| "无法执行重置，请重新打开应用检查数据")?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 用旧版单行表和脱敏出厂快照模拟升级，确认启动建表不会覆盖旧内容或把版本号归零。
+    #[test]
+    fn existing_library_survives_upgrade_and_reopen() {
+        let path = std::env::temp_dir().join(format!("agent-tips-{}.db", uuid::Uuid::new_v4()));
+        let legacy = include_str!("../../tests/fixtures/library-v010.json");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE library (id INTEGER PRIMARY KEY CHECK(id=1),
+                 revision INTEGER NOT NULL, content TEXT);",
+            )
+            .unwrap();
+            db.execute("INSERT INTO library VALUES (1,7,?1)", [legacy])
+                .unwrap();
+        }
+        {
+            let library = Library::open(&path).unwrap();
+            let snapshot = library.read().unwrap();
+            assert_eq!(snapshot.revision, 7);
+            assert_eq!(snapshot.content.as_deref(), Some(legacy));
+            assert_eq!(library.write(7, legacy), Ok(8));
+        }
+        let reopened = Library::open(&path).unwrap().read().unwrap();
+        assert_eq!(reopened.revision, 8);
+        assert_eq!(reopened.content.as_deref(), Some(legacy));
+        std::fs::remove_file(path).unwrap();
+    }
 
     /// 验证中文、多行和 SQL 特殊字符能往返，旧版本无法覆盖最新数据。
     #[test]

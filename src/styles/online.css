@@ -1,0 +1,507 @@
+/**
+ * 提示词库固定页签与工具栏，列表、抽屉正文和详情正文分别滚动。
+ * 所有表面及焦点使用全局主题变量，避免切换深浅色或窗口缩放时改变可用操作。
+ * @author ahui
+ */
+.library-host:not([hidden]),
+.library-page,
+.library-pane:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+.library-page {
+  padding: 12px 24px 0;
+  container-type: inline-size;
+}
+.library-pane > .page {
+  padding: 16px 0 0;
+}
+.library-tabs,
+.library-tools,
+.source-choice,
+.online-filter,
+.online-actions,
+.local-origin {
+  display: flex;
+  align-items: center;
+  gap: var(--panel-gap);
+  min-width: 0;
+}
+.library-tabs {
+  flex: none;
+  gap: 4px;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+.library-tools {
+  gap: 4px;
+  margin: 0 0 3px auto;
+}
+.source-choice {
+  position: relative;
+}
+.source-choice > svg {
+  position: absolute;
+  pointer-events: none;
+  margin-left: 9px;
+  color: var(--text-2);
+}
+.source-choice .select-trigger {
+  width: auto;
+  max-width: clamp(120px, 25cqw, 224px);
+  padding: 0 9px 0 31px;
+  height: var(--control-sm);
+  gap: 8px;
+}
+.library-page .local-origin {
+  flex: none;
+  max-width: min(28%, 180px);
+  gap: 5px;
+  padding-inline: 4px;
+  border-radius: var(--r-control);
+}
+.local-origin > span:last-child:not(.truncate) {
+  flex: none;
+}
+.library-page .local-origin.accent {
+  color: var(--action-text);
+}
+.online-list .search-toolbar .select-trigger {
+  width: auto;
+  min-width: 100px;
+  gap: 8px;
+}
+.online-filter {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: 14px 0;
+}
+.online-filter .filters {
+  margin: 0;
+}
+.online-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--action-soft);
+  color: var(--text-2);
+}
+.online-list > .online-note {
+  flex: none;
+  margin-bottom: 10px;
+  max-height: 70px;
+  overflow: auto;
+}
+.online-note > svg {
+  color: var(--action-text);
+}
+.online-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: auto;
+}
+.online-empty > p {
+  max-width: 400px;
+  overflow-wrap: anywhere;
+}
+.online-empty > svg.lucide {
+  width: 24px;
+  height: 24px;
+}
+.online-list .online-empty {
+  margin: 24px auto;
+}
+/* 本地与在线列表共用一个面板。拖拽手柄和记录构成同一行，只有行之间显示分隔线。
+   行高采用最小值，放大字号、长名称或窄窗口换行时不遮挡操作。 */
+.library-records {
+  scrollbar-gutter: stable;
+  margin-bottom: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  background: var(--bg-card);
+}
+.library-records .record {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  min-height: 60px;
+  padding: 8px 8px 8px 0;
+  gap: 12px;
+}
+.library-records .record strong {
+  font-weight: 500;
+}
+.library-records .sort-row {
+  padding-left: 4px;
+}
+.library-records .sort-row:has(> .record) .sort-handle {
+  margin-bottom: 0;
+}
+.library-records .sort-row > .record {
+  box-shadow: none;
+}
+/* 快捷追问按固定顺序展示，没有拖动手柄。 */
+.library-records > div > .record {
+  padding-left: 16px;
+}
+.library-records .sort-row,
+.library-records > div > .record,
+.library-records > .online-row {
+  transition: background-color 150ms;
+}
+.library-records .sort-row + .sort-row,
+.library-records > div + div > .sort-row:first-child,
+.library-records > div + div > .record,
+.library-records > .online-row + .online-row {
+  border-top: 1px solid var(--border);
+}
+.library-records
+  .sort-row:is(:hover, :focus-within):not([data-dragging="true"]),
+.library-records > div > .record:is(:hover, :focus-within),
+.library-records > .online-row:is(:hover, :focus-within) {
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+.library-records > .online-row {
+  padding: 8px 12px 8px 16px;
+}
+.online-row .glyph {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.online-summary {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  text-align: left;
+  gap: 1px;
+}
+.online-summary mark {
+  background: var(--action-soft);
+  color: var(--action-text);
+  border-radius: 2px;
+}
+.online-description {
+  color: var(--text-2);
+}
+.online-actions {
+  gap: 4px;
+  flex: none;
+}
+.online-author {
+  max-width: 24%;
+}
+.online-actions .online-save {
+  /* 最大状态「本地已修改」占五个字，固定操作位置，切换状态时不挤压标题或移动追加按钮。 */
+  width: calc(5em + 10px);
+  height: var(--control-sm);
+  padding-inline: 4px;
+  gap: 2px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.online-actions .online-save:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+.online-actions .online-save.has-change {
+  color: var(--action-text);
+}
+
+/* 只允许详情正文滚动。长标题按字换行，操作组与状态始终留在可见区域。 */
+.prompt-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 4px 4px;
+  margin: 0 -4px;
+  overflow-wrap: anywhere;
+}
+.prompt-detail > * {
+  flex: none;
+  min-width: 0;
+}
+.prompt-detail-meta,
+.prompt-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+}
+.prompt-detail-meta[data-initial-focus] {
+  outline: none;
+}
+.prompt-detail-tags {
+  gap: 6px;
+}
+.prompt-detail-tags .badge {
+  max-width: 100%;
+}
+.prompt-detail-meta .mini {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  min-height: 24px;
+}
+.prompt-selection {
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  background: var(--bg-card);
+}
+.prompt-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  min-height: 36px;
+}
+.prompt-member + .prompt-member {
+  border-top: 1px solid var(--border);
+}
+.prompt-member > label {
+  min-height: 28px;
+}
+.online-body {
+  white-space: pre-wrap;
+  user-select: text;
+  overflow-wrap: anywhere;
+  line-height: 21px;
+  background: var(--source-primary);
+  color: var(--text-2);
+  border-radius: var(--r-panel);
+  padding: var(--panel-inset);
+  max-height: 34vh;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.prompt-trial {
+  padding-block: 4px;
+}
+.prompt-trial .group-field {
+  margin-top: 10px;
+}
+.prompt-detail .trial-preview {
+  margin-top: 8px;
+  padding: 8px 0;
+}
+.prompt-detail-state {
+  margin-top: 12px;
+  flex: none;
+  max-height: 56px;
+  overflow: auto;
+}
+.prompt-detail-state:empty {
+  display: none;
+}
+.prompt-detail-footer {
+  margin-top: 14px;
+  flex: none;
+}
+
+/* 右侧来源管理沿用应用遮罩、抽屉动效及通用设置卡片。嵌套确认框按 Portal 挂载顺序叠放。 */
+.source-panel {
+  position: fixed;
+  z-index: 11;
+  display: flex;
+  flex-direction: column;
+  inset: 0 0 0 auto;
+  width: min(420px, 100vw);
+  background: var(--bg-app);
+  border-left: 1px solid var(--border);
+  border-radius: var(--r-dialog) 0 0 var(--r-dialog);
+  overflow: hidden;
+  outline: none;
+  box-shadow: var(--shadow-lg);
+  overflow-wrap: anywhere;
+  animation: source-enter 0.2s ease-out;
+}
+@keyframes source-enter {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+}
+/* 操作链接独立于字段标签。沿用全局焦点描边，外链图标与文字保持同一行。 */
+.online-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  color: var(--action-text);
+  font-size: 12px;
+  border-radius: var(--r-control);
+  transition: color 150ms;
+}
+.online-help:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.online-help svg.lucide {
+  width: 13px;
+  height: 13px;
+}
+.online-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.online-note .online-recovery {
+  margin-inline-start: auto;
+}
+.online-filter [role="status"] {
+  display: flex;
+  flex-wrap: wrap;
+}
+.online-version {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text-2);
+  flex-wrap: wrap;
+}
+.online-version button {
+  flex-shrink: 0;
+}
+@container (max-width:760px) {
+  .online-filter .checked-time {
+    display: none;
+  }
+  .online-note {
+    flex-wrap: wrap;
+  }
+  .online-note > span {
+    flex: 1;
+    min-width: 220px;
+  }
+}
+
+.source-panel-head {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding-inline: 24px 16px;
+  height: 52px;
+  border-bottom: 1px solid var(--border);
+}
+.source-panel-head:has(> button:first-child) {
+  padding-left: 16px;
+}
+.source-panel-body,
+.source-form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.source-panel-body {
+  flex: 1;
+  padding: 20px 24px;
+}
+.source-panel-body > *,
+.source-form-fields > * {
+  flex: none;
+  min-width: 0;
+}
+.source-panel .btn {
+  height: var(--control-sm);
+  padding-inline: 12px;
+}
+.source-panel .source-line {
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  gap: 2px;
+}
+.source-option {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  min-width: 0;
+  text-align: left;
+  border-radius: var(--r-control);
+}
+.source-option:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+.source-option > svg:not(.accent) {
+  color: var(--text-2);
+}
+.source-option .muted {
+  margin-top: 2px;
+}
+.source-panel .source-feedback {
+  flex: none;
+  margin: 0 24px 12px;
+  max-height: 72px;
+  overflow: auto;
+}
+.source-panel-footer {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 12px 20px;
+}
+@media (max-width: 1050px) {
+  .library-page {
+    padding-inline: 16px;
+  }
+}
+@container (max-width:610px) {
+  .online-records .online-row {
+    gap: 8px;
+    padding: 10px;
+  }
+  .online-row .glyph {
+    display: none;
+  }
+  .online-row .online-author {
+    display: none;
+  }
+  .online-filter .filters button {
+    padding-inline: 8px;
+  }
+  .library-page .local-origin {
+    max-width: 100px;
+  }
+}
+@container (max-width:490px) {
+  .library-tabs,
+  .online-list .search-toolbar {
+    flex-wrap: wrap;
+  }
+  .library-tools {
+    margin: 0 0 6px auto;
+  }
+  .online-list .search-toolbar > .search {
+    flex-basis: 100%;
+  }
+  .online-records .online-row {
+    flex-wrap: wrap;
+  }
+  .online-summary {
+    flex-basis: 100%;
+  }
+  .online-actions {
+    margin-left: auto;
+  }
+  .local-origin > span.truncate:not(:last-child) {
+    display: none;
+  }
+}

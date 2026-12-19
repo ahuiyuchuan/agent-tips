@@ -34,8 +34,8 @@ export const flows = {
   ],
 } as const;
 export type Flow = keyof typeof flows;
-/** 只用于初始化新库和缺少快捷追问字段的旧库，后续顺序完全由用户维护。 */
-export const defaultShortcutIds = ["changes", "remaining", "files", "message"];
+/** 只用于初始化新库，后续顺序完全由用户维护。 */
+export const defaultShortcutIds = ["changes", "files", "message"];
 
 /**
  * 用主模板判断当前流程，通用收尾和自定义模板保留上一流程。

@@ -60,7 +60,5 @@ pub async fn open_link(
         )?,
         _ => return Err("不支持的链接".into()),
     };
-    tauri::async_runtime::spawn_blocking(move || shell::open_web(&url))
-        .await
-        .map_err(|_| "无法启动默认浏览器")?
+    shell::open_web(url).await
 }

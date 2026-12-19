@@ -54,9 +54,16 @@ fn web_url(input: &str) -> Result<url::Url, String> {
     Ok(url)
 }
 
-/// 只打开固定的项目页或当前登录站点的工单详情页。返回成功表示系统已接收请求，不代表网页已加载。
-pub fn open_web(input: &str) -> Result<(), String> {
-    let url = web_url(input)?;
+/// 打开固定项目页、已确认的来源页面或当前登录站点的工单详情页。返回成功表示系统已接收请求，不代表网页已加载。
+pub async fn open_web(input: String) -> Result<(), String> {
+    let url = web_url(&input)?;
+    // 系统关联解析可能阻塞。各入口先校验业务权限，再统一在工作线程内启动浏览器。
+    tauri::async_runtime::spawn_blocking(move || launch_browser(url))
+        .await
+        .map_err(|_| "无法打开默认浏览器")?
+}
+
+fn launch_browser(url: url::Url) -> Result<(), String> {
     #[cfg(windows)]
     {
         let _apartment = Apartment::start()?;

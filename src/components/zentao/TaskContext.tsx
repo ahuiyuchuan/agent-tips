@@ -8,6 +8,7 @@ import { ChevronRight, Plus, Unlink } from "lucide-react";
 import { type Ticket, names } from "../../lib/zentao";
 import { TicketList } from "./TicketList";
 import { IconButton, HoverTip } from "../ui/HoverTip";
+import { HelpTip } from "../ui/HelpTip";
 
 export interface ContextProps {
   items: Ticket[];
@@ -48,14 +49,20 @@ export function TaskContext({
       {first && (
         <div className="order mt-3 task-context">
           <div className="flex items-center gap-1">
-            <button
-              className="mini mr-auto"
-              aria-expanded={expanded}
-              onClick={() => setExpanded(!expanded)}
+            <HoverTip
+              content={
+                expanded ? "收起关联工单" : "展开关联工单，调整顺序和单项说明"
+              }
             >
-              <ChevronRight className={expanded ? "rotate-90" : ""} />
-              关联工单 · {items.length}
-            </button>
+              <button
+                className="mini mr-auto"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                <ChevronRight className={expanded ? "rotate-90" : ""} />
+                关联工单 · {items.length}
+              </button>
+            </HoverTip>
             {canToggle && (
               <label className="text-caption cursor-pointer">
                 <Checkbox
@@ -70,7 +77,11 @@ export function TaskContext({
             <IconButton title="添加关联工单" onClick={open}>
               <Plus />
             </IconButton>
-            <IconButton title="移除全部关联" onClick={() => change([])}>
+            <IconButton
+              title="移除全部工单关联"
+              aria-label="移除全部关联"
+              onClick={() => change([])}
+            >
               <Unlink />
             </IconButton>
           </div>
@@ -85,6 +96,7 @@ export function TaskContext({
             <>
               {templateCount > 0 && (
                 <TicketList
+                  linked
                   items={items.slice(0, templateCount)}
                   change={(next) =>
                     change([...next, ...items.slice(templateCount)])
@@ -98,6 +110,7 @@ export function TaskContext({
                   <p className="text-caption muted">追加到预览末尾</p>
                   <TicketList
                     unifiedOrder
+                    linked
                     items={items.slice(templateCount)}
                     change={(next) =>
                       change([...items.slice(0, templateCount), ...next])
@@ -140,6 +153,9 @@ export function TaskContext({
             </p>
           ))}
           <div className="buttons flex-wrap">
+            <HelpTip title="如何关联禅道工单">
+              仅关联会把工单追加到预览末尾，保留当前提示词。使用推荐场景会按匹配结果选择提示词并带入工单。
+            </HelpTip>
             <button className="mini accent" onClick={associate}>
               仅关联 {matches.length} 条工单
             </button>

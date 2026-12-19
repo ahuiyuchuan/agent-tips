@@ -1,0 +1,86 @@
+/** 来源抽屉沿用公共输入框、菜单、设置卡片和固定底栏。@author ahui */
+.source-panel-body {
+  scrollbar-gutter: stable;
+}
+.source-panel-body .source-form-fields {
+  min-inline-size: 0;
+}
+.source-field {
+  scroll-margin-block: 12px;
+}
+.source-label,
+.source-support {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.source-label {
+  margin-bottom: 4px;
+}
+.source-label:has(.help-trigger) {
+  justify-content: flex-start;
+  gap: 4px;
+}
+.source-panel-footer #source-test {
+  min-width: 6.25em;
+}
+.source-panel-footer #source-save {
+  min-width: 7em;
+}
+.source-label .field-label-block {
+  width: auto;
+  margin-bottom: 0;
+}
+.source-risk {
+  color: var(--warning-text);
+}
+.source-risk > svg.lucide {
+  display: inline-block;
+  vertical-align: -2px;
+  height: 14px;
+  width: 14px;
+  margin-inline-end: 3px;
+  stroke-width: 1.5;
+}
+.source-link {
+  min-height: 24px;
+  color: var(--action-text);
+  border-radius: var(--r-control);
+  font-size: 12px;
+  font-weight: 500;
+  text-underline-offset: 3px;
+}
+.source-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.source-option strong {
+  font-weight: 500;
+}
+.source-option:focus-visible {
+  background: var(--bg-subtle);
+}
+.source-preview {
+  background: var(--source-primary);
+  border-radius: var(--r-panel);
+  padding: var(--panel-inset);
+  max-height: 46vh;
+  margin-top: 12px;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.source-panel > .source-feedback[role] {
+  overscroll-behavior: contain;
+  max-height: min(20vh, 108px);
+}
+.source-saved {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border-radius: var(--r-panel);
+  background: var(--bg-subtle);
+  padding: 10px 14px;
+}

@@ -35,24 +35,26 @@ export function SearchInput({
     ref.current?.focus({ preventScroll: true });
   };
   return (
-    <div className={"search " + className}>
-      <Search />
+    <div className={"search " + className} role="search">
+      <Search aria-hidden="true" />
       <input
         ref={ref}
         autoFocus={autoFocus}
         value={value}
+        spellCheck={false}
         aria-label={placeholder}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          onKeyDown?.(event);
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           // 模态框会在捕获阶段拦截带关键词的 Esc，搜索框仍需先执行自身的清空动作。
           if (event.key === "Escape" && value) {
+            event.stopPropagation();
             event.preventDefault();
             clear();
             return;
           }
+          onKeyDown?.(event);
           if (event.defaultPrevented) return;
           if (
             event.key === "Enter" &&
@@ -65,7 +67,7 @@ export function SearchInput({
         }}
       />
       {value ? (
-        <IconButton title="清空搜索" onClick={clear}>
+        <IconButton title="清空搜索内容" onClick={clear}>
           <X />
         </IconButton>
       ) : (
@@ -77,7 +79,13 @@ export function SearchInput({
 
 /** 使用 React 文本节点高亮关键词，不把正文作为 HTML 执行。 */
 export function Highlight({ text, query }: { text: string; query: string }) {
-  const words = query.trim().split(/\s+/).filter(Boolean);
+  // 搜索仍匹配完整长文本；避免把大段粘贴内容编译成逐行正则，或因拆分超长关键字抛错。
+  if (query.length > 256) return text;
+  const words = query
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
   if (!words.length) return text;
   const expression = new RegExp(
     "(" +

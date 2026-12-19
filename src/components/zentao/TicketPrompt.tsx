@@ -2,11 +2,13 @@
  * 单条场景预览只接收当前记录，不读取工作台变量或面板的批量说明。
  * @author ahui
  */
+import { useUnsaved } from "../../hooks/useUnsaved";
 import { useState } from "react";
 import { Copy } from "lucide-react";
 import { Modal } from "../ui";
+import { HoverTip } from "../ui/HoverTip";
 import { PromptFields } from "../PromptFields";
-import { Preview } from "../Composer";
+import { isPassivePreview, Preview } from "../Composer";
 import { Select } from "../ui/select";
 import { linkKey, type Library } from "../../lib/prompts";
 import {
@@ -21,11 +23,13 @@ import { promptsById, resolveScenario } from "../../lib/scenarios";
 import type { Zen } from "../../hooks/useZentao";
 
 export type TicketAction = "scene" | "note" | "add" | "copy" | "associate";
+/** 单条、批量和快捷复制共用。passive 由实际输出决定，复制前检查与历史必须继承同一保护。 */
 export type TicketCopy = (
   name: string,
   text: string,
   items: Ticket[],
   done?: () => void,
+  passive?: boolean,
 ) => void;
 export type Apply = (
   batch: Batch,
@@ -80,10 +84,15 @@ export function TicketPrompt({
     secondary: [],
   };
   const result = renderBatch(prompts, values, batch, data.prompts, "all");
+  const passive = isPassivePreview(result.segments, prompts);
   const stale =
     !current || !!current.warning || z.expired || z.busy || !!z.error;
   const blocked =
     busy || stale || !option || !!result.errors.length || result.conflict;
+  useUnsaved(
+    Object.values(values).some(Boolean) || note !== initialNote,
+    "工单说明",
+  );
   const cancel = () => {
     if (busy) return;
     if (Object.values(values).some(Boolean) || note !== initialNote)
@@ -148,7 +157,11 @@ export function TicketPrompt({
         />
         {action !== "note" && option && (
           <div className="shortcut-preview">
-            <Preview text={result.text} segments={result.segments} />
+            <Preview
+              text={result.text}
+              segments={result.segments}
+              passive={passive}
+            />
           </div>
         )}
       </div>
@@ -197,50 +210,80 @@ export function TicketPrompt({
           </button>
         ) : (
           <>
-            <button
-              className="btn"
-              disabled={busy || stale}
-              onClick={() => associate(batch.items, close)}
+            <HoverTip
+              content={
+                stale
+                  ? "请先核实工单变化"
+                  : "保留工作台输入，将工单和单项说明追加到预览末尾"
+              }
             >
-              仅关联工单
-            </button>
-            <button
-              className="btn"
-              disabled={blocked}
-              onClick={() => {
-                apply(
-                  batch,
-                  ids,
-                  false,
-                  "",
-                  Object.fromEntries(
-                    Object.entries(values).filter(([k]) =>
-                      result.fields.includes(k),
+              <button
+                className="btn"
+                disabled={busy || stale}
+                onClick={() => associate(batch.items, close)}
+              >
+                仅关联工单
+              </button>
+            </HoverTip>
+            <HoverTip
+              content={
+                stale
+                  ? "请先核实工单变化"
+                  : !option
+                    ? "请先选择适用场景"
+                    : "将场景、工单和填写内容带入工作台，核实变量后再复制"
+              }
+            >
+              <button
+                className="btn"
+                disabled={blocked}
+                onClick={() => {
+                  apply(
+                    batch,
+                    ids,
+                    false,
+                    "",
+                    Object.fromEntries(
+                      Object.entries(values).filter(([k]) =>
+                        result.fields.includes(k),
+                      ),
                     ),
-                  ),
-                  close,
-                );
-              }}
+                    close,
+                  );
+                }}
+              >
+                套用场景
+              </button>
+            </HoverTip>
+            <HoverTip
+              content={
+                stale
+                  ? "请先核实工单变化"
+                  : !option
+                    ? "请先选择适用场景"
+                    : result.missing.length
+                      ? "请先填写必填内容"
+                      : "直接复制这一条的预览，保留工作台内容"
+              }
             >
-              套用场景
-            </button>
-            <button
-              disabled={blocked}
-              className="btn primary"
-              onClick={() => {
-                if (result.missing.length) {
-                  setInvalidField(result.missing[0]);
-                  document
-                    .getElementById("single-" + result.missing[0])
-                    ?.focus();
-                  return;
-                }
-                copy(option!.name, result.text, batch.items, close);
-              }}
-            >
-              <Copy />
-              复制本条
-            </button>
+              <button
+                disabled={blocked}
+                className="btn primary"
+                onClick={() => {
+                  if (result.missing.length) {
+                    setInvalidField(result.missing[0]);
+                    document
+                      .getElementById("single-" + result.missing[0])
+                      ?.focus();
+                    return;
+                  }
+                  copy(option!.name, result.text, batch.items, close, passive);
+                }}
+              >
+                <Copy />
+                复制本条
+              </button>
+            </HoverTip>
           </>
         )}
       </div>

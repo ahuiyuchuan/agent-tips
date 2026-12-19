@@ -2,6 +2,7 @@
  * 导入和恢复共用读取、解码、状态及互斥控制。恢复前先核实版本并制作独立的安全副本。
  * @author ahui
  */
+import { restoreImpact } from "../../lib/drafts";
 import { Checkbox } from "../ui/checkbox";
 import { useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -12,9 +13,13 @@ import {
   ShieldCheck,
   ChevronRight,
 } from "lucide-react";
-import { toast } from "sonner";
 import { loadLibrary } from "../../lib/api";
-import { importPlan, type Decision, type PlanRow } from "../../lib/importPlan";
+import {
+  importPlan,
+  promptDetail,
+  type Decision,
+  type PlanRow,
+} from "../../lib/importPlan";
 import {
   parsePackage,
   restoredLibrary,
@@ -37,9 +42,12 @@ import type { PanelProps } from "./ExportPanel";
 export interface ImportProps extends PanelProps {
   revision: number;
   active: string[];
+  drafts?: Library["workspaceDrafts"];
   hasDraft: boolean;
   create: (body: string) => void;
-  save: (data: Library, restore: boolean, done: () => void) => void;
+  /** 等待完整写入再释放导入锁。仅写入成功后调用 done，失败由工作台反馈并保留导入预览。 */
+  save: (data: Library, restore: boolean, done: () => void) => Promise<boolean>;
+  /** 不带参数时查看本地库，使用时传入本次提交映射出的提示词 ID，顺序与组合一致。 */
   view: (ids?: string[]) => void;
 }
 const labels: Record<Decision, string> = {
@@ -52,7 +60,7 @@ const labels: Record<Decision, string> = {
 };
 function localText(item: NonNullable<PlanRow["local"]>, data: Library) {
   return "body" in item
-    ? item.category + " · " + (roleOf(item) ?? "通用") + "\n" + item.body
+    ? promptDetail(item)
     : item.ids
         .map(
           (id, i) => i + 1 + ". " + data.prompts.find((p) => p.id === id)?.name,
@@ -60,25 +68,35 @@ function localText(item: NonNullable<PlanRow["local"]>, data: Library) {
         .join("\n");
 }
 /** 差异只用纯文本展示，显式选择覆盖时再列出受影响的引用。 */
-function Compare({
+export function Compare({
+  online = false,
+  busy = false,
   row,
   data,
   pack,
   choose,
 }: {
+  online?: boolean;
+  /** 保存中允许查看对比，但不能改动本次已经提交的决策。 */
+  busy?: boolean;
   row: PlanRow;
   data: Library;
   pack: Share;
   choose: (d: Decision) => void;
 }) {
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(online && row.conflict);
   const item = row.local;
   const sameRole =
     !item ||
     !("body" in item) ||
     roleOf(item) === pack.prompts.find((p) => p.key === row.key)?.role;
   const options: Decision[] = row.conflict
-    ? ["both", "keep", ...(sameRole ? ["replace" as const] : []), "skip"]
+    ? [
+        ...(row.duplicateCopy ? [] : ["both" as const]),
+        "keep",
+        ...(sameRole && !row.protectedSource ? ["replace" as const] : []),
+        "skip",
+      ]
     : item
       ? ["keep", "skip"]
       : ["new", "skip"];
@@ -104,13 +122,28 @@ function Compare({
         <span className={"text-caption " + (row.conflict ? "accent" : "muted")}>
           {row.status}
         </span>
-        {row.decision !== "blocked" && (
+        {row.decision !== "blocked" && (!online || row.conflict) && (
           <Select
             className="!w-32 shrink-0"
+            disabled={busy}
             label={"处理 " + row.name}
             value={row.decision}
             onChange={(v) => choose(v as Decision)}
-            options={options.map((d) => [d, labels[d]])}
+            options={options
+              .filter((d) => !online || d !== "skip")
+              .map((d) => [
+                d,
+                online
+                  ? {
+                      both: "另存副本",
+                      keep: "保留本地",
+                      replace: "更新本地",
+                      new: "添加",
+                      blocked: "无法保存",
+                      skip: "跳过",
+                    }[d]
+                  : labels[d],
+              ])}
           />
         )}
       </div>
@@ -121,6 +154,9 @@ function Compare({
       )}
       {show && (
         <div className="mt-2">
+          {row.protectedSource && (
+            <p className="muted">本地版本已关联其他来源，不能直接覆盖。</p>
+          )}
           {item && !sameRole && (
             <p className="muted">用途不同，请保留双方或明确选择本地版本。</p>
           )}
@@ -131,7 +167,8 @@ function Compare({
               </div>
             )}
             <div className="min-w-0">
-              导入版本<pre>{row.detail}</pre>
+              {online ? "在线版本" : "导入版本"}
+              <pre>{row.detail}</pre>
             </div>
           </div>
         </div>
@@ -149,6 +186,7 @@ export function ImportPanel({
   revision,
   save,
   active,
+  drafts,
   hasDraft,
   view,
   create,
@@ -190,6 +228,13 @@ export function ImportPanel({
     }
   }, [raw, restoring, data]);
   const { share, backup, review } = parsed;
+  const impact = useMemo(
+    () =>
+      parsed.restored
+        ? restoreImpact(data, parsed.restored, drafts ?? data.workspaceDrafts)
+        : "",
+    [data, parsed.restored, drafts],
+  );
   const plan = useMemo(
     () => (share ? importPlan(data, share, choices, pin, active) : undefined),
     [share, data, choices, pin, active],
@@ -200,7 +245,11 @@ export function ImportPanel({
     (r) => r.decision === "skip" || r.decision === "blocked",
   ).length;
   const overwritten = !!plan?.overwritten;
-  const [done, setDone] = useState<{ ids?: string[]; msg: string }>();
+  const [done, setDone] = useState<{
+    ids?: string[];
+    combo: boolean;
+    msg: string;
+  }>();
   const accept = (value: string) => {
     setError("");
     if (!value.trim()) {
@@ -256,7 +305,7 @@ export function ImportPanel({
         const ids = combo
           ? next.combos.find((c) => c.id === combo.target)?.ids
           : plan?.rows.find((r) => r.target && r.kind === "提示词")?.target;
-        save(next, !!backup, () => {
+        await save(next, !!backup, () => {
           const msg = backup
             ? "已恢复备份，安全副本已保留"
             : "导入完成 · 新增 " +
@@ -265,8 +314,12 @@ export function ImportPanel({
               plan!.overwritten +
               " · 追加追问 " +
               plan!.shortcutCount;
-          toast.success(msg);
-          setDone({ ids: typeof ids === "string" ? [ids] : ids, msg });
+          // 结果与后续操作同处对话框，避免再发一份相同通知。
+          setDone({
+            ids: typeof ids === "string" ? [ids] : ids,
+            combo: !!combo,
+            msg,
+          });
         });
       } catch (e) {
         setError(reason(e));
@@ -276,7 +329,7 @@ export function ImportPanel({
   if (done)
     return (
       <>
-        <div className="transfer-summary">
+        <div className="transfer-summary" role="status">
           <ShieldCheck />
           {done.msg}
         </div>
@@ -288,15 +341,19 @@ export function ImportPanel({
           </p>
         )}
         <div className="buttons mt-4">
-          <button className="btn" onClick={close}>
+          <button className="btn" disabled={busy} onClick={close}>
             完成
           </button>
-          <button className="btn" onClick={() => view()}>
+          <button className="btn" disabled={busy} onClick={() => view()}>
             查看提示词库
           </button>
           {done.ids && (
-            <button className="btn primary" onClick={() => view(done.ids)}>
-              使用{done.ids.length > 1 ? "组合" : "提示词"}
+            <button
+              className="btn primary"
+              disabled={busy}
+              onClick={() => view(done.ids)}
+            >
+              使用{done.combo ? "组合" : "提示词"}
             </button>
           )}
         </div>
@@ -375,6 +432,7 @@ export function ImportPanel({
               <button
                 className="mini"
                 key={key}
+                disabled={busy}
                 onClick={() =>
                   run(async () => {
                     await saveLocal(
@@ -412,7 +470,13 @@ export function ImportPanel({
               不会迁移账号、站点或发起登录。
             </p>
             <p className="transfer-warning">
-              恢复前会在本机保存明文安全副本，包含复制历史和项目资料路径或链接。
+              {impact}
+              恢复前会在本机保存明文安全副本，包含有效上一版、复制历史和项目资料路径或链接。个人备份和安全副本均不含工作台草稿。
+              {backup.previousPrompts === undefined
+                ? "旧备份仅沿用内容相同的本机上一版。"
+                : "上一版记录将替换为 " +
+                  backup.previousPrompts.length +
+                  " 条。"}
               {hasDraft
                 ? "当前工作台有草稿或暂选，恢复后会清空，建议先取消并保存所需内容。"
                 : "恢复会重置工作台。"}
@@ -426,25 +490,29 @@ export function ImportPanel({
             <div className="transfer-summary">
               {share.prompts.length} 条提示词 · {share.combos.length} 个组合 ·{" "}
               {share.shortcuts.length} 个快捷追问
-              <HelpTip title="如何处理冲突">
-                相同内容复用，差异默认另存。使用本地将引用现有版本。覆盖会更新所有关联。跳过依赖时整组跳过。
+              <HelpTip title="如何处理导入冲突">
+                相同内容可复用。保留双方会另存副本，使用本地会引用已有版本。覆盖会更新全部引用，跳过组合所需的提示词会跳过整套组合。
               </HelpTip>
             </div>
             <p className="muted text-caption">
               预计新增 {plan.added} · 复用{" "}
               {plan.rows.filter((r) => r.decision === "keep").length} · 冲突{" "}
-              {conflicts.length} · 覆盖 {plan.overwritten} · 跳过 {skipped} ·
-              无效引用 0
+              {conflicts.length} · 覆盖 {plan.overwritten} · 跳过 {skipped}
             </p>
             {(review.risks.length > 0 || review.files.length > 0) && (
               <p className="transfer-warning">
-                {review.risks.join("、")} · 本地引用 {review.files.length}{" "}
-                条。只保留路径，导入后在编辑器检查并重新关联。
+                {review.risks.length > 0 &&
+                  "请检查" + review.risks.join("、") + "。"}
+                {review.files.length > 0 &&
+                  "本地引用 " +
+                    review.files.length +
+                    " 条。只保留路径，导入后可在编辑器中检查并重新关联。"}
               </p>
             )}
             {!!share.shortcuts.length && (
               <label>
                 <Checkbox
+                  disabled={busy}
                   checked={pin}
                   onChange={(e) => setPin(e.target.checked)}
                 />{" "}
@@ -465,13 +533,25 @@ export function ImportPanel({
                   />{" "}
                   只看差异
                 </label>
-                <button className="mini" onClick={() => setAll("both")}>
+                <button
+                  className="mini"
+                  disabled={busy}
+                  onClick={() => setAll("both")}
+                >
                   冲突全部另存
                 </button>
-                <button className="mini" onClick={() => setAll("keep")}>
+                <button
+                  className="mini"
+                  disabled={busy}
+                  onClick={() => setAll("keep")}
+                >
                   冲突使用本地
                 </button>
-                <button className="mini" onClick={() => setAll("skip")}>
+                <button
+                  className="mini"
+                  disabled={busy}
+                  onClick={() => setAll("skip")}
+                >
                   跳过冲突
                 </button>
               </div>
@@ -482,6 +562,7 @@ export function ImportPanel({
                 .map((r) => (
                   <Compare
                     key={r.key}
+                    busy={busy}
                     row={r}
                     data={data}
                     pack={share}
@@ -560,7 +641,8 @@ export function ImportPanel({
         >
           <p className="muted mb-4">
             {backup
-              ? "将先备份当前数据，再替换库、规则及所列偏好，清空工作台与临时选择。安全副本失败时不会继续。"
+              ? impact +
+                "将先备份当前数据，再替换库、规则及所列偏好，清空工作台与临时选择。安全副本失败时不会继续。"
               : "将覆盖 " +
                 plan?.overwritten +
                 " 项，所有引用将同步使用新版本。复制历史正文保持原样。"}

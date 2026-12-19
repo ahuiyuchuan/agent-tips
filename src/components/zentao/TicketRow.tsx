@@ -28,7 +28,8 @@ interface Props {
   checked: boolean;
   disabled: boolean;
   run: (action: TicketAction) => void;
-  hint: string;
+  /** 延迟到需要显示提示时才解析当前工单的场景。 */
+  hint: () => string;
   toggle: (checked: boolean) => void;
 }
 
@@ -120,10 +121,13 @@ export function TicketRow({
             <span className="truncate muted">{status}</span>
           </HoverTip>
           <small className="muted">{t.deadline || "—"}</small>
-          <IconButton title="复制链接" onClick={copy}>
+          <IconButton title="复制工单链接" onClick={copy}>
             <Link2 />
           </IconButton>
-          <HoverTip side="left" content={hint}>
+          <HoverTip
+            side="left"
+            content={disabled ? "请等待列表更新或核实工单状态" : hint}
+          >
             <button
               type="button"
               className="icon ticket-copy"
@@ -137,6 +141,7 @@ export function TicketRow({
           <IconButton
             title="选择使用场景"
             disabled={disabled}
+            disabledHint="请等待列表更新或核实工单状态"
             onClick={() => run("scene")}
           >
             <ListFilter />

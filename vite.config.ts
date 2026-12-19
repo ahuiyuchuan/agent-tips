@@ -13,6 +13,8 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes("node_modules/") && id.includes("@radix-ui/"))
             return "radix";
+          // 目录校验与导入导出共用结构验证库，单独复用产物，避免业务改动重打同一套校验代码。
+          if (id.includes("/node_modules/zod/")) return "validation";
           if (id.includes("/src/data/")) return "catalog";
         },
       },
@@ -21,7 +23,7 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
-    // Windows 在复制或启动可执行文件时可能独占文件句柄，发布目录不参与热更新。
-    watch: { ignored: ["**/src-tauri/**", "**/release/**"] },
+    // Windows 可能独占已启动的 EXE。隔离验收与发布目录都不参与热更新，避免监听器因文件占用退出。
+    watch: { ignored: ["**/src-tauri/**", "**/release/**", "**/.build/**"] },
   },
 });

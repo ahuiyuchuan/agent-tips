@@ -2,12 +2,14 @@
  * 批量预览只消费面板选择，填写字段与工作台相互隔离。合并复制始终需要明确确认。
  * @author ahui
  */
+import { HoverTip } from "../ui/HoverTip";
+import { useUnsaved } from "../../hooks/useUnsaved";
 import { useState } from "react";
 import { Copy } from "lucide-react";
 import { Modal } from "../ui";
 import { SegmentedControl } from "../ui/segmented-control";
 import { PromptFields } from "../PromptFields";
-import { Preview } from "../Composer";
+import { isPassivePreview, Preview } from "../Composer";
 import { linkKey, notesKey, type Prompt } from "../../lib/prompts";
 import { renderBatch, type Batch, type Kind } from "../../lib/zentao";
 import type { TicketCopy } from "./TicketPrompt";
@@ -45,6 +47,8 @@ export function BatchPreview({
     library,
     mode,
   );
+  // 选择「合并」后正文可能同时来自任务和 Bug 两组，不能只读取 primary。
+  const passive = isPassivePreview(result.segments, library);
   const selected = batch.items.filter((t) => mode === "all" || mode === t.kind);
   const stale =
     !zen.data ||
@@ -58,6 +62,7 @@ export function BatchPreview({
     !!result.errors.length ||
     result.conflict ||
     !result.text.trim();
+  useUnsaved(Object.values(values).some(Boolean), "工单预览");
   const cancel = () => {
     if (busy) return;
     if (Object.values(values).some(Boolean)) setConfirm("discard");
@@ -81,7 +86,13 @@ export function BatchPreview({
         : selected[0].kind === "task"
           ? "禅道任务"
           : "禅道 Bug";
-    copy(title + " · " + selected.length + " 条", result.text, selected);
+    copy(
+      title + " · " + selected.length + " 条",
+      result.text,
+      selected,
+      undefined,
+      passive,
+    );
   };
   return (
     <Modal title="已选工单预览" wide close={cancel}>
@@ -113,7 +124,11 @@ export function BatchPreview({
           }}
         />
         <div className="shortcut-preview">
-          <Preview text={result.text} segments={result.segments} />
+          <Preview
+            text={result.text}
+            segments={result.segments}
+            passive={passive}
+          />
         </div>
       </div>
       <div className="buttons mt-3">
@@ -142,10 +157,20 @@ export function BatchPreview({
         <button className="btn" onClick={cancel}>
           返回选择
         </button>
-        <button className="btn primary" disabled={blocked} onClick={submit}>
-          <Copy />
-          复制预览 · {selected.length} 条
-        </button>
+        <HoverTip
+          content={
+            stale
+              ? "请先核实工单变化"
+              : batch.secondary.length && mode === "all"
+                ? "确认后一起复制任务和 Bug 两组，不改变工作台"
+                : "直接复制当前预览，不改变工作台"
+          }
+        >
+          <button className="btn primary" disabled={blocked} onClick={submit}>
+            <Copy />
+            复制预览 · {selected.length} 条
+          </button>
+        </HoverTip>
       </div>
       {confirm && (
         <Modal

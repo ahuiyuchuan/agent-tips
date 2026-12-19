@@ -30,27 +30,108 @@ fn read(path: &Path) -> Result<String, String> {
     {
         return Err("文件不存在、无权读取或路径不受支持，请选择本地文件".into());
     }
-    let file = File::open(path).map_err(|_| "无法读取，请确认文件存在且有访问权限")?;
+    let mut options = File::options();
+    options.read(true);
+    // 读取期间不与写入或替换共享该文件。再核对句柄长度和时间，拒绝读到一半的快照。
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "文件被占用或无权读取，请关闭其他编辑器后重试")?;
+    let meta = file.metadata().map_err(|_| INVALID)?;
+    check_size(meta.len(), kind)?;
     let mut bytes = Vec::new();
-    file.take((LIMIT + 1) as u64)
+    bytes
+        .try_reserve_exact(meta.len() as usize + 1)
+        .map_err(|_| RESOURCE)?;
+    (&file)
+        .take(meta.len() + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "读取文件失败")?;
-    if bytes.len() > LIMIT {
-        return Err("文件超过 8 MiB，请分批导出".into());
+    let after = file.metadata().map_err(|_| INVALID)?;
+    if bytes.len() as u64 != meta.len()
+        || meta.len() != after.len()
+        || meta.modified().ok() != after.modified().ok()
+    {
+        return Err("读取时文件已变化，请重新选择".into());
     }
-    let body = String::from_utf8(bytes).map_err(|_| "请使用 UTF-8 编码的文件")?;
-    let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
-    validate(body, kind)?;
-    Ok(body.into())
+    let mut body = String::from_utf8(bytes).map_err(|_| "请使用 UTF-8 编码的文件")?;
+    if body.starts_with('\u{feff}') {
+        body.drain(..3);
+    }
+    validate(&body, kind)?;
+    Ok(body)
 }
-/// 后端仅检查封装、上限和扩展名。模板与引用一致性由导入预览和提交前的同一个校验器处理。
-fn validate(body: &str, kind: &str) -> Result<(), String> {
-    if body.len() > LIMIT {
-        return Err("文件超过 8 MiB，请分批导出".into());
+const RESOURCE: &str =
+    "备份超过当前可用内存或桌面传输容量，请关闭其他程序或换用内存更充足的设备后重试";
+/// 分享维持固定上限。备份按剩余物理内存预留解码、IPC 转义、双份业务快照和校验空间。
+/// 另为 WebView 字符串约 512 Mi 个代码单元的上限预留一倍 JSON 转义余量。
+fn check_size(bytes: u64, kind: &str) -> Result<(), String> {
+    if kind == "share" {
+        return if bytes > LIMIT as u64 {
+            Err("分享文件超过 8 MiB，请分批导出".into())
+        } else {
+            Ok(())
+        };
     }
-    let value: serde_json::Value =
+    let available = {
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut state = MEMORYSTATUSEX {
+                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: 本地结构已初始化并声明实际长度，调用期间由当前线程独占。
+            unsafe { GlobalMemoryStatusEx(&mut state) }.map_err(|_| RESOURCE)?;
+            state.ullAvailPhys
+        }
+        #[cfg(not(windows))]
+        {
+            2_u64 << 30
+        }
+    };
+    if bytes > (available / 16).min(255 << 20) {
+        return Err(RESOURCE.into());
+    }
+    Ok(())
+}
+/// 只反序列化信封，避免为每段正文额外构建 JSON 树。限制嵌套层级，字段与引用由同版前端验证。
+fn validate(body: &str, kind: &str) -> Result<(), String> {
+    check_size(body.len() as u64, kind)?;
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        format: String,
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut depth = 0u32;
+    for b in body.bytes() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match b {
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => {
+                depth += 1;
+                if depth > 32 {
+                    return Err(INVALID.into());
+                }
+            }
+            b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let value: Envelope =
         serde_json::from_str(body).map_err(|_| "JSON 格式损坏，请重新获取完整文件")?;
-    if value["format"] != "AgentTips" || value["type"] != kind {
+    if value.format != "AgentTips" || value.kind != kind {
         return Err("文件类型与扩展名不符，请区分分享和个人备份".into());
     }
     Ok(())
@@ -123,9 +204,19 @@ fn write_checked(path: &Path, body: &str, replace: bool) -> Result<(), String> {
         out.write_all(body.as_bytes())?;
         out.sync_all()?;
         drop(out);
-        if fs::read(&temp)? != body.as_bytes() {
+        // 分块逐字节回读，文件被截断、增长或任一块不同都不能发布。
+        let mut verify = File::open(&temp)?;
+        let mut buffer = [0; 65536];
+        for chunk in body.as_bytes().chunks(buffer.len()) {
+            verify.read_exact(&mut buffer[..chunk.len()])?;
+            if &buffer[..chunk.len()] != chunk {
+                return Err(std::io::Error::other("verification failed"));
+            }
+        }
+        if verify.read(&mut buffer)? != 0 {
             return Err(std::io::Error::other("verification failed"));
         }
+        drop(verify);
         publish(&temp, path, replace)
     };
     let result = publish();
@@ -135,7 +226,6 @@ fn write_checked(path: &Path, body: &str, replace: bool) -> Result<(), String> {
     result.map_err(|_| WRITE.into())
 }
 fn backup(dir: &Path, body: &str) -> Result<String, String> {
-    validate(body, "backup")?;
     fs::create_dir_all(dir).map_err(|_| WRITE)?;
     let path = dir.join(format!("安全备份-{}.agenttips-backup.json", stamp()));
     write_checked(&path, body, false)?;
@@ -258,6 +348,20 @@ pub async fn safety_backup(app: tauri::AppHandle, body: String) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_personal_files_preserve_bytes_and_reject_wrong_kind() {
+        let dir = std::env::temp_dir().join(format!("agent-large-{}", stamp()));
+        let body=serde_json::json!({"format":"AgentTips","type":"backup","version":1,"prompts":[{"body":"正文\n".repeat(3_000_000)}]}).to_string();
+        let path = backup(&dir, &body).unwrap();
+        assert_eq!(read(Path::new(&path)).unwrap(), body);
+        assert!(write_checked(Path::new(&path), &body[..body.len() - 1], true).is_err());
+        assert_eq!(read(Path::new(&path)).unwrap(), body);
+        assert!(validate(&body.replace("backup", "share"), "share").is_err());
+        assert!(check_size(u64::MAX, "backup").is_err());
+        assert!(validate(&"[".repeat(500), "backup").is_err());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn package_round_trip_and_failed_writes() {
         let dir = std::env::temp_dir().join(format!("agent-tips-{}", stamp()));

@@ -270,7 +270,7 @@
   min-width: 300px;
   width: min(430px, 90vw);
 }
-.zen-panel .source-tabs {
+.zen-panel .stage-list {
   flex-shrink: 0;
 }
 .zen-actions:has(.ticket-list) {

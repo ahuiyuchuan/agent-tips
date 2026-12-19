@@ -7,3 +7,16 @@ release/
 .build/
 *.log
 *.tsbuildinfo
+
+# 本机连接配置、桌面数据库和编辑器设置不属于项目源文件。
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pdb
+.idea/
+.vscode/

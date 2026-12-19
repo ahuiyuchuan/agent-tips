@@ -3,6 +3,29 @@
  * 复制和保存共用互斥入口，避免连击时基于同一个旧版本重复提交。
  * @author ahui
  */
+import {
+  PromptLibraryPage,
+  type DetailSaved,
+} from "./components/prompts/PromptLibraryPage";
+import { PromptDiffDialog } from "./components/prompts/PromptDiffDialog";
+import { settingsKey, useOnlinePrompts } from "./hooks/useOnlinePrompts";
+import { sidebarKey } from "./hooks/useSidebarCollapsed";
+import { planReset, type ResetKind } from "./lib/reset";
+import {
+  compareLibrary,
+  requestFor,
+  requestCurrent,
+  planOnline,
+  snapshot,
+  matchSnapshots,
+  reconcileSelection,
+  type SaveRequest,
+} from "./lib/online/import";
+import type {
+  OnlineItem,
+  OnlinePrompt,
+  OnlineStatus,
+} from "./lib/online/catalog";
 import { inspect, pathsIn, descriptions } from "./lib/references";
 import { Sidebar, NavItem, RailMenu } from "./components/shell/Sidebar";
 import { ShortcutDialog } from "./components/ShortcutDialog";
@@ -12,10 +35,15 @@ import { HelpTip } from "./components/ui/HelpTip";
 import { SegmentedControl } from "./components/ui/segmented-control";
 import { TextMenu } from "./components/ui/context-menu";
 import { HoverTip, IconButton } from "./components/ui/HoverTip";
-import { SearchInput } from "./components/ui/search-input";
+import { sameDraft, stagedDrafts, draftImpact } from "./lib/drafts";
+import { FileText as HistoryText } from "lucide-react";
+import { excerpt } from "./lib/fragmentSearch";
+import { historyLimit } from "./lib/prompts";
+import { Highlight, SearchInput } from "./components/ui/search-input";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
+import { pendingEditors, useUnsaved } from "./hooks/useUnsaved";
+import { useSearchShortcut } from "./hooks/useSearchShortcut";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Toaster, toast } from "sonner";
@@ -46,7 +74,7 @@ import {
   Download,
   Layers,
 } from "lucide-react";
-import { loadLibrary, saveLibrary } from "./lib/api";
+import { loadLibrary, saveLibrary, resetLibrary } from "./lib/api";
 import { recordCopy } from "./lib/fragmentSearch";
 import { roleOf, flows, flowFor, switchStage, type Flow } from "./lib/workflow";
 import {
@@ -56,6 +84,7 @@ import {
   linkKey,
   issueKind,
   normalizeLinks,
+  localReferencePaths,
   removePrompt,
   setShortcut,
   withCombos,
@@ -70,21 +99,24 @@ import {
   type Combo,
 } from "./lib/prompts";
 import { Select } from "./components/ui/select";
-import { Composer, Preview } from "./components/Composer";
+import { Composer, Preview, isPassivePreview } from "./components/Composer";
 import { Editor, LibraryView } from "./components/Library";
 import { Actions, FieldLabel, Modal } from "./components/ui";
 import { WindowBar } from "./components/WindowBar";
-import { Settings, type Tab } from "./components/settings/Settings";
+import {
+  Settings,
+  type LeaveSettings,
+  type Tab,
+} from "./components/settings/Settings";
 import { useUpdates } from "./hooks/useUpdates";
 import { QuickAccess } from "./components/zentao/QuickAccess";
 import type { Apply, TicketCopy } from "./components/zentao/TicketPrompt";
 import { promptsById, resolveScenario } from "./lib/scenarios";
 import { Picker } from "./components/zentao/Picker";
-import { useZentao } from "./hooks/useZentao";
+import { useZentao, zenViewKey } from "./hooks/useZentao";
 import { useImportExport } from "./hooks/useImportExport";
 import { TransferDialog } from "./components/transfer/TransferDialog";
 import { GlobalSearch } from "./components/GlobalSearch";
-import { validateAccelerator } from "./lib/shortcuts";
 import type { TransferMode } from "./lib/packages";
 import {
   renderBatch,
@@ -111,6 +143,8 @@ const sameOrder = (a: string[], b: string[]) =>
 const queryKey = ["library"];
 type Page = (typeof nav)[number][0];
 type Confirm = {
+  restricted?: () => boolean;
+  stash?: boolean;
   remote?: boolean;
   title: string;
   detail: string;
@@ -121,6 +155,8 @@ type Confirm = {
 /** 加载失败时阻止进入可写界面，避免把默认值误存为用户现有数据。 */
 export function App() {
   const query = useQuery({ queryKey, queryFn: loadLibrary });
+  const [epoch, setEpoch] = useState(0);
+  const [notice, setNotice] = useState<{ path: string; warning?: string }>();
   if (query.isError)
     return (
       <div className="empty">
@@ -142,7 +178,56 @@ export function App() {
         )
       }
     >
-      <Workspace {...query.data} />
+      <Workspace
+        key={epoch}
+        {...query.data}
+        restored={(kind, path, warning) => {
+          if (kind === "factory") setEpoch((old) => old + 1);
+          setNotice({ path, warning });
+        }}
+      />
+      {notice && (
+        <Modal title="恢复完成" close={() => setNotice(undefined)}>
+          <div className="scroll">
+            <p>
+              {isTauri()
+                ? "恢复前的数据已自动备份到以下目录。"
+                : "恢复前的数据已备份至当前浏览器的本地存储。"}
+            </p>
+            <p className="my-3 select-text break-all muted">{notice.path}</p>
+            {notice.warning && (
+              <p className="danger" role="alert">
+                {notice.warning}
+              </p>
+            )}
+            {isTauri() && (
+              <p className="muted text-caption">
+                需要还原时，请先退出应用并另存现有数据库，再用同一备份中的两个数据库文件一起恢复。
+              </p>
+            )}
+          </div>
+          <div className="buttons mt-4">
+            <button
+              className="btn"
+              onClick={() =>
+                void navigator.clipboard.writeText(notice.path).then(
+                  () => toast.success("已复制备份位置"),
+                  () => toast.error("无法复制，请手动选择备份位置"),
+                )
+              }
+            >
+              复制备份位置
+            </button>
+            <button
+              className="btn primary"
+              data-initial-focus
+              onClick={() => setNotice(undefined)}
+            >
+              完成
+            </button>
+          </div>
+        </Modal>
+      )}
     </TextMenu>
   );
 }
@@ -151,7 +236,9 @@ export function App() {
 function Workspace({
   data: raw,
   revision,
+  restored,
 }: {
+  restored: (kind: ResetKind, path: string, warning?: string) => void;
   data: Library;
   revision: number;
 }) {
@@ -164,6 +251,27 @@ function Workspace({
   const [manageCombos, setManageCombos] = useState(false);
   const client = useQueryClient();
   const [page, setPage] = useState<Page>("快捷组合");
+  const [onlineActive, setOnlineActive] = useState(false);
+  const online = useOnlinePrompts(page === "提示词库" && onlineActive);
+  const directory = useMemo(
+    () => compareLibrary(data, online.source?.id ?? "", online.catalog),
+    [data, online.source?.id, online.catalog],
+  );
+  const [saveRequest, setSaveRequest] = useState<
+    SaveRequest & { afterSave?: DetailSaved }
+  >();
+  // 目录撤权、切换来源或重新发布后不能继续确认旧差异。用户已放入草稿的快照不依赖远端。
+  const currentSource = useRef(online);
+  currentSource.current = online;
+  useEffect(() => {
+    if (
+      saveRequest &&
+      !requestCurrent(saveRequest, online.source?.id, online.catalog)
+    ) {
+      setSaveRequest(undefined);
+      toast.info("来源已变化，请重新选择");
+    }
+  }, [saveRequest, online.source?.id, online.catalog]);
   const [libraryFilter, setLibraryFilter] = useState("全部");
   const [invalidField, setInvalidField] = useState<{
     ids: string[];
@@ -189,18 +297,18 @@ function Workspace({
   const [searchFocus, setSearchFocus] = useState<number>();
   const [fillFocus, setFillFocus] = useState<number>();
   const [searchOpen, setSearchOpen] = useState(false);
-  // Windows 注册和注销是异步的。同一快捷键快速关开时，旧请求必须先释放自己的注册。
-  const shortcutQueue = useRef(Promise.resolve());
-  const [shortcutStatus, setShortcutStatus] = useState<
-    "off" | "registering" | "active" | "failed" | "unavailable"
-  >("off");
   const [savedDrafts, setSavedDrafts] = useState<WorkspaceDraft[]>(() =>
     data.persistDrafts ? data.workspaceDrafts : [],
   );
+  const [checkpoint, setCheckpoint] = useState(
+    data.persistDrafts ? data.savedWorkspace : undefined,
+  );
+  const [recovered, setRecovered] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState<string>();
   const [activeDraftName, setActiveDraftName] = useState("当前草稿");
   const [draftDialog, setDraftDialog] = useState(false);
   const [draftName, setDraftName] = useState("");
+  const [discardName, setDiscardName] = useState(false);
   const [draftToRestore, setDraftToRestore] = useState<WorkspaceDraft>();
   const [draftToDelete, setDraftToDelete] = useState<WorkspaceDraft>();
   const [duplicateSelection, setDuplicateSelection] = useState<{
@@ -209,14 +317,35 @@ function Workspace({
     shortcut: boolean;
   }>();
   const [appendConflict, setAppendConflict] = useState<string[]>();
+  const [pendingClose, setPendingClose] = useState<string[]>([]);
+  useUnsaved(draftDialog && draftName !== activeDraftName, "草稿名称");
   const [closePrompt, setClosePrompt] = useState(false);
   const allowClose = useRef(false);
-  const role = (id: string) => roleOf(data.prompts.find((p) => p.id === id));
+  // 临时版本只参与当前工作台的渲染。库列表、全局搜索、收藏、备份和默认阶段只读取持久化内容。
+  const [temporary, setTemporary] = useState<Prompt[]>([]);
+  const workspace = useMemo(() => {
+    const inUse = new Set([...mainIds, ...(batch?.secondary ?? [])]);
+    const selected = temporary.filter(
+      (p) => inUse.has(p.id) && !directory.localById.has(p.id),
+    );
+    return selected.length
+      ? { ...data, prompts: [...data.prompts, ...selected] }
+      : data;
+  }, [data, directory, mainIds, batch?.secondary, temporary]);
+  const captureTemplates = (keys: string[]) => {
+    const selected = new Set(keys);
+    const snapshots = temporary.filter((p) => selected.has(p.id));
+    return snapshots.length ? { snapshots } : {};
+  };
+  const restorable = (draft: { snapshots?: Prompt[] }, id: string) =>
+    directory.localById.has(id) || !!draft.snapshots?.some((p) => p.id === id);
+  const role = (id: string) =>
+    roleOf(workspace.prompts.find((p) => p.id === id));
   const stage = (r: string) =>
     data.prompts.find((p) => p.id === r) ??
     data.prompts.find((p) => roleOf(p) === r);
   const currentFlow = flowFor(role(ids[0]), lastFlow);
-  const available = (id: string) => data.prompts.some((p) => p.id === id);
+  const available = (id: string) => workspace.prompts.some((p) => p.id === id);
   const starters = (Object.keys(flows) as Flow[]).filter((key) =>
     flows[key].some(([id]) => id !== "commit" && !!stage(id)),
   );
@@ -259,12 +388,14 @@ function Workspace({
   const [combo, setCombo] = useState<Combo>();
   const [confirm, setConfirm] = useState<Confirm>();
   const [settings, setSettings] = useState<Tab>();
+  const leaveSettings = useRef<LeaveSettings>(null);
   const updates = useUpdates();
   const [picking, setPicking] = useState(false);
   const [override, setOverride] = useState<{
     base: string;
     text: string;
     fromBatch: boolean;
+    passive?: boolean;
   }>();
   // 保留导入前的本地输入。若用户在工作台重新编辑字段则以手改内容为准。
   const imported = useRef(new Map<string, string>());
@@ -290,20 +421,23 @@ function Workspace({
     setDetail((old) => (old?.remote ? undefined : old));
   });
   useEffect(() => {
-    if (data.persistDrafts) setSavedDrafts(data.workspaceDrafts);
-  }, [data.persistDrafts, data.workspaceDrafts]);
+    if (data.persistDrafts) {
+      setSavedDrafts(data.workspaceDrafts);
+      setCheckpoint(data.savedWorkspace);
+    }
+  }, [data.persistDrafts, data.workspaceDrafts, data.savedWorkspace]);
 
   useEffect(() => {
-    const openSearch = (event: Event) => {
-      setSearchFocus(
-        (event as CustomEvent<number | undefined>).detail ?? undefined,
-      );
-      setSearchOpen(true);
-    };
     const saveSelection = (event: Event) => {
       const detail = (event as CustomEvent<{ text: string; shortcut: boolean }>)
         .detail;
       if (!detail?.text?.trim()) return;
+      // 选区菜单也会收到编辑弹窗内的事件。已有编辑器保有独立草稿，不能替换其初始
+      // 提示词，否则新标题与原草稿的 ID 不一致，保存时还可能跳过原有引用确认。
+      if (editor) {
+        toast.info("请先完成当前提示词的编辑");
+        return;
+      }
       const duplicate = data.prompts.find(
         (prompt) => prompt.body === detail.text,
       );
@@ -322,111 +456,11 @@ function Workspace({
           toast.info("正文可能包含工单链接或本机路径，请保存前检查敏感内容");
       }
     };
-    window.addEventListener("agent-tips:open-search", openSearch);
     window.addEventListener("agent-tips:save-selection", saveSelection);
     return () => {
-      window.removeEventListener("agent-tips:open-search", openSearch);
       window.removeEventListener("agent-tips:save-selection", saveSelection);
     };
-  }, [data.prompts]);
-
-  useEffect(() => {
-    if (!data.globalSearch.enabled) {
-      setShortcutStatus("off");
-      return;
-    }
-    if (!isTauri()) {
-      setShortcutStatus("unavailable");
-      return;
-    }
-    let disposed = false;
-    const accelerator = data.globalSearch.accelerator.trim();
-    const invalid = validateAccelerator(accelerator);
-    if (invalid) {
-      setShortcutStatus("failed");
-      toast.error(invalid);
-      return;
-    }
-    let opening = false;
-    let registered = false;
-    setShortcutStatus("registering");
-    shortcutQueue.current = shortcutQueue.current
-      .then(async () => {
-        if (disposed) return;
-        await register(accelerator, (event) => {
-          if (
-            event.state !== "Pressed" ||
-            disposed ||
-            opening ||
-            lock.current ||
-            document.querySelector(
-              '[role="dialog"],[role="menu"],[role="listbox"]',
-            ) ||
-            (document.hasFocus() &&
-              document.activeElement?.matches(
-                "input,textarea,[contenteditable=true]",
-              ))
-          )
-            return;
-          opening = true;
-          const currentWindow = getCurrentWindow();
-          // 后台 WebView 可能保留上一次输入焦点。只限制前台编辑，不阻止从其他应用唤起。
-          void (async () => {
-            const generation = await invoke<number | null>(
-              "capture_search_focus",
-            ).catch(() => null);
-            if (disposed) return;
-            await currentWindow.unminimize();
-            await currentWindow.show();
-            await currentWindow
-              .setFocus()
-              .catch(() =>
-                toast.info("搜索已打开，若窗口未置前请使用应用内搜索入口"),
-              );
-            if (
-              !disposed &&
-              !document.querySelector(
-                '[role="dialog"],[role="menu"],[role="listbox"]',
-              )
-            )
-              window.dispatchEvent(
-                new CustomEvent("agent-tips:open-search", {
-                  detail: generation,
-                }),
-              );
-          })()
-            .catch(() => {
-              if (!disposed)
-                toast.error("无法显示搜索窗口，请使用应用内搜索入口");
-            })
-            .finally(() => {
-              opening = false;
-            });
-        });
-        registered = true;
-        if (!disposed) setShortcutStatus("active");
-      })
-      .catch((error) => {
-        if (!disposed) {
-          setShortcutStatus("failed");
-          toast.error(
-            "全局快捷键注册失败，应用内搜索仍可使用 · " +
-              (typeof error === "string" ? error : "该快捷键可能已被占用"),
-          );
-        }
-      });
-    return () => {
-      disposed = true;
-      // 即使注册晚于卸载完成，也在下一次注册前清理。注册失败的组合不属于本次操作。
-      shortcutQueue.current = shortcutQueue.current
-        .then(async () => {
-          if (registered) await unregister(accelerator);
-        })
-        .catch(() => {
-          toast.error("系统未能注销原快捷键，请重启应用后重试");
-        });
-    };
-  }, [data.globalSearch.enabled, data.globalSearch.accelerator]);
+  }, [data.prompts, editor]);
 
   const hasCurrentDraft = () =>
     !!batch ||
@@ -438,6 +472,7 @@ function Workspace({
     name: name.trim() || "未命名草稿",
     updatedAt: Date.now(),
     ids: mainIds,
+    ...captureTemplates([...mainIds, ...(batch?.secondary ?? [])]),
     batch: batch ? { ...batch, linksOnly: false } : undefined,
     mode,
     include,
@@ -453,25 +488,38 @@ function Workspace({
    * 启用持久化时先提交本机数据库，再更新界面状态。提交失败时调用方保留当前工作台，
    * 因为草稿可能含有用户输入、工单关联和临时预览，不能当作可丢弃缓存。
    */
-  const saveDraftList = async (drafts: WorkspaceDraft[]) => {
+  const saveDraftList = async (
+    drafts: WorkspaceDraft[],
+    savedWorkspace?: WorkspaceDraft,
+  ) => {
+    if (lock.current) return false;
+    if (drafts.length > 8) {
+      toast.error(
+        "暂存区已满，请先切换或删除一份暂存草稿。最近保存的版本仍在。",
+      );
+      return false;
+    }
     if (!data.persistDrafts) {
+      setCheckpoint(savedWorkspace);
       setSavedDrafts(drafts);
       return true;
     }
-    return commit({ ...data, workspaceDrafts: drafts }, () => {
+    return commit({ ...data, workspaceDrafts: drafts, savedWorkspace }, () => {
+      setCheckpoint(savedWorkspace);
       setSavedDrafts(drafts);
     });
   };
   const restoreDraft = (draft: WorkspaceDraft) => {
-    const missing = [...draft.ids, ...(draft.batch?.secondary ?? [])].filter(
-      (id) => !available(id),
-    );
-    if (missing.length) {
-      toast.error(
-        "草稿引用的提示词已删除，请先检查提示词库 · " + missing.length + " 项",
-      );
-      return;
-    }
+    const impact = draftImpact(draft, directory.localById);
+    // 保存点保持原样，工作台仅使用仍有效的引用。跨站点过滤在呈现手填内容之前完成。
+    draft = {
+      ...draft,
+      ids: impact.ids,
+      batch: draft.batch && { ...draft.batch, secondary: impact.secondary },
+    };
+    setRecovered(impact.missing.size > 0);
+    setInvalidField(undefined);
+    zen.clearSelection();
     const sameAccount =
       !!draft.batch &&
       !!zen.session &&
@@ -529,10 +577,11 @@ function Workspace({
       !draft.ids.length || data.combos.some((c) => sameOrder(c.ids, draft.ids))
         ? draft.ids
         : ["general"];
+    setTemporary(draft.snapshots ?? []);
     setIds(draft.ids);
     setBatch(restoredBatch);
-    setMode(draft.mode);
-    setInclude(draft.include);
+    setMode(restoredBatch && impact.secondary.length ? draft.mode : "all");
+    setInclude(!!restoredBatch && draft.include && !impact.missing.size);
     setNotesOn(draft.notesOn);
     setLastFlow(draft.lastFlow);
     setValues(restoredValues);
@@ -540,73 +589,95 @@ function Workspace({
     imported.current = sameAccount
       ? new Map(Object.entries(draft.imported))
       : new Map();
+    const selectedSnapshots = draft.snapshots?.filter(
+      (p) =>
+        draft.ids.includes(p.id) || restoredBatch?.secondary.includes(p.id),
+    );
+    loadedDraft.current = {
+      ...draft,
+      snapshots: selectedSnapshots?.length ? selectedSnapshots : undefined,
+      values: restoredValues,
+      batch: restoredBatch,
+      override: restoredOverride,
+      mode: restoredBatch && impact.secondary.length ? draft.mode : "all",
+      include: !!restoredBatch && draft.include && !impact.missing.size,
+      imported: sameAccount ? draft.imported : {},
+      zenServer: restoredBatch ? zen.session?.server : undefined,
+      zenAccount: restoredBatch ? zen.session?.account : undefined,
+    };
     setActiveDraftId(draft.id);
     setActiveDraftName(draft.name);
     setDraftDialog(false);
     setDraftToRestore(undefined);
     setPage("快捷组合");
   };
-  const storeCurrentAndStart = async () => {
-    const name = draftName.trim();
-    if (!name) {
-      document.getElementById("draft-name")?.focus();
-      return toast.error("请为暂存草稿填写名称");
-    }
-    if (!hasCurrentDraft()) return toast.info("当前没有需要暂存的工作台内容");
-    if (
-      savedDrafts.length >= 8 &&
-      !savedDrafts.some((draft) => draft.id === activeDraftId)
-    )
-      return toast.error("最多暂存 8 个草稿，请先删除一个再继续");
-    const current = captureDraft(name);
-    const drafts = [
-      ...savedDrafts.filter((draft) => draft.id !== current.id),
-      current,
-    ];
-    if (!(await saveDraftList(drafts))) return;
+  // 重启后将上一次活动版本作为可选项展示，不自动恢复含工单或路径的私密内容。
+  const storedDrafts = stagedDrafts(savedDrafts, checkpoint);
+  const inactiveDrafts = storedDrafts.filter((d) => d.id !== activeDraftId);
+  // 只在切换或关闭等需要保护的时刻比较，避免输入时反复校验大草稿。
+  // 取回时可能过滤缺失模板或旧账号工单。以过滤后的版本判断修改，不回写原保存点。
+  const loadedDraft = useRef<WorkspaceDraft | undefined>(undefined);
+  const dirtyDraft = () =>
+    activeDraftId
+      ? !sameDraft(loadedDraft.current ?? checkpoint, captureDraft())
+      : hasCurrentDraft();
+  const startBlank = () => {
     baseline.current = [];
+    setTemporary([]);
     setIds([]);
-    setBatch(undefined);
-    setMode("all");
-    setInclude(false);
+    detach();
     setNotesOn(true);
     setValues({});
     imported.current.clear();
     setOverride(undefined);
     setLastFlow("通用");
+    loadedDraft.current = undefined;
     setActiveDraftId(undefined);
     setActiveDraftName("新任务");
     setDraftDialog(false);
     setDraftName("");
-    toast.success("已暂存并开始空白草稿");
+    setInvalidField(undefined);
+    setRecovered(false);
+    setConfirm(undefined);
+    zen.clearSelection();
+  };
+  const saveCurrent = async (start: boolean, name = draftName.trim()) => {
+    if (!name) {
+      document.getElementById("draft-name")?.focus();
+      return toast.error("请为暂存草稿填写名称");
+    }
+    if (!hasCurrentDraft() && !activeDraftId) return;
+    const current = captureDraft(name);
+    const list = stagedDrafts(
+      savedDrafts,
+      checkpoint,
+      start ? current : undefined,
+      start ? undefined : current,
+    );
+    if (!(await saveDraftList(list, start ? undefined : current))) return;
+    if (start) startBlank();
+    else {
+      loadedDraft.current = undefined;
+      setActiveDraftId(current.id);
+      setActiveDraftName(current.name);
+      setDraftDialog(false);
+    }
+    toast.success(
+      (start ? "已暂存并开始空白草稿" : "已保存当前草稿") +
+        (data.persistDrafts ? "" : " · 仅限本次会话"),
+    );
   };
   const switchDraft = async (
     draft: WorkspaceDraft,
     outgoingName = activeDraftName,
-  ): Promise<void> => {
-    const missing = [...draft.ids, ...(draft.batch?.secondary ?? [])].filter(
-      (id) => !available(id),
-    );
-    if (missing.length) {
-      toast.error("草稿引用的提示词已删除，请先检查提示词库");
-      return;
-    }
-    const currentMissing = hasCurrentDraft();
-    if (
-      currentMissing &&
-      savedDrafts.length >= 8 &&
-      !savedDrafts.some((item) => item.id === draft.id)
-    ) {
-      toast.error("暂存列表已滿，先删除一份草稿或清理当前内容");
-      return;
-    }
-    const staged = currentMissing
-      ? [...savedDrafts, captureDraft(outgoingName)]
-      : savedDrafts;
-    const next = staged.filter((item) => item.id !== draft.id);
-    if (currentMissing || data.persistDrafts) {
-      if (!(await saveDraftList(next))) return;
-    } else setSavedDrafts(next);
+  ) => {
+    if (!inactiveDrafts.some((d) => d.id === draft.id)) return;
+    const outgoing =
+      dirtyDraft() || (!!activeDraftId && outgoingName !== activeDraftName)
+        ? captureDraft(outgoingName)
+        : undefined;
+    const list = stagedDrafts(savedDrafts, checkpoint, outgoing, draft);
+    if (!(await saveDraftList(list, draft))) return;
     restoreDraft(draft);
     toast.success("已切换到「" + draft.name + "」草稿");
   };
@@ -621,28 +692,38 @@ function Workspace({
         toast.error("窗口关闭失败，请重试");
       });
   };
+  const impact =
+    draftToRestore && draftImpact(draftToRestore, directory.localById);
+  const partialDraft = impact?.missing.size ? impact : undefined;
+  const recovery =
+    recovered && checkpoint && draftImpact(checkpoint, directory.localById);
   const persistDraftsOnClose = () => {
-    const list = hasCurrentDraft()
-      ? [
-          ...savedDrafts.filter((draft) => draft.id !== activeDraftId),
-          captureDraft(),
-        ]
-      : savedDrafts;
-    if (list.length > 8) {
-      toast.error("最多暂存 8 个草稿，请先删除一份再关闭窗口");
-      return;
-    }
-    void commit({ ...data, persistDrafts: true, workspaceDrafts: list }, () => {
-      setSavedDrafts(list);
-      closeAfterDecision();
-    });
+    const current = dirtyDraft() ? captureDraft() : checkpoint;
+    const list = stagedDrafts(savedDrafts, checkpoint, undefined, current);
+    if (list.length > 8)
+      return toast.error("暂存区已满，请先整理草稿。已保存的版本不会被覆盖。");
+    void commit(
+      {
+        ...data,
+        persistDrafts: true,
+        workspaceDrafts: list,
+        savedWorkspace: current,
+      },
+      () => {
+        closeAfterDecision();
+      },
+    );
   };
   // 监听器只注册一次。每次按键重新订阅会在旧订阅释放、新订阅生效之间漏掉关闭请求。
   // Tauri 在请求未被阻止时调用 destroy，主窗口需同时具备 close 和 destroy 权限。
-  const protectClose = useRef(false);
+  const protectClose = useRef<() => boolean>(() => false);
+  const closing = useRef(false);
+  const savingSettings = useRef(false);
   useLayoutEffect(() => {
-    protectClose.current =
-      hasCurrentDraft() || (!data.persistDrafts && savedDrafts.length > 0);
+    closing.current = closePrompt || pendingClose.length > 0;
+    savingSettings.current = online.busy || zen.connecting;
+    protectClose.current = () =>
+      dirtyDraft() || (!data.persistDrafts && storedDrafts.length > 0);
   });
   useEffect(() => {
     if (!isTauri()) return;
@@ -658,12 +739,24 @@ function Workspace({
           allowClose.current = false;
           return;
         }
-        if (lock.current) {
+        if (closing.current) {
+          event.preventDefault();
+          return;
+        }
+        if (lock.current || transferLock.current || savingSettings.current) {
           event.preventDefault();
           toast.info("正在处理，请稍后关闭窗口");
           return;
         }
-        if (protectClose.current) {
+        const editors = pendingEditors();
+        if (editors.length) {
+          event.preventDefault();
+          closing.current = true;
+          setPendingClose(editors);
+          return;
+        }
+        if (protectClose.current()) {
+          closing.current = true;
           event.preventDefault();
           setClosePrompt(true);
         }
@@ -714,17 +807,39 @@ function Workspace({
   const [detail, setDetail] = useState<
     Library["history"][number] & {
       onCopied?: () => void;
+      localPaths?: string[];
+      catalog?: typeof online.catalog;
+      origin?: string;
       remote?: boolean;
       source?: typeof zen.data;
     }
   >();
+  // 地址或凭据变更会产生新来源 ID，撤权移除目录。未变化的目录重读可继续重试原文。
+  const sourceValid = (origin = online.source?.id, catalog = online.catalog) =>
+    !!catalog &&
+    currentSource.current.source?.id === origin &&
+    currentSource.current.catalog?.revision === catalog.revision;
+  const invalidDetail =
+    !!detail?.catalog && !sourceValid(detail.origin, detail.catalog);
+  const invalidConfirm = !!confirm?.restricted && !confirm.restricted();
+  useLayoutEffect(() => {
+    if (invalidConfirm) setConfirm(undefined);
+  }, [invalidConfirm]);
+  useLayoutEffect(() => {
+    if (invalidDetail) setDetail(undefined);
+  }, [invalidDetail]);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
+  const draftBlock = busy
+    ? "正在保存，请稍候"
+    : !hasCurrentDraft() && !activeDraftId
+      ? "请先选择提示词或填写内容"
+      : "";
   const [transferBusy, setTransferBusy] = useState(false);
   const transferLock = useRef(false);
-  const transferTools = useImportExport(data, busy || transferBusy);
+  const transferTools = useImportExport(workspace, busy || transferBusy);
   const runTransfer = (action: () => Promise<void>) => {
-    if (transferLock.current || busy) return;
+    if (transferLock.current || lock.current || busy) return;
     transferLock.current = true;
     setTransferBusy(true);
     void action()
@@ -737,6 +852,14 @@ function Workspace({
       });
   };
   const lock = useRef(false);
+  const shortcutStatus = useSearchShortcut(
+    data.globalSearch.enabled,
+    () => !lock.current && !transferLock.current && !transferTools.drag,
+    (focus) => {
+      setSearchFocus(focus);
+      setSearchOpen(true);
+    },
+  );
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -753,7 +876,7 @@ function Workspace({
     !liveZen.current.busy &&
     !liveZen.current.error &&
     !liveZen.current.expired;
-  const chosen = promptsById(data.prompts, ids);
+  const chosen = promptsById(workspace.prompts, ids);
   const actualValues = notesOn ? values : { ...values, [notesKey]: "" };
   // 分组仅约束模板生成的部分。追加引用沿用用户当前的工作台，不触发项目推荐或替换模板。
   const allTickets = [...(batch?.items ?? []), ...(batch?.references ?? [])];
@@ -792,13 +915,16 @@ function Workspace({
   const remotePreview = !!usedTickets.length || !!override?.fromBatch;
   const result = usingBatch
     ? renderBatch(
-        promptsById(data.prompts, mainIds),
+        promptsById(workspace.prompts, mainIds),
         input,
         batch!,
-        data.prompts,
+        workspace.prompts,
         mode,
       )
     : local;
+  // 手改后 segments 不再包含模板 ID，沿用开始编辑时的来源标记，避免再次检测目录正文中的文件路径。
+  const passivePreview =
+    !!override?.passive || isPassivePreview(result.segments, workspace.prompts);
   const baseVisible = override?.text ?? result.text;
   const referencePreview = appendTicketReferences(
     baseVisible,
@@ -826,9 +952,15 @@ function Workspace({
     }
     transferTools.shareWorkspace(ids, active?.name ?? "工作台组合", file);
   };
-  const history = data.history.filter((h) =>
-    (h.name + " " + h.text).toLowerCase().includes(search.trim().toLowerCase()),
-  );
+  const history = useMemo(() => {
+    const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    return words.length
+      ? data.history.filter((h) => {
+          const text = (h.name + " " + h.text).toLowerCase();
+          return words.every((w) => text.includes(w));
+        })
+      : data.history;
+  }, [data.history, search]);
 
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -847,16 +979,22 @@ function Workspace({
     entry?: Library["history"][number],
     acceptedReferences = false,
     remote = false,
+    localPaths?: string[],
+    restricted = false,
   ): Promise<boolean> => {
     if (lock.current) return false;
     lock.current = true;
     setBusy(true);
     let copied = false;
+    let callbackStarted = false;
     try {
       if (entry) {
         // 在真正复制时重新核实引用，覆盖编辑期间文件删除或移动的情况。
         if (!acceptedReferences) {
-          const paths = pathsIn(entry.text);
+          // 纯文本副本、历史与手改正文不能重新解析路径。生成中的本地输入另行传入，不写入历史。
+          const paths = entry.passive
+            ? (localPaths ?? [])
+            : pathsIn(entry.text);
           if (paths.length) {
             let reason = "";
             try {
@@ -883,12 +1021,21 @@ function Workspace({
               }
               setConfirm({
                 remote,
+                restricted: restricted ? () => sourceValid() : undefined,
                 title: "部分文件引用需要检查",
                 detail: reason + "\n可取消并重新关联，或按当前路径原样复制。",
                 action: "仍然复制",
                 run: () => {
                   setConfirm(undefined);
-                  void commit(next, done, entry, true, remote);
+                  void commit(
+                    next,
+                    done,
+                    entry,
+                    true,
+                    remote,
+                    localPaths,
+                    restricted,
+                  );
                 },
               });
               return false;
@@ -897,6 +1044,10 @@ function Workspace({
         }
         if (remote && !stillCurrent()) {
           toast.error("工单状态已更新，请重新核实后复制");
+          return false;
+        }
+        if (restricted && !sourceValid()) {
+          toast.info("来源已变化，请重新选择");
           return false;
         }
         await navigator.clipboard.writeText(entry.text);
@@ -908,6 +1059,7 @@ function Workspace({
         const saved = await saveLibrary(revision, next);
         client.setQueryData(queryKey, saved);
       }
+      callbackStarted = true;
       done?.();
       if (copied) toast.success("已复制「" + entry!.name + "」到剪贴板");
       return true;
@@ -915,18 +1067,25 @@ function Workspace({
       if (entry && !copied) {
         toast.error("复制失败，请检查剪贴板权限或手动选择预览文字");
         // 保存原快照供重试，防止因重建正文丢失可继续编辑的字段或写入不同的内容。
-        if (!remote || stillCurrent())
+        if ((!remote || stillCurrent()) && (!restricted || sourceValid()))
           setDetail({
             ...entry,
             id: "",
+            localPaths,
+            catalog: restricted ? online.catalog : undefined,
+            origin: restricted ? online.source?.id : undefined,
             onCopied: done,
             remote,
             source: remote ? zen.data : undefined,
           });
       } else {
-        if (copied) done?.();
+        if (copied && !callbackStarted) done?.();
         toast.error(
-          (copied ? "已复制，历史保存失败。" : "保存失败。") +
+          (copied
+            ? callbackStarted
+              ? "已复制，后续操作未完成。"
+              : "已复制，历史保存失败。"
+            : "保存失败。") +
             (typeof err === "string" ? err : "请检查存储空间或重新加载。"),
         );
       }
@@ -944,6 +1103,9 @@ function Workspace({
     remote = false,
     sourceId?: string,
     promptIds?: string[],
+    passive = false,
+    localPaths?: string[],
+    restricted = false,
   ) => {
     if (!text.trim()) {
       toast.info("请输入内容或选择提示词");
@@ -957,6 +1119,15 @@ function Workspace({
       draft,
       ...(sourceId ? { sourceId } : {}),
       ...(promptIds ? { promptIds } : {}),
+      ...(passive ||
+      (sourceId &&
+        (directory.localById.get(sourceId)?.passive ||
+          directory.localById.get(sourceId)?.online)) ||
+      promptIds?.some((id) =>
+        workspace.prompts.some((p) => p.id === id && (p.online || p.passive)),
+      )
+        ? { passive: true as const }
+        : {}),
     };
     const next = data.remember
       ? {
@@ -964,7 +1135,7 @@ function Workspace({
           history: recordCopy(data.history, entry),
         }
       : data;
-    void commit(next, done, entry, false, remote);
+    void commit(next, done, entry, false, remote, localPaths, restricted);
   };
   // 仅系统快捷唤起的直接复制或独立填写成功后归还焦点。取消、改用组合和本地搜索不跳窗。
   const returnFocus = (generation?: number) => {
@@ -1010,6 +1181,7 @@ function Workspace({
           ? undefined
           : {
               ids,
+              ...captureTemplates(ids),
               values: Object.fromEntries(
                 Object.entries(values).filter(([k]) => used.has(k)),
               ),
@@ -1027,24 +1199,33 @@ function Workspace({
                 ),
               ),
             ],
+        !!override || passivePreview,
+        passivePreview && !override
+          ? localReferencePaths(result, directory.localById)
+          : undefined,
       );
     };
-    if (stale || result.conflict || (usingBatch && mixed && mode === "all"))
+    const risks = [
+      stale && "输入已变化，临时编辑的预览未同步。可取消后重新生成。",
+      !override && result.conflict && "组合同时包含仅分析和修改要求，请核实。",
+      !override &&
+        usingBatch &&
+        mixed &&
+        mode === "all" &&
+        "将同时复制任务和 Bug 两组内容，可切换分组单独复制。",
+    ].filter(Boolean);
+    if (risks.length)
       setConfirm({
         remote: remotePreview,
         title: "确认复制当前预览？",
-        detail: stale
-          ? "输入已变化，临时编辑的预览未同步。可取消后重新生成。"
-          : result.conflict
-            ? "组合同时包含仅分析和修改要求，请核实。"
-            : "将同时复制任务和 Bug 两组内容，可切换分组单独复制。",
+        detail: risks.join("\n"),
         action: "复制预览",
         run: perform,
       });
     else perform();
   };
   // 单条、批量与工作台共用生成器和成功回调。直接复制只用面板本次明确填写的内容。
-  const copyTickets: TicketCopy = (name, text, items, done) =>
+  const copyTickets: TicketCopy = (name, text, items, done, passive) =>
     copy(
       name,
       text,
@@ -1054,6 +1235,9 @@ function Workspace({
         done?.();
       },
       true,
+      undefined,
+      undefined,
+      passive,
     );
   /** 追加操作没有模板参数，不能通过默认场景改变已选组合、说明开关或手动预览。 */
   const associate = (incoming: Ticket[], done?: () => void) => {
@@ -1135,12 +1319,12 @@ function Workspace({
   ) => {
     if (!incoming.items.length || lock.current || !zen.session || zenStale)
       return;
-    const target = promptsById(data.prompts, requested);
+    const target = promptsById(workspace.prompts, requested);
     const immediate = renderBatch(
       target,
       { [notesKey]: supplement },
       incoming,
-      data.prompts,
+      workspace.prompts,
       "all",
     );
     if (
@@ -1154,6 +1338,8 @@ function Workspace({
         target.map((p) => p.name).join(" + "),
         immediate.text,
         incoming.items,
+        undefined,
+        isPassivePreview(immediate.segments, target),
       );
       return;
     }
@@ -1209,10 +1395,10 @@ function Workspace({
         .filter(Boolean)
         .join("\n\n");
     const rendered = renderBatch(
-      promptsById(data.prompts, primary),
+      promptsById(workspace.prompts, primary),
       nextValues,
       next,
-      data.prompts,
+      workspace.prompts,
       "all",
     );
     const changed =
@@ -1386,7 +1572,7 @@ function Workspace({
   const picker = (
     <Picker
       zen={zen}
-      data={data}
+      data={workspace}
       chosen={chosen}
       reviewFirst={!!override || Object.values(values).some((v) => v.trim())}
       busy={busy}
@@ -1440,25 +1626,18 @@ function Workspace({
       if (
         target instanceof Element &&
         target.closest("input,textarea,[contenteditable=true]") &&
-        !(
-          target.closest(".workspace") &&
-          (e.key === "Enter" || e.key.toLowerCase() === "k")
-        )
+        !(target.closest(".workspace") && e.key === "Enter")
       )
         return;
       if (e.key === "Enter" && page === "快捷组合") {
         e.preventDefault();
         copyResult();
       }
-      if (e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSearchOpen(true);
-      }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const useIds = (next: string[]) => {
+  const selectIds = (next: string[]) => {
     setLastFlow(flowFor(role(next[0]), flow));
     if (next[0] !== ids[0]) {
       const commitStage = role(next[0]) === "commit";
@@ -1479,10 +1658,33 @@ function Workspace({
     } else setIds(unique);
     setPage("快捷组合");
   };
+  /** 侧栏、统一搜索和工作台使用同一套临时模板去重规则，确认换版前不改变当前选择。 */
+  const useIds = (next: string[], success?: string) => {
+    const unique = [...new Set(next)];
+    const ordered = promptsById(workspace.prompts, unique);
+    if (ordered.length !== unique.length)
+      return toast.error("部分提示词已失效，请重新选择");
+    const selection = reconcileSelection(ordered, ids, directory.localById);
+    const apply = () => {
+      setConfirm(undefined);
+      selectIds(selection.ids);
+      if (selection.versions) toast.success("已在原位置切换到本地版本");
+      else if (selection.skipped) toast.info("已跳过重复的在线片段");
+      else if (success) toast.success(success);
+    };
+    if (!selection.versions) return apply();
+    setConfirm({
+      title: "改用本地版本？",
+      detail:
+        "已选在线模板与本地版本存在差异。确认后使用本地版，保留工作台填写和临时编辑，取消可继续使用原有快照。",
+      action: "使用本地版本",
+      run: apply,
+    });
+  };
   const appendPromptGroup = (incoming: string[], constraintsOnly = false) => {
     const current = ids;
     if (!incoming.length) return toast.info("组合没有可追加的片段");
-    const currentPrimary = data.prompts.find(
+    const currentPrimary = workspace.prompts.find(
       (prompt) => prompt.id === current[0],
     );
     const incomingPrimary = data.prompts.find(
@@ -1511,15 +1713,8 @@ function Workspace({
       const next = appendPromptIds(current, allowed);
       if (next.length === current.length)
         return toast.info("没有新增片段，当前工作台保持不变");
-      if (current.length === 0) {
-        setLastFlow(flowFor(role(next[0]), flow));
-        setInclude(false);
-      }
-      if (mode === "bug" && mixed)
-        setBatch((old) => old && { ...old, secondary: next });
-      else setIds(next);
-      setPage("快捷组合");
-      toast.success(
+      useIds(
+        next,
         "已追加 " +
           (next.length - current.length) +
           " 个片段，原有内容和顺序已保留",
@@ -1566,7 +1761,7 @@ function Workspace({
       setPage("快捷组合");
       return;
     }
-    const templates = promptsById(data.prompts, next);
+    const templates = promptsById(workspace.prompts, next);
     const target = compose(templates, {});
     const visibleFields = new Set([...target.fields, notesKey]);
     const usable = Object.entries(values).filter(
@@ -1642,13 +1837,12 @@ function Workspace({
   };
   // 历史文本可原样重拷；继续编辑必须保留所有原引用，不能静默漏掉已删约束。
   const resume = (draft: NonNullable<Library["history"][number]["draft"]>) => {
-    if (!draft.ids.every(available)) {
+    if (!draft.ids.every((id) => restorable(draft, id))) {
       toast.error("部分提示词已删除，请直接复制历史原文");
       return;
     }
     const restore = () => {
-      detach();
-      zen.clearSelection();
+      startBlank();
       setNotesOn(true);
       setOverride(undefined);
       imported.current.clear();
@@ -1659,8 +1853,15 @@ function Workspace({
         data.combos.some((c) => sameOrder(c.ids, draft.ids))
           ? draft.ids
           : ["general"];
+      setTemporary(draft.snapshots ?? []);
       setIds(draft.ids);
-      setLastFlow(flowFor(role(draft.ids[0]), "通用"));
+      setLastFlow(
+        flowFor(
+          roleOf(draft.snapshots?.find((p) => p.id === draft.ids[0])) ??
+            role(draft.ids[0]),
+          "通用",
+        ),
+      );
       setPage("快捷组合");
       setConfirm(undefined);
     };
@@ -1675,7 +1876,9 @@ function Workspace({
     ) {
       setConfirm({
         title: "载入历史任务？",
-        detail: "将替换当前填写内容，并使用提示词库中的最新版本。",
+        detail: draft.snapshots?.length
+          ? "将恢复历史中的在线模板快照和填写内容，本地模板沿用当前版本。"
+          : "将替换当前填写内容，并使用提示词库中的最新版本。",
         action: "载入",
         run: restore,
       });
@@ -1699,6 +1902,15 @@ function Workspace({
   };
   const promptReferences = (prompt: Prompt) => {
     const positions = [
+      ...storedDrafts
+        .filter(
+          (d) =>
+            d.ids.includes(prompt.id) || d.batch?.secondary.includes(prompt.id),
+        )
+        .map((d) => "草稿 · " + d.name),
+      ...(mainIds.includes(prompt.id) || batch?.secondary.includes(prompt.id)
+        ? ["当前工作台"]
+        : []),
       ...data.combos
         .filter((item) => item.ids.includes(prompt.id))
         .map((item) => "组合 · " + item.name),
@@ -1722,10 +1934,22 @@ function Workspace({
     pinned: boolean,
     strategy: "update" | "duplicate" = "update",
   ) => {
-    const duplicate = strategy === "duplicate";
+    // 从工作台编辑临时版本时始终创建独立副本，写入成功后再让当前组引用它。
+    const transient =
+      temporary.some((t) => t.id === p.id) && !directory.localById.has(p.id);
+    if (transient && data.prompts.some((local) => local.name === p.name.trim()))
+      return toast.error("本地已有同名提示词，请为副本修改名称");
+    const duplicate = transient || strategy === "duplicate";
     const updated = {
       ...p,
-      ...(duplicate ? { source: undefined, role: roleOf(p) } : {}),
+      ...(duplicate
+        ? {
+            source: undefined,
+            online: undefined,
+            passive: p.online ? true : p.passive,
+            role: roleOf(p),
+          }
+        : {}),
       id: duplicate || !p.id ? crypto.randomUUID() : p.id,
     };
     const old = !duplicate
@@ -1734,7 +1958,8 @@ function Workspace({
     const prompts = old
       ? data.prompts.map((item) => (item.id === old.id ? updated : item))
       : [updated, ...data.prompts];
-    const changed = old && JSON.stringify(old) !== JSON.stringify(updated);
+    const changed =
+      old && (old.body !== updated.body || old.role !== updated.role);
     const previousPrompts = changed
       ? [
           ...data.previousPrompts.filter((item) => item.prompt.id !== old.id),
@@ -1743,14 +1968,29 @@ function Workspace({
       : data.previousPrompts;
     const shortcutIds = setShortcut(data.shortcutIds, updated.id, pinned);
     void commit({ ...data, prompts, shortcutIds, previousPrompts }, () => {
+      if (transient) {
+        const remap = (keys: string[]) =>
+          keys.map((id) => (id === p.id ? updated.id : id));
+        setIds(remap);
+        setBatch((old) => old && { ...old, secondary: remap(old.secondary) });
+        setTemporary((items) => items.filter((item) => item.id !== p.id));
+      }
       closeEditor();
-      toast.success(
-        duplicate
-          ? "已另存为独立提示词"
-          : creatingShortcut && pinned
-            ? "已保存快捷追问"
-            : "已保存提示词",
-      );
+      const message = duplicate
+        ? "已另存为独立提示词"
+        : creatingShortcut && pinned
+          ? "已保存快捷追问"
+          : "已保存提示词";
+      const epoch = viewEpoch.current;
+      if (old) toast.success(message);
+      else
+        toast.success(message, {
+          duration: 8000,
+          action: {
+            label: "查看",
+            onClick: () => viewSaved(updated.id, false, epoch),
+          },
+        });
     });
   };
   const restoreLatest = async (
@@ -1792,14 +2032,33 @@ function Workspace({
       setBusy(false);
     }
   };
+  // 通知在退出动画期间仍可能收到点击。重置成功后旧删除操作不能把原有内容写回新库。
+  const undoEpoch = useRef(0);
+  // 通知由公共宿主管理。旧工作台卸载后，即使通知仍在退场也不能调用旧的保存闭包。
+  useLayoutEffect(
+    () => () => {
+      undoEpoch.current++;
+      viewEpoch.current++;
+    },
+    [],
+  );
   /** 只在撤销确实完成后关闭对应通知，避免失败时失去重试入口。 */
   const toastWithUndo = (message: string, undo: () => Promise<boolean>) => {
+    const epoch = undoEpoch.current;
     let toastId: string | number;
     toastId = toast(message, {
       duration: 8000,
       action: {
         label: "撤销",
-        onClick: () => {
+        onClick: (event) => {
+          if (epoch !== undoEpoch.current) return;
+          event?.preventDefault?.();
+          if (
+            lock.current ||
+            transferLock.current ||
+            document.querySelector('[role="dialog"]')
+          )
+            return;
           void undo().then((restored) => {
             if (restored) toast.dismiss(toastId);
           });
@@ -1814,7 +2073,14 @@ function Workspace({
       : "";
   const remove = (p: Prompt) => {
     const next = removePrompt(data, p.id);
-    const count = data.combos.filter((c) => c.ids.includes(p.id)).length;
+    const combos = data.combos.filter((c) => c.ids.includes(p.id));
+    const primary = combos.filter((c) => c.ids[0] === p.id);
+    const drafts = storedDrafts.filter(
+      (d) => d.ids.includes(p.id) || d.batch?.secondary.includes(p.id),
+    );
+    const rules = promptReferences(p).filter((position) =>
+      position.startsWith("项目默认组合"),
+    );
     const selectionBefore = [...mainIds];
     const selectionAfter = mainIds.filter((id) => id !== p.id);
     const secondaryBefore = [...(batch?.secondary ?? [])];
@@ -1824,15 +2090,46 @@ function Workspace({
       .join("\0");
     setConfirm({
       title: "删除「" + p.name + "」？",
-      detail:
-        (mainIds.includes(p.id) || batch?.secondary.includes(p.id)
-          ? "也将从工作台当前组合移除。"
-          : "") +
-        (data.shortcutIds.includes(p.id) ? "同时移出快捷追问。" : "") +
-        "从 " +
-        count +
-        " 个组合中移除，空组合将被删除。复制历史保持不变。" +
+      detail: [
+        mainIds.includes(p.id) &&
+          "将从工作台当前组移除" +
+            (mainIds[0] === p.id ? "主提示词。" : "附加片段。"),
+        batch?.secondary.includes(p.id) &&
+          "将从 Bug 分组移除" +
+            (batch.secondary[0] === p.id ? "主提示词。" : "附加片段。"),
+        data.shortcutIds.includes(p.id) && "同时移出快捷追问。",
+        drafts.length > 0 &&
+          "影响 " +
+            drafts.length +
+            " 份草稿，仍可恢复其余内容。" +
+            drafts.map((d) => d.name).join("、"),
+        combos.length > 0 &&
+          "作为主提示词 " +
+            primary.length +
+            " 组，附加片段 " +
+            (combos.length - primary.length) +
+            " 组。删除空组合 " +
+            combos.filter((c) => c.ids.length === 1).length +
+            " 个。",
+        ...primary
+          .filter((c) => c.ids.length > 1)
+          .map(
+            (c) =>
+              "「" +
+              c.name +
+              "」的主提示词将改为「" +
+              directory.localById.get(c.ids[1])?.name +
+              "」。",
+          ),
+        ((mainIds[0] === p.id && mainIds.length > 1) ||
+          (batch?.secondary[0] === p.id && batch.secondary.length > 1)) &&
+          "工作台对应组的首个附加片段将成为主提示词。",
+        ...rules,
         ruleNotice(next),
+        "复制历史原文保持不变。",
+      ]
+        .filter(Boolean)
+        .join("\n"),
       action: "删除",
       run: () => {
         const remaining = mainIds.filter((id) => id !== p.id);
@@ -1876,6 +2173,331 @@ function Workspace({
       },
     });
   };
+  /**
+   * 直接使用只改当前编辑组。校验失败或取消确认时保留试填窗口和所有原有输入。
+   * @param items 按目录顺序选中的提示词，空选择不操作。
+   * @param append 追加到组末尾，重复项跳过，同源不同版本由用户确认。
+   * @param trial 试填窗口当前选中模板对应的字段，不覆盖工作台非空值。
+   * @param applied 成功切换后关闭详情的回调，列表直接操作时缺省。
+   */
+  const useOnlineItems = (
+    items: OnlinePrompt[],
+    append: boolean,
+    trial: Record<string, string> = {},
+    applied?: () => void,
+  ) => {
+    const origin = online.source?.id;
+    if (!origin || busy || !items.length || !online.settings?.enabled) return;
+    if (
+      items.some(
+        (p) =>
+          JSON.stringify(directory.onlineById.get(p.id)) !== JSON.stringify(p),
+      )
+    )
+      return toast.info("目录已更新，请重新选择");
+    const incoming = items.map((p) => snapshot(p, origin));
+    const { unique, versions } = matchSnapshots(chosen, incoming);
+    const primary = incoming[0];
+    const carried = Object.entries(trial).filter(([, v]) => !!v.trim());
+    const fields = Object.fromEntries(
+      carried.filter(
+        ([key]) =>
+          !values[key]?.trim() && !(key === linkKey && batch?.items.length),
+      ),
+    );
+    const reserved = carried.filter(
+      ([k, v]) => !Object.hasOwn(fields, k) && values[k] !== v,
+    );
+    const shouldReplace = items.length > 1;
+    // 单条只切换主模板。已有等价附加项提升到首位，防止主模板与片段重复。
+    const remaining = chosen
+      .slice(1)
+      .filter((p) => matchSnapshots([p], incoming).unique.length > 0);
+    const proposed = append
+      ? [...chosen.map((p) => versions.get(p.id) ?? p), ...unique]
+      : shouldReplace
+        ? incoming
+        : [primary, ...remaining];
+    const unchanged =
+      proposed.length === chosen.length &&
+      proposed.every(
+        (p, i) =>
+          p.name === chosen[i].name &&
+          p.category === chosen[i].category &&
+          p.body === chosen[i].body &&
+          roleOf(p) === roleOf(chosen[i]),
+      );
+    if (unchanged && !Object.keys(fields).length) {
+      if (!append) {
+        applied?.();
+        setPage("快捷组合");
+      }
+      return toast.info("当前组合已包含所选内容，已保留原有填写");
+    }
+    const typed = new Set(proposed.map(issueKind).filter(Boolean));
+    if (typed.size > 1)
+      return toast.error("需求和 Bug 模板需要分组使用，请分别选择");
+    if (mixed && typed.size && !typed.has(mode === "bug" ? "bug" : "task"))
+      return toast.info("请先切换到对应的工单分组");
+    // 单类工单也要提前检查。仅保留在面板里、不会参与生成的工单不限制通用模板。
+    if (
+      !mixed &&
+      batch?.items.length &&
+      typed.size &&
+      !typed.has(batch.items[0].kind) &&
+      (include || compose(proposed, {}).fields.includes(linkKey))
+    )
+      return toast.info("所选提示词与当前工单类型不符，请先更换或解除工单关联");
+    const apply = () => {
+      if (lock.current) return;
+      const latest = currentSource.current;
+      if (
+        origin !== latest.source?.id ||
+        !latest.catalog ||
+        latest.catalog.revision !== online.catalog?.revision ||
+        items.some(
+          (item) =>
+            !latest.catalog?.prompts.some(
+              (p) =>
+                p.id === item.id &&
+                p.body === item.body &&
+                p.name === item.name &&
+                p.role === item.role &&
+                p.category === item.category,
+            ),
+        )
+      ) {
+        setConfirm(undefined);
+        return toast.info("来源已变化，请重新选择");
+      }
+      const group = unchanged ? chosen : proposed;
+      const next = group.map((p) => p.id);
+      const other =
+        mixed && mode === "bug" ? mainIds : (batch?.secondary ?? []);
+      const needed = new Set([...next, ...other]);
+      setTemporary((prev) =>
+        [...prev, ...incoming].filter((p) => needed.has(p.id)),
+      );
+      if (mixed && mode === "bug")
+        setBatch((old) => old && { ...old, secondary: next });
+      else setIds(next);
+      if (!append || !chosen.length) {
+        setLastFlow(flowFor(roleOf(group[0]), flow));
+        if (!append) {
+          if (!unchanged) {
+            setNotesOn(roleOf(group[0]) !== "commit");
+            setOverride(undefined);
+          }
+        }
+      }
+      if (Object.keys(fields).length)
+        setValues((old) => ({ ...old, ...fields }));
+      applied?.();
+      setPage("快捷组合");
+      setConfirm(undefined);
+      setInvalidField(undefined);
+      if (reserved.length)
+        toast.info("已保留工作台原值 · " + reserved.map(([k]) => k).join("、"));
+      else if (append) {
+        const skipped = items.length - unique.length - versions.size;
+        toast.success(
+          [
+            unique.length ? "已追加 " + unique.length + " 个片段" : "",
+            versions.size ? "已切换 " + versions.size + " 个版本" : "",
+            skipped ? "已跳过 " + skipped + " 个重复片段" : "",
+            Object.keys(fields).length ? "已带入试填内容" : "",
+          ]
+            .filter(Boolean)
+            .join("，"),
+        );
+      }
+    };
+    const reasons = [
+      !append &&
+      !unchanged &&
+      chosen.length &&
+      (shouldReplace || !sameOrder(ids, baseline.current))
+        ? shouldReplace
+          ? "将替换当前组的主提示词和附加片段。"
+          : "只更换主提示词，保留其他片段和已填写的内容。"
+        : "",
+      versions.size
+        ? "同一来源的模板版本不同，将在工作台使用所选版本，本地库保持不变。"
+        : "",
+      override
+        ? append || unchanged
+          ? "手动编辑的正文将保留，请检查预览并按需重新生成。"
+          : "将结束临时编辑并按模板重新生成预览。"
+        : "",
+      reserved.length
+        ? "以下字段已填写，保留工作台中的值 · " +
+          reserved.map(([k]) => k).join("、")
+        : "",
+    ].filter(Boolean);
+    if (reasons.length)
+      setConfirm({
+        title: append ? "确认追加到当前组合？" : "使用所选提示词？",
+        detail: reasons.join("\n"),
+        action: append ? "确认追加" : "确认使用",
+        run: apply,
+      });
+    else apply();
+  };
+  // 通知可能跨页存活。按提交映射中的本地 ID 从最新快照重新取值，保留原搜索及分类，
+  // 不修改当前组合。恢复、删除、并发保存或已有模态对话框时不能打开旧编辑器。
+  const viewEpoch = useRef(0);
+  const viewSaved = (
+    id: string,
+    isCombo: boolean,
+    epoch: number,
+    inDetail = false,
+  ) => {
+    if (epoch !== viewEpoch.current) return;
+    if (
+      lock.current ||
+      transferLock.current ||
+      (!inDetail && document.querySelector('[role="dialog"]'))
+    ) {
+      toast.info("请先完成当前操作");
+      return;
+    }
+    const current = client.getQueryData<{ data: Library }>(queryKey)?.data;
+    const target = (isCombo ? current?.combos : current?.prompts)?.find(
+      (p) => p.id === id,
+    );
+    if (!target) {
+      toast.info("该本地内容已移除");
+      return;
+    }
+    if ("ids" in target) setCombo(target);
+    else {
+      // 从详情打开本地编辑器时保留底层试填和滚动位置，普通通知仍定位本地库。
+      if (!inDetail) {
+        setPage("提示词库");
+        setOnlineActive(false);
+      }
+      setEditor(target);
+    }
+  };
+  /** 一次性提交提示词、依赖映射和组合。只有成功后才能将工作台的临时引用切换到本地。 */
+  const saveOnline = (
+    request: SaveRequest,
+    plan: ReturnType<typeof planOnline>,
+    afterSave?: DetailSaved,
+  ) => {
+    if (plan.issues.length || lock.current || !plan.changed) return;
+    if (
+      !requestCurrent(
+        request,
+        currentSource.current.source?.id,
+        currentSource.current.catalog,
+      )
+    )
+      return toast.info("来源已变化，请重新选择");
+    void commit(plan.next, () => {
+      if (request.workspace && plan.saved) {
+        if (sameOrder(ids, request.combo!.ids)) {
+          const next = plan.saved.ids;
+          if (mixed && mode === "bug")
+            setBatch((old) => old && { ...old, secondary: next });
+          else setIds(next);
+          baseline.current = next;
+        }
+        setCombo(undefined);
+      }
+      setSaveRequest(undefined);
+      const id = request.combo
+        ? plan.saved?.id
+        : plan.mapping.get(request.templates[0]?.id);
+      const isCombo = !!request.combo;
+      const epoch = viewEpoch.current;
+      const message = isCombo
+        ? "已保存到常用组合"
+        : plan.overwritten
+          ? "已更新本地提示词"
+          : "已添加到本地提示词库";
+      // 模态详情外的通知不可点击。详情自己显示反馈，另存副本也按本次实际写入的 ID 定位。
+      if (afterSave) {
+        afterSave(
+          message,
+          id ? () => viewSaved(id, isCombo, epoch, true) : undefined,
+        );
+        return;
+      }
+      toast.success(
+        message,
+        id && !request.workspace
+          ? {
+              duration: 7500,
+              action: {
+                label: "查看",
+                onClick: () => viewSaved(id, isCombo, epoch),
+              },
+            }
+          : undefined,
+      );
+    });
+  };
+  const addOnline = (item: OnlineItem, afterSave?: DetailSaved) => {
+    if (!online.source || !online.catalog || busy || lock.current) return;
+    const found = directory.find(item);
+    if (found && directory.status(item) === "已添加") {
+      if ("ids" in found) setCombo(found);
+      else setEditor(found);
+      return;
+    }
+    const members = directory.members(item);
+    if (members.some((p) => !p)) return toast.info("目录已更新，请重新选择");
+    const request = requestFor(
+      item,
+      online.source.id,
+      members,
+      online.catalog.revision,
+    );
+    const plan = planOnline(data, request, {}, ids);
+    if (
+      request.combo ||
+      members.some(
+        (p) =>
+          p.role && !data.prompts.some((local) => roleOf(local) === p.role),
+      ) ||
+      plan.rows.some((row) => row.conflict) ||
+      plan.issues.length
+    )
+      setSaveRequest({ ...request, afterSave });
+    else if (plan.changed) saveOnline(request, plan, afterSave);
+    else {
+      // 无需写入的完全复用也可能命中之前另存的副本，不能回退到同名记录。
+      const mapped = plan.mapping.get(request.templates[0]?.id);
+      const reused = mapped && directory.localById.get(mapped);
+      if (reused) setEditor(reused);
+      else toast.info("本地已存在相同内容");
+    }
+  };
+  const onlineState = (p: Prompt) => {
+    const link = p.online;
+    if (!link) return;
+    const src = online.settings?.sources.find((s) => s.id === link.origin);
+    const item =
+      online.source?.id === link.origin
+        ? directory.onlineById.get(link.id)
+        : undefined;
+    const status: OnlineStatus =
+      online.settings && !src
+        ? "来源已移除"
+        : !online.settings?.enabled
+          ? "来源已停用"
+          : item
+            ? directory.status(item)
+            : online.source?.id === link.origin && online.catalog
+              ? "来源已移除"
+              : "已添加";
+    return {
+      name: src?.name ?? "在线来源",
+      status,
+      open: item && status !== "已添加" ? () => addOnline(item) : undefined,
+    };
+  };
   const saveCombo = (combo: Combo) => {
     if (!combo.name.trim() || !combo.ids.length) return;
     const item = {
@@ -1885,6 +2507,17 @@ function Workspace({
     };
     if (data.combos.some((c) => c.id !== item.id && c.name === item.name)) {
       toast.error("已有同名组合");
+      return;
+    }
+    if (item.ids.some((id) => !directory.localById.has(id))) {
+      const templates = promptsById(workspace.prompts, item.ids);
+      if (templates.length !== item.ids.length)
+        return toast.error("部分依赖已失效，请重新选择");
+      setSaveRequest({
+        workspace: true,
+        templates,
+        combo: { ...combo, name: item.name },
+      });
       return;
     }
     const combos = combo.id
@@ -1909,6 +2542,14 @@ function Workspace({
   };
   const changeCombo = (c: Combo, replace: boolean) => {
     if (replace && !ids.length) return toast.info("请先选择提示词");
+    if (replace && ids.some((id) => !directory.localById.has(id))) {
+      setSaveRequest({
+        workspace: true,
+        templates: chosen,
+        combo: { ...c, ids },
+      });
+      return;
+    }
     const combos = replace
       ? data.combos.map((old) => (old.id === c.id ? { ...c, ids } : old))
       : data.combos.filter((item) => item.id !== c.id);
@@ -1985,29 +2626,100 @@ function Workspace({
       return true;
     });
   };
-  const clear = (fresh: boolean) =>
+  const clear = (fresh: boolean) => {
+    if (fresh && !dirtyDraft() && !zen.selected.length) {
+      startBlank();
+      return;
+    }
     setConfirm({
       title: fresh ? "新建空白草稿？" : "清空本次填写的内容？",
       detail: fresh
-        ? "清除当前选择、填写内容和临时预览。"
+        ? "将放弃未保存的选择、填写内容和临时预览。已保存版本仍可从草稿列表取回。"
         : "清空手动填写的变量、说明和临时预览。保留提示词、关联工单、单项说明和面板勾选。",
-      action: "清空",
+      action: fresh ? "放弃并新建" : "清空",
       run: () => {
         if (!fresh) resetInput(true);
-        else {
-          baseline.current = [];
-          imported.current.clear();
-          setValues({});
-          setOverride(undefined);
-          detach();
-          zen.clearSelection();
-          setNotesOn(true);
-          setIds([]);
-          setLastFlow("通用");
-        }
+        else startBlank();
         setConfirm(undefined);
       },
+      stash: fresh && dirtyDraft(),
     });
+  };
+  // 历史原文是惰性纯文本。即使正文看起来像路径、变量或工单也不重新解析。
+  const resumeText = (text: string) => {
+    const run = () => {
+      startBlank();
+      setOverride({
+        text,
+        base: compose([], {}).text,
+        fromBatch: false,
+        passive: true,
+      });
+      setPage("快捷组合");
+    };
+    if (hasCurrentDraft() || zen.selected.length)
+      setConfirm({
+        title: "作为纯文本继续编辑？",
+        detail: "将替换当前工作台内容，不恢复模板和工单关联。",
+        action: "载入",
+        run,
+      });
+    else run();
+  };
+  const historyEpoch = useRef(0);
+  useLayoutEffect(() => {
+    if (!data.remember) historyEpoch.current++;
+  }, [data.remember]);
+  const removeHistory = (entry: Library["history"][number]) => {
+    const epoch = historyEpoch.current;
+    void commit(
+      { ...data, history: data.history.filter((h) => h.id !== entry.id) },
+      () => {
+        if (!data.remember) {
+          toast.success("已删除记录");
+          return;
+        }
+        toastWithUndo("已删除记录", async () => {
+          const latest = client.getQueryData<{
+            data: Library;
+            revision: number;
+          }>(queryKey);
+          if (
+            !latest ||
+            !latest.data.remember ||
+            epoch !== historyEpoch.current
+          )
+            return true;
+          const rows = latest.data.history;
+          if (
+            rows.some((h) => h.id === entry.id || h.text === entry.text) ||
+            rows.length >= historyLimit
+          ) {
+            toast.info("已有相同记录或历史已满，未覆盖现有内容");
+            return true;
+          }
+          // 根据最新版本合并，不用删除时捕获的旧列表。时间相同时保留新记录优先。
+          const merged = [...rows, entry].sort((a, b) => b.time - a.time);
+          lock.current = true;
+          setBusy(true);
+          try {
+            const saved = await saveLibrary(latest.revision, {
+              ...latest.data,
+              history: merged,
+            });
+            client.setQueryData(queryKey, saved);
+            return true;
+          } catch {
+            toast.error("恢复失败，请重试");
+            return false;
+          } finally {
+            lock.current = false;
+            setBusy(false);
+          }
+        });
+      },
+    );
+  };
   const clearHistory = () =>
     setConfirm({
       title: "清空复制历史？",
@@ -2015,7 +2727,11 @@ function Workspace({
         "删除本机全部历史记录并重置片段使用次数和最近使用列表，提示词库和组合不受影响。",
       action: "清空",
       run: () =>
-        void commit({ ...data, history: [] }, () => setConfirm(undefined)),
+        void commit({ ...data, history: [] }, () => {
+          historyEpoch.current++;
+          toast.dismiss();
+          setConfirm(undefined);
+        }),
     });
   // 整组顺序与收藏同步保存，应用重启沿用；任何操作都不改组合内部顺序。
   const moveIn = (
@@ -2060,6 +2776,70 @@ function Workspace({
     if (fill) setAsking(p);
     else copy(p.name, text, undefined, undefined, false, p.id);
   };
+  // 使用与保存和关闭保护相同的锁。备份、版本检查和重置必须用一次 IPC 完成，拒绝时不改变界面。
+  const reset = async (kind: ResetKind) => {
+    if (lock.current || transferLock.current || online.busy || zen.connecting)
+      throw Error("正在保存、连接或处理来源，请稍后重试。");
+    lock.current = true;
+    setBusy(true);
+    try {
+      const plan = planReset(raw, kind, savedDrafts, checkpoint);
+      const sidebar = localStorage.getItem(sidebarKey);
+      const saved = await resetLibrary(revision, raw, plan.data, kind, {
+        currentDraft:
+          hasCurrentDraft() || !mainIds.length ? captureDraft() : undefined,
+        drafts: savedDrafts,
+        sidebarCollapsed:
+          sidebar === "true" || sidebar === "false"
+            ? sidebar === "true"
+            : undefined,
+        zenView: { kind: zen.kind, sort: zen.sort },
+      });
+      client.setQueryData(queryKey, {
+        data: saved.data,
+        revision: saved.revision,
+      });
+      viewEpoch.current++;
+      undoEpoch.current++;
+      toast.dismiss();
+      let warning: string | undefined;
+      if (kind !== "builtins") {
+        // 已落库后，视图偏好失败仅提示用户；不能把一次成功的重置报告为失败并诱导重复操作。
+        try {
+          localStorage.removeItem(sidebarKey);
+          localStorage.removeItem(zenViewKey);
+        } catch {
+          warning = "数据库已恢复，侧栏和禅道视图偏好未能全部清除。";
+        }
+        window.dispatchEvent(new Event("agent-tips:reset-sidebar"));
+        zen.setKind("task");
+        zen.setSort("id");
+        // resetQueries 同步移除旧配置。重新读取仅访问本机，读取失败由来源管理提供重试。
+        void client.resetQueries({ queryKey: settingsKey, exact: true });
+      } else {
+        setIds((old) => old.map(plan.prompt));
+        baseline.current = baseline.current.map(plan.prompt);
+        setBatch(
+          (old) => old && { ...old, secondary: old.secondary.map(plan.prompt) },
+        );
+        setSavedDrafts(plan.drafts);
+        // 关闭持久化时活动保存点只存在当前会话中，也需跟随被保留的模板副本。
+        if (!data.persistDrafts && checkpoint)
+          setCheckpoint(plan.remapDraft(checkpoint));
+        if (loadedDraft.current)
+          loadedDraft.current = plan.remapDraft(loadedDraft.current);
+        zen.setChoices({
+          task: plan.scenario(zen.choices.task),
+          bug: plan.scenario(zen.choices.bug),
+        });
+      }
+      restored(kind, saved.backupPath, warning);
+      return saved.backupPath;
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
   const navigation = nav.filter(
     ([t]) => t !== "我的禅道" || data.integration.enabled,
   );
@@ -2070,7 +2850,14 @@ function Workspace({
       <Toaster
         theme={dark ? "dark" : "light"}
         position="bottom-center"
-        offset={{ bottom: !settings && page === "快捷组合" ? 88 : 20 }}
+
+        offset={{
+          bottom:
+            !settings && page === "快捷组合"
+              ? "var(--copy-notice-offset, 88px)"
+              : 20,
+        }}
+        mobileOffset={{ bottom: !settings && page === "快捷组合" ? 88 : 20 }}
         duration={2000}
         closeButton
         toastOptions={{ className: "ui-toast" }}
@@ -2084,6 +2871,8 @@ function Workspace({
       {settings ? (
         <Settings
           tab={settings}
+          requestLeave={leaveSettings}
+          reset={reset}
           change={setSettings}
           data={data}
           save={commit}
@@ -2106,6 +2895,7 @@ function Workspace({
                 ...data,
                 persistDrafts: enabled,
                 workspaceDrafts: enabled ? drafts : [],
+                savedWorkspace: enabled ? checkpoint : undefined,
               },
               () => {
                 setSavedDrafts(drafts);
@@ -2192,13 +2982,16 @@ function Workspace({
           >
             <div className="side-heading">
               <span className="mr-auto">常用组合</span>
+              <HelpTip side="bottom" title="如何保存和使用常用组合">
+                在工作台点「保存组合」记录提示词和顺序，不包含本次填写的内容。点击组合名称即可套用，通过更多操作可追加或编辑。
+              </HelpTip>
               <IconButton
                 title="管理常用组合"
                 onClick={() => setManageCombos(true)}
               >
                 <ListOrdered />
               </IconButton>
-              <IconButton className="icon" title="新建组合" onClick={newCombo}>
+              <IconButton title="新建常用组合" onClick={newCombo}>
                 <Plus />
               </IconButton>
             </div>
@@ -2254,7 +3047,14 @@ function Workspace({
                           } while (
                             data.combos.some((item) => item.name === name)
                           );
-                          setCombo({ ...c, id: "", name, star: false });
+                          setCombo({
+                            ...c,
+                            id: "",
+                            online: undefined,
+                            source: undefined,
+                            name,
+                            star: false,
+                          });
                         },
                       ],
                       [
@@ -2299,7 +3099,7 @@ function Workspace({
             </div>
             <div className="side-heading">
               <span className="mr-auto">快捷追问</span>
-              <HelpTip title="怎样自定义快捷追问">
+              <HelpTip side="bottom" title="怎样自定义快捷追问">
                 点击加号新建，点击列表按钮从提示词库添加或调整顺序。无变量的追问点击即复制，有变量的追问先填写。更多操作可预览、编辑或移出。
               </HelpTip>
               <IconButton
@@ -2394,24 +3194,36 @@ function Workspace({
             >
               {page === "快捷组合" && (
                 <>
-                  <button
-                    className="btn draft-trigger"
-                    onClick={() => {
-                      setDraftName(activeDraftName);
-                      setDraftDialog(true);
-                    }}
+                  <HoverTip
+                    content={"保存、暂存或切换工作台草稿 · " + activeDraftName}
                   >
-                    <Layers />
-                    <span className="truncate">草稿 · {activeDraftName}</span>
-                    {savedDrafts.length > 0 && (
-                      <span className="badge">{savedDrafts.length}</span>
-                    )}
-                  </button>
+                    <button
+                      className="btn draft-trigger"
+                      onClick={() => {
+                        setDraftName(activeDraftName);
+                        setDraftDialog(true);
+                      }}
+                    >
+                      <Layers />
+                      <span className="truncate">草稿 · {activeDraftName}</span>
+                      {inactiveDrafts.length > 0 && (
+                        <span className="badge">{inactiveDrafts.length}</span>
+                      )}
+                    </button>
+                  </HoverTip>
                   <button className="btn" onClick={() => clear(true)}>
                     <Plus />
                     新建草稿
                   </button>
-                  <HoverTip content="保存组合 · Ctrl + S">
+                  <HoverTip
+                    content={
+                      !ids.length
+                        ? "请先选择提示词"
+                        : busy
+                          ? "正在保存，请稍候"
+                          : "保存提示词及顺序 · Ctrl + S"
+                    }
+                  >
                     <button
                       className="btn"
                       aria-keyshortcuts="Control+S"
@@ -2448,7 +3260,7 @@ function Workspace({
                   />
                 </>
               )}
-              {page === "提示词库" && (
+              {page === "提示词库" && !onlineActive && (
                 <button
                   className="btn primary"
                   onClick={() => create(libraryFilter === "快捷追问")}
@@ -2472,10 +3284,12 @@ function Workspace({
                   连接设置
                 </button>
               )}
-              <button className="btn" onClick={() => setSearchOpen(true)}>
-                <Search />
-                搜索
-              </button>
+              <HoverTip content="统一搜索 · 双击 Shift">
+                <button className="btn" onClick={() => setSearchOpen(true)}>
+                  <Search />
+                  搜索
+                </button>
+              </HoverTip>
             </WindowBar>
             {page === "我的禅道" && picker}
             {page === "快捷组合" && starters.length > 0 && (
@@ -2587,6 +3401,7 @@ function Workspace({
                 mixed={mixed && (usingBatch || mode !== "all")}
                 editableText={baseVisible}
                 ticketTail={referencePreview.tail}
+                passive={passivePreview}
                 editing={!!override}
                 stale={!!stale}
                 updatePreview={(text) => {
@@ -2596,6 +3411,7 @@ function Workspace({
                       text,
                       base: override?.base ?? result.text,
                       fromBatch: usingBatch || !!override?.fromBatch,
+                      passive: passivePreview,
                     });
                 }}
                 clearExtras={clearExtras}
@@ -2604,33 +3420,67 @@ function Workspace({
                 busy={busy}
               />
             )}
-            {page === "提示词库" && (
-              <LibraryView
-                filter={libraryFilter}
-                setFilter={setLibraryFilter}
-                shortcutIds={data.shortcutIds}
-                toggleShortcut={toggleShortcut}
-                prompts={data.prompts}
-                usePrompt={(p, append) =>
-                  useIds(append ? [...ids, p.id] : [p.id])
-                }
-                edit={setEditor}
-                remove={remove}
-                move={(ids, a, b) => moveIn("prompts", ids, a, b)}
-                star={starPrompt}
-                copy={(p) =>
-                  copy(p.name, p.body, undefined, undefined, false, p.id)
-                }
-                share={(p, file) =>
-                  void transferTools.share(
-                    { prompts: [p.id], combos: [], shortcuts: [] },
-                    file,
+            <div className="library-host" hidden={page !== "提示词库"}>
+              <PromptLibraryPage
+                online={online}
+                onCheckUpdate={updates.checkWithFeedback}
+                viewLocal={(item) => {
+                  const local = directory.find(item);
+                  if (!local || lock.current) return;
+                  if ("ids" in local) setCombo(local);
+                  else setEditor(local);
+                }}
+                visible={page === "提示词库"}
+                active={onlineActive}
+                setActive={setOnlineActive}
+                status={directory.status}
+                save={addOnline}
+                useItems={useOnlineItems}
+                busy={busy || transferBusy}
+                copy={(name, text, done) =>
+                  copy(
+                    name,
+                    text,
+                    undefined,
+                    done,
+                    false,
+                    undefined,
+                    undefined,
+                    true,
+                    undefined,
+                    true,
                   )
                 }
-                importContent={() => transferTools.open("import")}
-                exportContent={() => transferTools.open("export")}
-              />
-            )}
+              >
+                <LibraryView
+                  visible={page === "提示词库" && !onlineActive}
+                  onlineState={onlineState}
+                  filter={libraryFilter}
+                  setFilter={setLibraryFilter}
+                  shortcutIds={data.shortcutIds}
+                  toggleShortcut={toggleShortcut}
+                  prompts={data.prompts}
+                  usePrompt={(p, append) =>
+                    useIds(append ? [...ids, p.id] : [p.id])
+                  }
+                  edit={setEditor}
+                  remove={remove}
+                  move={(ids, a, b) => moveIn("prompts", ids, a, b)}
+                  star={starPrompt}
+                  copy={(p) =>
+                    copy(p.name, p.body, undefined, undefined, false, p.id)
+                  }
+                  share={(p, file) =>
+                    void transferTools.share(
+                      { prompts: [p.id], combos: [], shortcuts: [] },
+                      file,
+                    )
+                  }
+                  importContent={() => transferTools.open("import")}
+                  exportContent={() => transferTools.open("export")}
+                />
+              </PromptLibraryPage>
+            </div>
             {page === "复制历史" && (
               <div className="page">
                 <SearchInput
@@ -2647,22 +3497,35 @@ function Workspace({
                         className="text-left min-w-0 grow"
                         onClick={() => setDetail(h)}
                       >
-                        <strong className="block truncate">{h.name}</strong>
+                        <strong className="block truncate">
+                          <Highlight text={h.name} query={search} />
+                        </strong>
                         <span className="muted block truncate mt-1">
-                          {h.text}
+                          <Highlight
+                            text={excerpt(h.text, search)}
+                            query={search}
+                          />
                         </span>
                       </button>
                       <span className="muted text-caption shrink-0">
                         {new Date(h.time).toLocaleString("zh-CN")}
                       </span>
-                      {h.draft && (
-                        <IconButton
-                          title="继续编辑"
-                          onClick={() => h.draft && resume(h.draft)}
-                        >
-                          <Pencil />
-                        </IconButton>
-                      )}
+                      <IconButton
+                        title="作为纯文本继续编辑"
+                        onClick={() => resumeText(h.text)}
+                      >
+                        <HistoryText />
+                      </IconButton>
+                      {h.draft &&
+                        h.draft.ids.every((id) => restorable(h.draft!, id)) && (
+                          <IconButton
+                            title="按当前本地模板或历史在线快照重新生成"
+                            aria-label="继续编辑"
+                            onClick={() => h.draft && resume(h.draft)}
+                          >
+                            <Pencil />
+                          </IconButton>
+                        )}
                       <IconButton
                         title="复制"
                         onClick={() =>
@@ -2674,6 +3537,7 @@ function Workspace({
                             false,
                             h.sourceId,
                             h.promptIds,
+                            true,
                           )
                         }
                       >
@@ -2682,14 +3546,7 @@ function Workspace({
                       <IconButton
                         className="icon"
                         title="删除记录"
-                        onClick={() =>
-                          commit({
-                            ...data,
-                            history: data.history.filter(
-                              (old) => old.id !== h.id,
-                            ),
-                          })
-                        }
+                        onClick={() => removeHistory(h)}
                       >
                         <Trash2 />
                       </IconButton>
@@ -2697,11 +3554,21 @@ function Workspace({
                   ))}
                   {!history.length && (
                     <div className="empty">
-                      {search
-                        ? "没有匹配记录"
-                        : data.remember
-                          ? "复制成功的提示词会保留在这里"
-                          : "已关闭历史记录"}
+                      {search ? (
+                        <>
+                          没有匹配记录
+                          <button
+                            className="btn mx-auto mt-3"
+                            onClick={() => setSearch("")}
+                          >
+                            清除搜索
+                          </button>
+                        </>
+                      ) : data.remember ? (
+                        "复制成功的提示词会保留在这里"
+                      ) : (
+                        "已关闭历史记录"
+                      )}
                     </div>
                   )}
                 </div>
@@ -2773,7 +3640,13 @@ function Workspace({
       )}
       {editor && (
         <Editor
+          allPrompts={data.prompts}
           initial={editor}
+          transient={
+            !!editor.id &&
+            !directory.localById.has(editor.id) &&
+            temporary.some((t) => t.id === editor.id)
+          }
           shortcut={creatingShortcut || data.shortcutIds.includes(editor.id)}
           references={promptReferences(editor)}
           previous={
@@ -2787,13 +3660,22 @@ function Workspace({
       )}
       {transferTools.transfer && (
         <TransferDialog
-          data={data}
+          data={
+            transferTools.transfer.mode === "export" &&
+            (transferTools.transfer.snapshot ||
+              transferTools.transfer.selection?.prompts.some((id) =>
+                temporary.some((p) => p.id === id),
+              ))
+              ? workspace
+              : data
+          }
           transfer={transferTools.transfer}
           busy={busy || transferBusy}
           run={runTransfer}
           close={transferTools.close}
           revision={revision}
           active={ids}
+          drafts={storedDrafts}
           hasDraft={
             !!batch ||
             !!override ||
@@ -2812,10 +3694,16 @@ function Workspace({
             });
             transferTools.close();
           }}
-          save={(next, restore, done) => {
-            void commit(next, () => {
+          save={(next, restore, done) =>
+            commit(next, () => {
               if (restore) {
+                // 完整恢复已更换本地库。旧通知不能打开同 ID 的其他内容或把恢复前的删除项写回。
+                viewEpoch.current++;
+                undoEpoch.current++;
+                toast.dismiss();
+                baseline.current = [];
                 imported.current.clear();
+                setTemporary([]);
                 setBatch(undefined);
                 setInclude(false);
                 setMode("all");
@@ -2825,17 +3713,38 @@ function Workspace({
                 setNotesOn(true);
                 setAsking(undefined);
                 setPicking(false);
+                loadedDraft.current = undefined;
                 setActiveDraftId(undefined);
                 setActiveDraftName("新任务");
+                setLastFlow("通用");
+                setInvalidField(undefined);
+                setDetail(undefined);
+                setRecovered(false);
+                setDraftName("");
                 zen.clearSelection();
               }
               done();
-            });
-          }}
+            })
+          }
           view={(nextIds) => {
-            setSettings(undefined);
-            setPage("快捷组合");
-            if (nextIds?.length) useComboFromSearch(nextIds);
+            // 结果页也可能由设置中的拖入操作打开。先结束已完成的导入，再走同一套离开确认。
+            transferTools.close();
+            const run = () => {
+              setSettings(undefined);
+              if (nextIds?.length) useComboFromSearch(nextIds);
+              else {
+                setOnlineActive(false);
+                setPage("提示词库");
+              }
+            };
+            if (leaveSettings.current)
+              leaveSettings.current({
+                label: nextIds?.length
+                  ? "放弃并前往工作台"
+                  : "放弃并查看提示词库",
+                run,
+              });
+            else run();
           }}
         />
       )}
@@ -2843,10 +3752,20 @@ function Workspace({
         <OrderedPromptEditor
           kind="combo"
           initial={combo}
-          prompts={data.prompts}
+          prompts={workspace.prompts}
           save={saveCombo}
           close={() => setCombo(undefined)}
           busy={busy}
+        />
+      )}
+      {saveRequest && (
+        <PromptDiffDialog
+          data={data}
+          request={saveRequest}
+          active={ids}
+          busy={busy}
+          close={() => setSaveRequest(undefined)}
+          save={(plan) => saveOnline(saveRequest, plan, saveRequest.afterSave)}
         />
       )}
       {managing && (
@@ -2899,9 +3818,13 @@ function Workspace({
           }
         />
       )}
-      {confirm && (
-        <Modal title={confirm.title} close={() => setConfirm(undefined)}>
-          <p className="muted mb-5 break-words whitespace-pre-wrap">
+      {confirm && !invalidConfirm && (
+        <Modal
+          title={confirm.title}
+          locked={busy}
+          close={() => setConfirm(undefined)}
+        >
+          <p className="muted mb-5 break-words whitespace-pre-wrap scroll max-h-[50vh]">
             {confirm.detail}
           </p>
           <div className="buttons">
@@ -2913,23 +3836,35 @@ function Workspace({
               取消
             </button>
             <button
-              className="btn inverse"
+              className={confirm.stash ? "btn danger" : "btn inverse"}
               disabled={busy}
               onClick={confirm.run}
             >
               {confirm.action}
             </button>
+            {confirm.stash && (
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={() => void saveCurrent(true, activeDraftName)}
+              >
+                暂存并新建
+              </button>
+            )}
           </div>
         </Modal>
       )}
-      {detail && (
+      {detail && !invalidDetail && (
         <Modal
           title={detail.id ? "历史正文" : "复制失败，请手动选择正文"}
           wide
           close={() => setDetail(undefined)}
         >
           <div className="scroll">
-            <Preview text={detail.text} />
+            <Preview
+              text={detail.text}
+              passive={!!detail.id || detail.passive}
+            />
           </div>
           <button
             className="btn primary self-end mt-4"
@@ -2945,6 +3880,9 @@ function Workspace({
                     detail.remote,
                     detail.sourceId,
                     detail.promptIds,
+                    detail.id ? true : detail.passive,
+                    detail.localPaths,
+                    !!detail.catalog,
                   )
             }
           >
@@ -3050,10 +3988,21 @@ function Workspace({
         </Modal>
       )}
       {draftDialog && (
-        <Modal title="工作台草稿" wide close={() => setDraftDialog(false)}>
+        <Modal
+          title="工作台草稿"
+          wide
+          locked={busy}
+          close={() =>
+            draftName !== activeDraftName
+              ? setDiscardName(true)
+              : setDraftDialog(false)
+          }
+        >
           <p className="muted mb-3">
-            当前草稿「{activeDraftName}」不会自动写入提示词库。暂存最多保留 8
-            份，不影响禅道待办列表和面板勾选。
+            当前草稿「{activeDraftName}」可原地保存，另有 8 个暂存位。
+            {data.persistDrafts
+              ? "本机保留最后一次成功保存的版本，可能包含路径和工单信息。"
+              : "仅本次会话有效，退出后不保留。"}
           </p>
           <div className="mb-3">
             <FieldLabel htmlFor="draft-name" required>
@@ -3061,6 +4010,7 @@ function Workspace({
             </FieldLabel>
             <input
               id="draft-name"
+              disabled={busy}
               aria-required="true"
               className="field mt-2 w-full"
               value={draftName}
@@ -3069,75 +4019,134 @@ function Workspace({
               onChange={(event) => setDraftName(event.target.value)}
             />
           </div>
-          <button
-            className="btn mb-4"
-            disabled={!hasCurrentDraft()}
-            onClick={storeCurrentAndStart}
-          >
-            <Plus />
-            暂存当前并新建空白草稿
-          </button>
+          <div className="flex flex-wrap gap-2 mb-4">
+            <HoverTip
+              content={draftBlock || "更新最近保存的版本，继续编辑当前工作台"}
+            >
+              <button
+                className="btn primary"
+                disabled={!!draftBlock}
+                onClick={() => void saveCurrent(false)}
+              >
+                保存当前草稿
+              </button>
+            </HoverTip>
+            <HoverTip content={draftBlock || "放入暂存列表并开始独立任务"}>
+              <button
+                className="btn"
+                disabled={!!draftBlock}
+                onClick={() => void saveCurrent(true)}
+              >
+                <Plus />
+                暂存当前并新建空白草稿
+              </button>
+            </HoverTip>
+          </div>
           <div className="label">
-            <strong>已暂存 · {savedDrafts.length} / 8</strong>
+            <strong>
+              已暂存 · {savedDrafts.length} / 8
+              {checkpoint && !activeDraftId ? " · 含上次工作台入口" : ""}
+            </strong>
             <span className="muted ml-auto">按最近暂存时间排序</span>
           </div>
           <div className="scroll draft-list">
-            {[...savedDrafts]
+            {[...inactiveDrafts]
               .sort((a, b) => b.updatedAt - a.updatedAt)
               .map((draft) => {
                 const missing = [
                   ...draft.ids,
                   ...(draft.batch?.secondary ?? []),
-                ].filter((id) => !available(id));
+                ].filter((id) => !restorable(draft, id));
                 return (
                   <div className="draft-row" key={draft.id}>
                     <button
                       className="text-left grow min-w-0"
-                      disabled={!!missing.length}
+                      disabled={busy}
                       onClick={() => {
-                        if (hasCurrentDraft()) setDraftToRestore(draft);
+                        if (
+                          dirtyDraft() ||
+                          missing.length ||
+                          draftName !== activeDraftName
+                        )
+                          setDraftToRestore(draft);
                         else void switchDraft(draft);
                       }}
                     >
-                      <strong className="block truncate">{draft.name}</strong>
+                      <HoverTip overflowOnly content={draft.name}>
+                        <strong className="block truncate">{draft.name}</strong>
+                      </HoverTip>
                       <span className="muted text-caption truncate block">
                         {draft.ids.length} 个提示词 ·{" "}
                         {(draft.batch?.items.length ?? 0) +
                           (draft.batch?.references?.length ?? 0)}{" "}
                         条关联工单 ·{" "}
                         {new Date(draft.updatedAt).toLocaleString("zh-CN")}
-                        {missing.length ? " · 引用已删除提示词，无法恢复" : ""}
+                        {missing.length ? " · 部分提示词已不存在" : ""}
                       </span>
                     </button>
-                    <button
-                      className="icon"
-                      aria-label={"删除草稿「" + draft.name + "」"}
+                    <IconButton
+                      title={"删除草稿「" + draft.name + "」"}
                       onClick={() => setDraftToDelete(draft)}
                     >
                       <Trash2 />
-                    </button>
+                    </IconButton>
                   </div>
                 );
               })}
-            {!savedDrafts.length && <p className="empty">还没有暂存草稿</p>}
+            {!inactiveDrafts.length && <p className="empty">还没有暂存草稿</p>}
           </div>
           <div className="buttons mt-4">
             <button
               className="btn primary"
-              onClick={() => setDraftDialog(false)}
+              onClick={() =>
+                draftName !== activeDraftName
+                  ? setDiscardName(true)
+                  : setDraftDialog(false)
+              }
             >
               完成
             </button>
           </div>
+          {discardName && (
+            <Modal
+              title="放弃草稿名称修改？"
+              close={() => setDiscardName(false)}
+            >
+              <div className="buttons">
+                <button
+                  data-initial-focus
+                  className="btn"
+                  onClick={() => setDiscardName(false)}
+                >
+                  继续编辑
+                </button>
+                <button
+                  className="btn danger"
+                  onClick={() => {
+                    setDiscardName(false);
+                    setDraftDialog(false);
+                  }}
+                >
+                  放弃
+                </button>
+              </div>
+            </Modal>
+          )}
           {draftToRestore && (
             <Modal
-              title="先暂存当前内容再切换？"
+              locked={busy}
+              title={
+                partialDraft ? "部分提示词已不存在" : "先暂存当前内容再切换？"
+              }
               close={() => setDraftToRestore(undefined)}
             >
               <p className="muted mb-4">
-                将以「{draftName.trim() || activeDraftName}
-                」保存当前工作台，再打开「{draftToRestore.name}
-                」。如果暂存列表已满，需要先删除一份。
+                {dirtyDraft() && "将先暂存当前工作台，再"}打开「
+                {draftToRestore.name}」。
+                {partialDraft &&
+                  "有 " +
+                    partialDraft.missing.size +
+                    " 条提示词已删除。缺失的主提示词不会由片段替代，未套用的片段和手填内容可在恢复后查看。"}
               </p>
               <div className="buttons">
                 <button
@@ -3149,20 +4158,22 @@ function Workspace({
                 </button>
                 <button
                   className="btn primary"
-                  onClick={() => {
-                    const target = draftToRestore;
-                    setActiveDraftName(draftName.trim() || activeDraftName);
-                    setDraftToRestore(undefined);
-                    switchDraft(target, draftName.trim() || activeDraftName);
-                  }}
+                  disabled={busy}
+                  onClick={() =>
+                    void switchDraft(
+                      draftToRestore,
+                      draftName.trim() || activeDraftName,
+                    )
+                  }
                 >
-                  暂存并切换
+                  {partialDraft ? "恢复可用内容" : "暂存并切换"}
                 </button>
               </div>
             </Modal>
           )}
           {draftToDelete && (
             <Modal
+              locked={busy}
               title="删除暂存草稿？"
               close={() => setDraftToDelete(undefined)}
             >
@@ -3185,6 +4196,9 @@ function Workspace({
                       savedDrafts.filter(
                         (item) => item.id !== draftToDelete.id,
                       ),
+                      checkpoint?.id === draftToDelete.id
+                        ? undefined
+                        : checkpoint,
                     ).then((saved) => {
                       if (saved) setDraftToDelete(undefined);
                     });
@@ -3197,12 +4211,94 @@ function Workspace({
           )}
         </Modal>
       )}
-      {closePrompt && (
-        <Modal title="工作台草稿尚未保存" close={() => setClosePrompt(false)}>
+      {recovered && recovery && (
+        <Modal title="已恢复可用内容" close={() => setRecovered(false)}>
+          <div className="scroll">
+            <p className="muted">
+              未恢复 {recovery.missing.size}{" "}
+              条已删除的提示词。原保存版本保留至下次保存。请先取回需要的手填内容，再重新选择主提示词。
+            </p>
+            {recovery.held.map((id) => {
+              const item =
+                directory.localById.get(id) ??
+                checkpoint?.snapshots?.find((p) => p.id === id);
+              return (
+                item && (
+                  <details key={id} className="break-words my-3">
+                    <summary>未套用片段 · {item.name}</summary>
+                    <textarea
+                      aria-label={item.name}
+                      readOnly
+                      className="field w-full"
+                      value={item.body}
+                    />
+                  </details>
+                )
+              );
+            })}
+            {Object.entries(values)
+              .filter(([, v]) => v)
+              .map(([k, v]) => (
+                <label key={k} className="block my-3 break-words">
+                  {k}
+                  <textarea readOnly className="field w-full" value={v} />
+                </label>
+              ))}
+          </div>
+          <div className="buttons">
+            <button
+              data-initial-focus
+              className="btn primary"
+              onClick={() => setRecovered(false)}
+            >
+              继续编辑
+            </button>
+          </div>
+        </Modal>
+      )}
+      {pendingClose.length > 0 && (
+        <Modal title="放弃未保存的修改？" close={() => setPendingClose([])}>
           <p className="muted mb-4">
-            {hasCurrentDraft()
-              ? "关闭后当前工作台输入和临时预览会丢失。可保存到本机，或放弃本次工作台草稿。"
-              : "关闭后本次会话暂存的草稿会丢失。"}
+            {pendingClose.join("、")}
+            尚未保存。继续退出将放弃这些修改，不保存口令或令牌。
+            {protectClose.current() && "下一步将确认工作台草稿。"}
+          </p>
+          <div className="buttons">
+            <button
+              className="btn"
+              data-initial-focus
+              onClick={() => setPendingClose([])}
+            >
+              取消关闭
+            </button>
+            <button
+              className="btn danger"
+              disabled={busy || online.busy || zen.connecting}
+              onClick={() => {
+                setPendingClose([]);
+                if (protectClose.current()) setClosePrompt(true);
+                else closeAfterDecision();
+              }}
+            >
+              放弃修改并继续
+            </button>
+          </div>
+        </Modal>
+      )}
+      {closePrompt && (
+        <Modal
+          title="工作台草稿尚未保存"
+          locked={busy}
+          close={() => setClosePrompt(false)}
+        >
+          <p className="muted mb-4">
+            {!data.persistDrafts
+              ? "开启本机草稿保存后，当前及暂存的 " +
+                (storedDrafts.length + Number(dirtyDraft() && !activeDraftId)) +
+                " 份草稿将保留在此电脑，可能包含路径、工单和业务正文。放弃会丢失本次会话内容。"
+              : hasCurrentDraft()
+                ? "关闭后当前工作台输入和临时预览会丢失。可保存到本机，或放弃本次工作台草稿。"
+                : "当前工作台已清空。保存会更新该草稿，放弃后保留上次保存的版本。"}
           </p>
           <div className="buttons">
             <button
@@ -3224,47 +4320,55 @@ function Workspace({
               disabled={busy}
               onClick={persistDraftsOnClose}
             >
-              保存到本机并关闭
+              {data.persistDrafts ? "保存到本机并关闭" : "开启保存并关闭"}
             </button>
           </div>
         </Modal>
       )}
-      <GlobalSearch
-        key={String(searchOpen)}
-        data={data}
-        open={searchOpen}
-        close={() => {
-          setSearchOpen(false);
-          setSearchFocus(undefined);
-        }}
-        copy={(name, text, prompt) =>
-          copy(
-            name,
-            text,
-            prompt ? { ids: [prompt.id], values: {} } : undefined,
-            () => returnFocus(searchFocus),
-            false,
-            prompt?.id,
-          )
-        }
-        fill={(prompt) => {
-          setFillFocus(searchFocus);
-          setAsking(prompt);
-        }}
-        useCombo={useComboFromSearch}
-        selectedIds={ids}
-        appendScope={shareScope}
-        appendPrompt={(prompt) => {
-          if (!available(prompt.id) || ids.includes(prompt.id)) return;
-          useIds(appendPromptIds(ids, [prompt.id]));
-          toast.success(
-            ids.length
-              ? `已将「${prompt.name}」追加到${shareScope}`
-              : `已将「${prompt.name}」设为${shareScope}主提示词`,
-          );
-        }}
-        appendCombo={(incoming) => appendPromptGroup(incoming)}
-      />
+      {searchOpen && (
+        <GlobalSearch
+          create={() => create()}
+          data={data}
+          close={() => {
+            setSearchOpen(false);
+            setSearchFocus(undefined);
+          }}
+          copy={(name, text, prompt) =>
+            copy(
+              name,
+              text,
+              prompt ? { ids: [prompt.id], values: {} } : undefined,
+              () => returnFocus(searchFocus),
+              false,
+              prompt?.id,
+            )
+          }
+          fill={(prompt) => {
+            setFillFocus(searchFocus);
+            setAsking(prompt);
+          }}
+          useCombo={(incoming) => {
+            setSettings(undefined);
+            useComboFromSearch(incoming);
+          }}
+          selectedIds={ids}
+          appendScope={shareScope}
+          appendPrompt={(prompt) => {
+            if (!available(prompt.id) || ids.includes(prompt.id)) return;
+            setSettings(undefined);
+            useIds(
+              appendPromptIds(ids, [prompt.id]),
+              ids.length
+                ? `已将「${prompt.name}」追加到${shareScope}`
+                : `已将「${prompt.name}」设为${shareScope}主提示词`,
+            );
+          }}
+          appendCombo={(incoming) => {
+            setSettings(undefined);
+            appendPromptGroup(incoming);
+          }}
+        />
+      )}
     </>
   );
 }

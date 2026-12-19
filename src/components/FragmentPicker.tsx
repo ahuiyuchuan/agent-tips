@@ -11,7 +11,11 @@ import {
 } from "react";
 import { Plus, Star } from "lucide-react";
 import { categories, compose, type Library, type Prompt } from "../lib/prompts";
-import { findFragments, type FragmentFilter } from "../lib/fragmentSearch";
+import {
+  excerpt,
+  findFragments,
+  type FragmentFilter,
+} from "../lib/fragmentSearch";
 import { HoverTip, IconButton } from "./ui/HoverTip";
 import { Highlight, SearchInput } from "./ui/search-input";
 import { SegmentedControl } from "./ui/segmented-control";
@@ -35,25 +39,6 @@ const options: [string, string][] = [
   ["", "全部分类"],
   ...categories.map((c): [string, string] => [c, c]),
 ];
-
-/** 悬停展示原模板摘要，不拼入本次填写值。正文匹配时优先展示命中位置附近的文字。 */
-function excerpt(body: string, query: string) {
-  const text = body.replace(/\s+/g, " ").trim();
-  const lower = text.toLowerCase();
-  const hit =
-    query
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .map((word) => lower.indexOf(word))
-      .find((index) => index >= 0) ?? 0;
-  const start = Math.max(0, hit - 6);
-  return (
-    (start ? "…" : "") +
-    text.slice(start, start + 120) +
-    (text.length > start + 120 ? "…" : "")
-  );
-}
 
 /** 搜索框保持挂载。已选 ID 从结果中排除，追加后保留筛选条件并让下一项就位。 */
 export function FragmentPicker({

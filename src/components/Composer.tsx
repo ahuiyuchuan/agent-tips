@@ -11,6 +11,7 @@ import { PromptFields } from "./PromptFields";
 import { useReferences } from "../hooks/useReferences";
 import { SegmentedControl } from "./ui/segmented-control";
 import { HoverTip, IconButton } from "./ui/HoverTip";
+import { HelpTip } from "./ui/HelpTip";
 import { SearchInput } from "./ui/search-input";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -51,6 +52,8 @@ interface Props {
   setMode: (mode: Kind | "all") => void;
   mixed: boolean;
   editing: boolean;
+  /** 上层保留手改前的保护标记，同时能解析仅存在于草稿的临时模板。 */
+  passive?: boolean;
   /** 与手改正文分开，避免每个输入事件再次写入自动生成的工单。 */
   editableText: string;
   ticketTail: { text: string; segments: PreviewSourceSegment[] };
@@ -73,27 +76,55 @@ interface Props {
 }
 
 /**
+ * 按实际输出判断整段正文是否只能作为纯文本处理。混合工单中左栏只展示一组，
+ * 另一组也可能含在线片段。仅切换到本地分组时不应禁用用户主动维护的文件引用。
+ * @param segments 当前分组实际生成的来源区间，无模板 ID 的分隔符和工单标题不参与判断。
+ * @param prompts 本次生成可用的模板，包含本地副本和临时模板。
+ * @returns 命中在线内容、已解除关联的受保护副本或无法核实的模板时返回 true。
+ */
+export function isPassivePreview(
+  segments: readonly PreviewSourceSegment[],
+  prompts: readonly Prompt[],
+): boolean {
+  const ids = new Set<string>();
+  for (const segment of segments) {
+    if (segment.promptId) ids.add(segment.promptId);
+  }
+  if (!ids.size) return false;
+  for (const prompt of prompts) {
+    if (!ids.delete(prompt.id)) continue;
+    if (prompt.online || prompt.passive) return true;
+    if (!ids.size) return false;
+  }
+  // 来源缺失时无法证明内容由用户自行填写，不向引用检查队列传递正文。
+  return true;
+}
+
+/**
  * 只渲染生成器提供的来源范围。每个模板、独立说明和独立工单组各用一块淡色背景，装饰不写入可复制正文。
  * @param text 最终纯文本，始终是复制、统计和历史记录使用的原始正文。
  * @param segments 生成过程中记录的 UTF-16 来源区间，手改部分不提供区间，自动追加的工单仍保留来源。
+ * @param passive 来自在线目录的正文只显示文本，不发起本机路径探测或生成可点击链接。
  * @param highlightedIds 需要短暂强调的提示词 ID，不会触发自动滚动。
  */
 export function Preview({
   text,
   segments = [],
   highlightedIds,
+  passive = false,
 }: {
+  passive?: boolean;
   text: string;
   segments?: PreviewSourceSegment[];
   highlightedIds?: ReadonlySet<string>;
 }) {
-  const files = useReferences(text);
+  const files = useReferences(passive ? "" : text);
   const invalid = files.paths.filter((path) =>
     ["missing", "denied", "unsupported"].includes(files.states.get(path) ?? ""),
   );
   // 两个有序区间流依次消费。保留所有原始字符（包括空行和缩进），不向正文插入标签或占位空格。
   // 文件名可含花括号，按实际路径区间一次渲染为可定位链接，不在中途拆断路径。
-  const paths = references(text);
+  const paths = passive ? [] : references(text);
   let fileIndex = 0,
     sourceIndex = 0,
     offset = 0;
@@ -320,6 +351,7 @@ export function Composer({
   setMode,
   mixed,
   editing,
+  passive,
   editableText,
   ticketTail,
   stale,
@@ -327,6 +359,10 @@ export function Composer({
   clearExtras,
 }: Props) {
   const [primary, ...extras] = chosen;
+  const passivePreview =
+    passive ??
+    (isPassivePreview(result.segments, prompts) ||
+      (editing && chosen.some((p) => !!p.online || !!p.passive)));
   const fallbackRole = (
     {
       develop: "general",
@@ -423,16 +459,31 @@ export function Composer({
     <div className="workspace">
       <section className="builder scroll">
         <div className="label field-heading">
-          <span>主提示词</span>
+          <div className="field-title">
+            <span>主提示词</span>
+            <HelpTip title="怎样组合多条提示词">
+              第一条是主提示词，附加片段按所选顺序拼接，可拖动排序。点击已选片段的名称可定位预览。保存组合只记录提示词和顺序，不包含本次填写的内容。
+            </HelpTip>
+          </div>
           {primary && (
             <div className="field-actions">
-              <button className="mini" onClick={() => select(ids.slice(1))}>
-                移除
-              </button>
-              <button className="mini" onClick={() => edit(primary)}>
-                <Pencil />
-                编辑
-              </button>
+              <HoverTip
+                content={
+                  extras.length
+                    ? "移除主提示词，将首个片段设为主提示词"
+                    : "从本次组合移除主提示词"
+                }
+              >
+                <button className="mini" onClick={() => select(ids.slice(1))}>
+                  移除
+                </button>
+              </HoverTip>
+              <HoverTip content="编辑当前主提示词">
+                <button className="mini" onClick={() => edit(primary)}>
+                  <Pencil />
+                  编辑
+                </button>
+              </HoverTip>
             </div>
           )}
         </div>
@@ -477,6 +528,13 @@ export function Composer({
               <label htmlFor={notesOn ? "notes" : undefined}>
                 {hasLinks ? "补充说明" : "需求 / 问题描述"}
               </label>
+              {notesOn && (
+                <HelpTip title="补充需求会添加到哪里">
+                  {
+                    "本栏选填。模板里有 {{补充需求}} 时，内容填在第一次出现的位置。没有这个变量时，内容放在主提示词之后。"
+                  }
+                </HelpTip>
+              )}
               {toggleNotes && (
                 <label className="field-choice text-caption muted">
                   <Checkbox
@@ -494,9 +552,11 @@ export function Composer({
                   从禅道选择
                 </button>
               )}
-              <button className="mini" onClick={clear}>
-                清空输入
-              </button>
+              <HoverTip content="清空本次填写和临时预览，保留提示词和工单关联">
+                <button className="mini" onClick={clear}>
+                  清空输入
+                </button>
+              </HoverTip>
             </div>
           </div>
           {notesOn ? (
@@ -588,7 +648,8 @@ export function Composer({
                   </HoverTip>
                   <IconButton
                     className="icon"
-                    title="移除片段"
+                    title="从组合中移除附加片段"
+                    aria-label="移除片段"
                     onClick={() => toggle(prompt)}
                   >
                     <X />
@@ -612,16 +673,28 @@ export function Composer({
         <div className="preview-head">
           <Eye />
           <strong>{editing ? "临时编辑" : "实时预览"}</strong>
-          <button
-            className="mini"
-            disabled={
-              !editing &&
-              (result.missing.length > 0 || result.errors.length > 0)
+          <HoverTip
+            content={
+              editing
+                ? "按当前输入重新生成，替换手动编辑内容"
+                : result.errors.length
+                  ? "请先修正输入错误"
+                  : result.missing.length
+                    ? "请先填写必填项"
+                    : "仅修改本次复制的正文，保留原提示词"
             }
-            onClick={() => updatePreview(editing ? undefined : editableText)}
           >
-            {editing ? "重新生成" : "编辑预览"}
-          </button>
+            <button
+              className="mini"
+              disabled={
+                !editing &&
+                (result.missing.length > 0 || result.errors.length > 0)
+              }
+              onClick={() => updatePreview(editing ? undefined : editableText)}
+            >
+              {editing ? "重新生成" : "编辑预览"}
+            </button>
+          </HoverTip>
           <span className="ml-auto">{summary}</span>
           <IconButton
             className="icon"
@@ -671,7 +744,7 @@ export function Composer({
                 role="group"
                 aria-label="随正文复制的关联工单"
               >
-                <Preview {...ticketTail} />
+                <Preview {...ticketTail} passive={passivePreview} />
               </div>
             )}
           </>
@@ -681,6 +754,7 @@ export function Composer({
               <Preview
                 text={result.text}
                 segments={result.segments}
+                passive={passivePreview}
                 highlightedIds={highlightedIds}
               />
             ) : (
@@ -726,6 +800,7 @@ export function Composer({
             <Preview
               text={result.text}
               segments={result.segments}
+              passive={passivePreview}
               highlightedIds={highlightedIds}
             />
           </div>

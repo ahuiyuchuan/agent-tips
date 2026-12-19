@@ -223,14 +223,7 @@ function Row({
       data-dragging={isDragging}
       style={{ transform: CSS.Translate.toString(transform), transition }}
     >
-      <HoverTip
-        content={
-          disabled
-            ? "当前分组暂不可排序"
-            : "同组排序 · 拖动或按空格后用上下键移动"
-        }
-        delay={350}
-      >
+      <HoverTip content={disabled ? "当前分组暂不可排序" : "拖动调整组内顺序"}>
         <button
           type="button"
           className="icon sort-handle"

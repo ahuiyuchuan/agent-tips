@@ -4,14 +4,14 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
-const storageKey = "agent-tips.sidebar.collapsed";
+export const sidebarKey = "agent-tips.sidebar.collapsed";
 const narrow = "(max-width: 959px)";
 
 /** 首次使用时跟随可用窗口宽度；存储不可用时仍支持本窗口切换。 */
 export function useSidebarCollapsed() {
   const [manual, setManual] = useState<boolean | undefined>(() => {
     try {
-      const value = localStorage.getItem(storageKey);
+      const value = localStorage.getItem(sidebarKey);
       if (value === "true" || value === "false") return value === "true";
     } catch {
       /* 存储受限时按窗口宽度初始化。 */
@@ -23,7 +23,7 @@ export function useSidebarCollapsed() {
     const next = !collapsed;
     setManual(next);
     try {
-      localStorage.setItem(storageKey, String(next));
+      localStorage.setItem(sidebarKey, String(next));
     } catch {
       /* 本次选择仍在内存中生效。 */
     }
@@ -31,8 +31,14 @@ export function useSidebarCollapsed() {
   useEffect(() => {
     const media = matchMedia(narrow);
     const resize = () => setCompact(media.matches);
+    // 设置页和主工作台分别挂载侧栏，手动恢复偏好后当前侧栏也应立即跟随窗口宽度。
+    const reset = () => setManual(undefined);
+    window.addEventListener("agent-tips:reset-sidebar", reset);
     media.addEventListener("change", resize);
-    return () => media.removeEventListener("change", resize);
+    return () => {
+      window.removeEventListener("agent-tips:reset-sidebar", reset);
+      media.removeEventListener("change", resize);
+    };
   }, []);
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {

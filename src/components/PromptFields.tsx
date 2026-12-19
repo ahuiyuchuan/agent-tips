@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { linkKey, type compose } from "../lib/prompts";
 import { PathField } from "./References";
 import { FieldLabel } from "./ui";
+import { HoverTip } from "./ui/HoverTip";
 
 /** 仅在工作台提供工单选择入口，快捷追问允许直接粘贴，不影响当前的工单和组合。 */
 export function PromptFields({
@@ -89,10 +90,12 @@ export function PromptFields({
                 </button>
               )}
               {key === linkKey && (
-                <button type="button" className="mini" onClick={paste}>
-                  <ClipboardPaste />
-                  粘贴
-                </button>
+                <HoverTip content="从剪贴板追加禅道链接">
+                  <button type="button" className="mini" onClick={paste}>
+                    <ClipboardPaste />
+                    粘贴
+                  </button>
+                </HoverTip>
               )}
             </div>
           </div>

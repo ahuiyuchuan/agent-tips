@@ -10,7 +10,7 @@ import {
   type Combo,
   type Prompt,
 } from "./prompts";
-import { roleOf } from "./workflow";
+import { flows, roleOf, type Role } from "./workflow";
 import { sourceOf, sharedPrompt, type Share } from "./packages";
 
 export type Decision = "new" | "keep" | "both" | "replace" | "skip" | "blocked";
@@ -24,8 +24,34 @@ export type PlanRow = {
   target?: string;
   impact: string;
   conflict: boolean;
+  /** 其他来源已认领的副本不能覆盖。相同版本另存过时直接提示用户复用或更新。 */
+  protectedSource?: boolean;
+  duplicateCopy?: boolean;
   detail: string;
 };
+// 优先沿用工作台阶段名称。旧模板和独立片段没有阶段按钮，但用途仍影响冲突判断。
+const purposes = new Map<Role, string>(Object.values(flows).flat());
+purposes.set("bugReview", "Bug 复核");
+purposes.set("taskReview", "任务复核");
+purposes.set("optimize", "代码优化");
+purposes.set("style", "界面调整");
+purposes.set("accept", "验收检查");
+
+/**
+ * 分享导入和在线差异的两列必须按相同规则显示用途，避免呈现内部标识。
+ * @param prompt 已解析的本地或待导入提示词，旧内置模板仍按 ID 识别用途。
+ * @returns 分类、用途和原始正文，仅用于展示，不参与比较或持久化。
+ */
+export function promptDetail(prompt: Prompt): string {
+  const role = roleOf(prompt);
+  return (
+    prompt.category +
+    " · " +
+    ((role && purposes.get(role)) || "通用") +
+    "\n" +
+    prompt.body
+  );
+}
 const sameOrder = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, i) => b[i] === id);
 const sameMeaning = (a: Prompt, b: Prompt) =>
@@ -47,6 +73,7 @@ const copyName = (name: string, used: Set<string>) => {
  * @param choices 按包内键记录操作，不从文件读取用户策略。
  * @param pin 是否按来源相对顺序追加追问。
  * @param active 当前工作台中实际使用的提示词 ID。
+ * @param targets 仅供在线库传入已核实来源和稳定 ID 的本地目标，外部分享包不能指定。
  * @returns 可预览的行、引用映射、完整快照和不可提交原因。
  */
 export function importPlan(
@@ -55,6 +82,7 @@ export function importPlan(
   choices: Record<string, Decision> = {},
   pin = true,
   active: string[] = [],
+  targets?: ReadonlyMap<string, string>,
 ) {
   const rows: PlanRow[] = [],
     mapping = new Map<string, string>();
@@ -108,24 +136,48 @@ export function importPlan(
             .replace(/[\uD800-\uDBFF]$/, "")
       );
     };
-    const exact =
-      items.find((p) => p.name === incoming.name && equal(p, incoming)) ??
-      items.find((p) => alias(p) && equal(p, incoming));
+    const bound = targets?.get(key);
+    const linked = bound ? items.find((p) => p.id === bound) : undefined;
+    // 在线目录只能复用未绑定的旧模板或已核实的同一来源，不能把不同团队同名内容当成同一条。
+    const reusable = (p: T) => !targets || !p.online;
+    const exact = linked
+      ? equal(linked, incoming) &&
+        (linked.name === incoming.name || alias(linked))
+        ? linked
+        : undefined
+      : (items.find(
+          (p) => reusable(p) && p.name === incoming.name && equal(p, incoming),
+        ) ?? items.find((p) => reusable(p) && alias(p) && equal(p, incoming)));
     const local =
+      linked ??
       exact ??
       items.find(related) ??
       items.find((p) => p.name === incoming.name) ??
       items.find((p) => similar(p, incoming));
     const conflict = !!local && !exact;
-    const status = exact
-      ? "已存在"
-      : !local
-        ? "新增"
-        : local.name === incoming.name
-          ? "同名有差异"
-          : related(local)
-            ? "来源有更新"
-            : "可能重复";
+    const protectedSource = !!(targets && local?.online && local.id !== bound);
+    const duplicateCopy = !!(
+      linked &&
+      conflict &&
+      items.some(
+        (p) =>
+          p !== linked &&
+          !p.online &&
+          (p.name === incoming.name || alias(p)) &&
+          equal(p, incoming),
+      )
+    );
+    const status = duplicateCopy
+      ? "已有相同副本"
+      : exact
+        ? "已存在"
+        : !local
+          ? "新增"
+          : local.name === incoming.name
+            ? "同名有差异"
+            : related(local)
+              ? "来源有更新"
+              : "可能重复";
     const requested = Object.hasOwn(choices, key) ? choices[key] : undefined;
     const decision: Decision =
       requested === "skip"
@@ -136,7 +188,9 @@ export function importPlan(
             ? "new"
             : requested === "replace" || requested === "keep"
               ? requested
-              : "both";
+              : duplicateCopy
+                ? "keep"
+                : "both";
     let target: string | undefined;
     if (decision === "new" || decision === "both") {
       const name = copyName(incoming.name, names);
@@ -157,6 +211,12 @@ export function importPlan(
           id: target,
           star: local.star,
           source: local.source ?? incoming.source,
+          // 分享包不携带在线身份。明确覆盖同一条本地记录等同于本地编辑，保留接收方原有的
+          // 比较基准和纯文本限制，避免下次刷新认不出已修改的副本或恢复对目录路径的探测。
+          ...(local.online ? { online: local.online } : {}),
+          ...("body" in local && (local.passive || local.online)
+            ? { passive: true }
+            : {}),
         };
         names.add(incoming.name);
       }
@@ -171,6 +231,8 @@ export function importPlan(
       local,
       target,
       conflict,
+      protectedSource,
+      duplicateCopy,
       impact: local ? impact(local.id, kind) : "",
       detail,
     });
@@ -186,7 +248,7 @@ export function importPlan(
       usedPromptNames,
       sameMeaning,
       (a, b) => a.body === b.body,
-      p.category + " · " + (p.role ?? "通用") + "\n" + p.body,
+      promptDetail(incoming),
     );
     if (target) mapping.set(p.key, target);
   }

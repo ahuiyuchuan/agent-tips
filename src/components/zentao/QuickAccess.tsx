@@ -45,8 +45,9 @@ export function QuickAccess({
     ? "尚未配置服务器"
     : z.connecting
       ? "正在认证"
-      : error ||
-        (!session
+      : error
+        ? "暂时无法获取待办"
+        : !session
           ? "尚未登录"
           : busy
             ? data
@@ -56,11 +57,10 @@ export function QuickAccess({
               ? "正在自动更新工单列表"
               : data
                 ? "已连接"
-                : "待加载");
+                : "待加载";
   const old = !!data && !!error;
   const hint = [
     "地盘 → 待处理 → 指派给我",
-    session && session.name + " (" + session.account + ")",
     status,
     data &&
       (old ? "上次成功" : "更新于") +
@@ -111,6 +111,8 @@ export function QuickAccess({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
+  // 全页已有类型、刷新及已选管理。保留 Alt 快捷键监听，但不再生成第二组入口。
+  if (full && !opened) return null;
   return (
     <Popover.Root
       open={opened}
@@ -125,7 +127,7 @@ export function QuickAccess({
           data-stale={old}
           data-unavailable={!!error || !session}
         >
-          {opened && !full ? (
+          {opened ? (
             // 浮层已经提供任务 / Bug 分组，标题栏只保留关闭入口，避免同一组标签重复出现。
             <IconButton title="关闭禅道选择" onClick={close}>
               <X />
@@ -134,15 +136,8 @@ export function QuickAccess({
             <SegmentedControl<Kind>
               label="禅道快捷入口"
               className="stage-list zen-top"
-              value={opened || full ? kind : undefined}
+              value={undefined}
               onValueChange={choose}
-              onRepeat={() => {
-                if (opened) close();
-                else if (full)
-                  document
-                    .querySelector<HTMLInputElement>(".zen-panel .search input")
-                    ?.focus();
-              }}
               items={kinds.map((k) => {
                 const Icon = k === "task" ? ListTodo : Bug;
                 const total = k === "task" ? data?.task_total : data?.bug_total;
@@ -170,18 +165,23 @@ export function QuickAccess({
               })}
             />
           )}
-          <IconButton
-            title={session ? "刷新任务和 Bug" : status + " · 前往禅道连接"}
-            disabled={busy || z.connecting}
-            onClick={session ? () => void z.load("refresh") : settings}
-          >
-            {session ? (
-              <RefreshCw className={busy ? "animate-spin" : ""} />
-            ) : (
-              <Settings2 />
-            )}
-          </IconButton>
-          {(old || error || !session) && (
+          {!opened && (
+            <IconButton
+              title={session ? "刷新任务和 Bug" : "前往禅道连接"}
+              disabled={busy || z.connecting}
+              disabledHint={
+                z.connecting ? "正在认证，请稍候" : "正在刷新任务和 Bug"
+              }
+              onClick={session ? () => void z.load("refresh") : settings}
+            >
+              {session ? (
+                <RefreshCw className={busy ? "animate-spin" : ""} />
+              ) : (
+                <Settings2 />
+              )}
+            </IconButton>
+          )}
+          {!opened && (old || error || !session) && (
             <HoverTip content={hint}>
               <span className="zen-status" role="status">
                 {old

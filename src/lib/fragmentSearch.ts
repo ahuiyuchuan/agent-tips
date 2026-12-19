@@ -151,3 +151,23 @@ export function findFragments(
     )
     .map((item) => item.p);
 }
+
+/** 悬停展示原模板摘要，不拼入本次填写值。正文匹配时优先展示命中位置附近的文字。 */
+export function excerpt(body: string, query: string) {
+  if (!query.trim()) return body.slice(0, 150).replace(/\s+/g, " ").trim();
+  const text = body;
+  const lower = text.toLowerCase();
+  const hit =
+    query
+      .toLowerCase()
+      .trim()
+      .split(/\s+/)
+      .map((word) => lower.indexOf(word))
+      .find((index) => index >= 0) ?? 0;
+  const start = Math.max(0, hit - 6);
+  return (
+    (start ? "…" : "") +
+    text.slice(start, start + 120).replace(/\s+/g, " ") +
+    (text.length > start + 120 ? "…" : "")
+  );
+}

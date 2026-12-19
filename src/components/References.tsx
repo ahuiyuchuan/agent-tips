@@ -70,16 +70,18 @@ export function InsertFiles({
     }
   };
   return (
-    <button
-      className="mini"
-      type="button"
-      // 文件选择前保留 textarea 的原始选区，选择器关闭后才能替换正确范围。
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={insert}
-    >
-      <Paperclip />
-      插入文件或图片
-    </button>
+    <HoverTip content="在光标处插入本地路径，不上传文件">
+      <button
+        className="mini"
+        type="button"
+        // 文件选择前保留 textarea 的原始选区，选择器关闭后才能替换正确范围。
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={insert}
+      >
+        <Paperclip />
+        插入文件或图片
+      </button>
+    </HoverTip>
   );
 }
 
@@ -151,7 +153,13 @@ export function ReferenceLink({
   };
   return (
     <Menu.Root>
-      <HoverTip content={path + " · " + status + " · 右键更多操作"}>
+      <HoverTip
+        content={
+          status +
+          " · " +
+          (missing ? "右键查看更多操作" : "点击定位，右键更多操作")
+        }
+      >
         <Menu.Trigger asChild>
           <button
             type="button"
@@ -251,6 +259,7 @@ export function ReferenceList({
           className="icon ml-auto"
           title="检查文件状态"
           disabled={!isTauri()}
+          disabledHint="请在桌面端检查本地文件"
           onClick={refresh}
         >
           <RefreshCw />
@@ -313,7 +322,7 @@ export function PathField({
           onChange={(e) => change(e.target.value)}
         />
         {!name.includes("目录") && (
-          <IconButton title="选择文件" onClick={pick}>
+          <IconButton title="选择本地文件" aria-label="选择文件" onClick={pick}>
             <FolderOpen />
           </IconButton>
         )}
