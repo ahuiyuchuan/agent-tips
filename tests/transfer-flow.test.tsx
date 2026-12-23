@@ -110,7 +110,7 @@ function checkLocked() {
 }
 
 it("等待提交时锁定对话框，查看关闭结果并回到本地库，工作台填写不变", async () => {
-  const field = await screen.findByLabelText("需求 / 问题描述");
+  const field = await screen.findByLabelText("任务说明");
   fireEvent.change(field, { target: { value: "原始输入" } });
   fireEvent.click(button("提示词库"));
   fireEvent.click(screen.getByRole("tab", { name: "在线提示词库" }));
@@ -134,17 +134,14 @@ it("等待提交时锁定对话框，查看关闭结果并回到本地库，工�
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(within(library()).getByText("验收示例")).toBeTruthy();
   fireEvent.click(button("快捷组合"));
-  expect(screen.getByLabelText("需求 / 问题描述")).toHaveProperty(
-    "value",
-    "原始输入",
-  );
+  expect(screen.getByLabelText("任务说明")).toHaveProperty("value", "原始输入");
   expect(button("通用需求开发")).toBeTruthy();
   expect((await api.loadLibrary()).revision).toBe(1);
 }, 15000);
 
 it("从导入结果跳转时，继续编辑保留未保存的站点与项目规则", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "设置" }));
-  fireEvent.click(button("禅道连接"));
+  fireEvent.click(button("任务来源"));
   fireEvent.change(screen.getByLabelText("服务器地址"), {
     target: { value: "https://example.invalid/" },
   });

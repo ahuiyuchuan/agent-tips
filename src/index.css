@@ -354,9 +354,54 @@ header {
 .mini:hover {
   color: var(--action-text);
 }
+/* 管理流程、阶段和分类共用整行间距。卡片本身不留底边距，拖拽手柄才能与卡片居中。 */
+.organization-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  background: var(--bg-card);
+}
+.organization-manager {
+  overflow-x: clip;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.organization-manager .sort-row {
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+}
+.organization-list-heading {
+  margin-bottom: var(--panel-gap);
+}
+/* 未分类和已删除项独立于排序组。没有可排序项时，首卡只使用标题下方的间距。 */
+.organization-manager .sort-row + .sort-row,
+.organization-manager > :not(.organization-list-heading) + .organization-row {
+  margin-top: var(--panel-gap);
+}
+.organization-row.organization-passive {
+  color: var(--text-2);
+}
+.organization-row > strong {
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+}
+.organization-manager .sort-row > .organization-row {
+  flex: 1;
+  min-width: 0;
+}
+.organization-row .field {
+  max-width: 100%;
+}
 /* 任务类型与阶段独立于滚动的模板选区，长文复核时随时可换阶段。 */
 .workflow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   width: 100%;
@@ -757,8 +802,14 @@ textarea.field {
 .preview-extra-block[data-extra-index="5"] {
   --source-background: var(--source-extra-6);
 }
-.source-variable,
-.source-ticket-link {
+/* 链接和路径沿用同一主题色。普通变量只标记来源，失效引用继续使用危险态。 */
+.preview-text .preview-link,
+.preview-text .inline-reference:not(.danger) {
+  color: var(--action-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.source-variable:not(.preview-link, .source-path) {
   text-decoration: underline dotted var(--text-3);
   text-underline-offset: 3px;
 }
@@ -861,6 +912,26 @@ kbd {
 .filters button {
   color: var(--text-2);
 }
+/* 分类增多时只滚动筛选区，保留列表的可用高度。编辑器两列共用标题高度。 */
+.filters.library-categories {
+  max-width: 100%;
+  max-height: 100px;
+  overflow-y: auto;
+}
+.library-categories button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.category-editor {
+  width: min(40%, 210px);
+  min-width: 0;
+}
+.category-editor .field-heading,
+.field-label-block.category-name {
+  min-height: var(--control-sm);
+  align-items: center;
+  margin-bottom: 4px;
+}
 .record {
   min-height: var(--row-height);
   border: 1px solid var(--border);
@@ -914,7 +985,8 @@ kbd {
   padding: 20px;
   width: min(460px, 94vw);
   max-height: 88vh;
-  overflow: auto;
+  overflow-x: clip;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 .wide {
@@ -1114,7 +1186,16 @@ h1 {
   width: 100%;
   min-height: 0;
 }
+.workflow .stage-list button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  height: auto;
+}
 .workflow .stage-list {
+  min-width: 0;
+  max-height: 92px;
+  overflow-y: auto;
   flex-wrap: wrap;
 }
 @media (max-width: 1050px) {
@@ -1297,6 +1378,17 @@ main {
   header:has(.zen-access):has(.draft-trigger) .header-actions {
     order: 1;
     flex-basis: 100%;
+  }
+}
+/* 工单计数和已选徽标会动态变宽。先让操作组内部换行，避免窗口控制单独落到左下角。 */
+@container (width > 1010px) {
+  header:has(.zen-access):has(.draft-trigger) {
+    flex-wrap: nowrap;
+  }
+}
+@container (1010px < width <= 1150px) {
+  header:has(.zen-access) .header-actions .btn {
+    padding-inline: 6px;
   }
 }
 

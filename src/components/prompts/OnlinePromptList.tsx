@@ -21,7 +21,8 @@ import {
   SearchX,
   type LucideIcon,
 } from "lucide-react";
-import { categories, compose, linkKey } from "../../lib/prompts";
+import { onlineCategories as categories } from "../../lib/online/catalog";
+import { compose, linkKey } from "../../lib/prompts";
 import type { SourceView } from "../../hooks/useOnlinePrompts";
 import type {
   Catalog,
@@ -208,7 +209,7 @@ function SaveControl({
       <button
         type="button"
         aria-label={add ? label : status}
-        className={"mini online-save" + (same || add ? "" : " has-change")}
+        className={"btn online-save" + (same || add ? "" : " has-change")}
         disabled={busy}
         onClick={save}
       >
@@ -292,7 +293,7 @@ function OnlineRow({
               {combo ? "组合 · " + members.length + " 条" : item.category}
             </span>
             {zen && (
-              <span className="shrink-0 text-caption muted">需禅道链接</span>
+              <span className="shrink-0 text-caption muted">需任务链接</span>
             )}
             <span className="online-author truncate text-caption muted">
               {by}
@@ -470,7 +471,7 @@ function SourceList({
           </span>
           {actions.onCheckUpdate && !online.error && (
             <button
-              className="mini shrink-0"
+              className="btn shrink-0"
               type="button"
               onClick={actions.onCheckUpdate}
             >
@@ -567,7 +568,7 @@ function Recovery({
     <button
       type="button"
       disabled={online.busy}
-      className="mini"
+      className="btn"
       onClick={() => manage(source.id)}
     >
       编辑来源
@@ -577,7 +578,7 @@ function Recovery({
     <button
       type="button"
       disabled={online.refreshing || online.busy}
-      className="mini"
+      className="btn"
       onClick={online.refresh}
     >
       <RefreshCw />
@@ -588,7 +589,7 @@ function Recovery({
   return (
     <div className="online-recovery">
       {kind === "VERSION" && onCheckUpdate ? (
-        <button type="button" className="mini" onClick={onCheckUpdate}>
+        <button type="button" className="btn" onClick={onCheckUpdate}>
           检查更新
         </button>
       ) : kind === "HTTP" ? (

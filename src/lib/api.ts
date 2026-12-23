@@ -24,9 +24,10 @@ export async function loadLibrary() {
   } catch {
     throw "invalid";
   }
-  if (input?.version > 1 || input?.catalogVersion > 2) throw "future";
+  if (input?.version > 1 || input?.catalogVersion > 3) throw "future";
   const verified = librarySchema.safeParse(input);
-  if (!verified.success) throw "invalid";
+  if (!verified.success || (input.catalogVersion === 3 && !input.organization))
+    throw "invalid";
   const data = verified.data;
   // 旧版仅增量补充新模板，名称或 ID 已存在时尊重用户数据；迁移后的删除不会被恢复。
   if (data.catalogVersion === 1) {
@@ -37,10 +38,29 @@ export async function loadLibrary() {
           !data.prompts.some((old) => old.id === p.id || old.name === p.name),
       ),
     );
-    data.catalogVersion = 2;
+    // 增补项也要通过配置迁移，避免阶段和分类丢失。
   }
   // 精简只影响空数据库，已有内容不凭名称或旧正文自动替换。
-  return { data, revision: snapshot.revision };
+  return {
+    data:
+      data.catalogVersion === 3
+        ? data
+        : librarySchema.parse({
+            ...data,
+            catalogVersion: 3,
+            organization: {
+              ...data.organization,
+              stages: data.organization.stages.map((s) =>
+                s.role &&
+                !s.promptId &&
+                data.prompts.some((p) => p.id === s.role)
+                  ? { ...s, promptId: s.role }
+                  : s,
+              ),
+            },
+          }),
+    revision: snapshot.revision,
+  };
 }
 
 /**

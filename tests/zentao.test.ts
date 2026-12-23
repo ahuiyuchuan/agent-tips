@@ -124,6 +124,22 @@ describe("工单导入与增量数据", () => {
     expect(result.text.match(/全局要求/g)).toHaveLength(1);
     expect(result.text.match(/请根据以下禅道任务/g)).toHaveLength(1);
   });
+  it("批量预览统一旧版补充说明标签，并在工单链接后保留空行", () => {
+    const prompt = {
+      ...prompts("scope")[0],
+      body: "{{禅道链接}}\n补充说明：{{补充需求}}",
+    };
+    const result = renderBatch(
+      [prompt],
+      { 补充需求: "能实打实的" },
+      { items: [task], secondary: [] },
+      [prompt],
+      "all",
+    );
+
+    expect(result.text).toContain(task.link + "\n\n任务说明：\n能实打实的");
+    expect(result.text).not.toContain("补充说明：");
+  });
   it("混合分组和分别复制都能去重公共约束，不串用链接", () => {
     const render = (mode: Kind | "all") =>
       renderBatch(

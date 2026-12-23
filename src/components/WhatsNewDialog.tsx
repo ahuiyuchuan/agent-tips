@@ -11,6 +11,8 @@ import { version } from "../../package.json";
 import { Modal } from "./ui";
 
 const seenKey = "agent-tips.whats-new.seen";
+const previewBuild =
+  import.meta.env.DEV || import.meta.env.VITE_TEST_PACKAGE === "true";
 // 仅收录可在正式发布页查看的版本。旧设备上的已读版本仍可用来判断是否升级。
 const history = [
   {
@@ -37,15 +39,29 @@ const history = [
       ["桌面", "记住窗口布局，可选托盘和开机启动。点击带圆点的设置查看新版。"],
     ],
   },
+  {
+    version: "1.1.0",
+    items: [
+      ["管理", "支持自定义分类以及流程、阶段管理，可拖动排序并迁移已有内容。"],
+      ["资料", "资料字段和正文共用本地资料选择入口，仍可手动填写路径或网址。"],
+      [
+        "禅道",
+        "记住账号和密码后可在令牌失效时自动重新认证，工单仅点击标题打开详情。",
+      ],
+      ["桌面", "统一搜索使用应用内双击 Shift，关闭到系统托盘默认开启。"],
+      ["更新", "关于页移除重复的近期更新入口，更新日志打开完整发布列表。"],
+    ],
+  },
 ];
 
 /**
  * 按设备上次已读至当前版本的区间筛选摘要。预发行版和降级不改变已读位置。
  * @param seen 本机已读版本，缺失或无效时只建立起点，避免初次使用被误判为升级。
  * @param current 当前应用的三段数字版本，不带 v 前缀。
+ * @param preview 预览或测试构建只列出早于当前版本的正式发布内容，不推进已读水位。
  * @returns mark 为需要记下的新版本或 null，entries 只包含区间内已发布的非空摘要。
  */
-export function since(seen: string | null, current: string) {
+export function since(seen: string | null, current: string, preview = false) {
   const valid = (value: string) =>
     /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value) &&
     value.split(".").every((v) => Number.isSafeInteger(Number(v)));
@@ -59,15 +75,18 @@ export function since(seen: string | null, current: string) {
     );
   };
   if (!valid(current)) return { mark: null, entries: [] };
-  if (!seen || !valid(seen)) return { mark: current, entries: [] };
+  if (!seen || !valid(seen))
+    return { mark: preview ? null : current, entries: [] };
   if (compare(seen, current) >= 0) return { mark: null, entries: [] };
   return {
-    mark: current,
+    mark: preview ? null : current,
     entries: history.filter(
       (entry) =>
         entry.items.length &&
         compare(seen, entry.version) < 0 &&
-        compare(entry.version, current) <= 0,
+        (preview
+          ? compare(entry.version, current) < 0
+          : compare(entry.version, current) <= 0),
     ),
   };
 }
@@ -76,7 +95,7 @@ export function since(seen: string | null, current: string) {
 export function WhatsNewDialog({ manualClose }: { manualClose?: () => void }) {
   const [state] = useState(() => {
     try {
-      return since(localStorage.getItem(seenKey), version);
+      return since(localStorage.getItem(seenKey), version, previewBuild);
     } catch {
       return { entries: [], mark: null };
     }
@@ -115,25 +134,25 @@ export function WhatsNewDialog({ manualClose }: { manualClose?: () => void }) {
   }, [state, manualClose]);
   if (!open) return null;
   const close = manualClose ?? (() => setOpen(false));
-  const entries = manualClose ? since("0.0.0", version).entries : state.entries;
+  const entries = manualClose
+    ? since("0.0.0", version, previewBuild).entries
+    : state.entries;
   return (
     <Modal
       title={manualClose ? "版本变化" : "已升级至 v" + version}
       close={close}
     >
-      <div className="scroll space-y-4">
+      <div className="scroll whats-new-content">
         {entries.map((entry) => (
-          <section key={entry.version}>
-            <strong className="flex items-center gap-2">
+          <section className="whats-new-version" key={entry.version}>
+            <strong className="whats-new-version-title">
               <Sparkles size={16} />v{entry.version}
             </strong>
-            <ul className="mt-2 space-y-2">
+            <ul className="whats-new-list">
               {entry.items.map(([label, summary]) => (
-                <li className="flex gap-2 items-start" key={summary}>
-                  <span className="text-badge shrink-0 change-tag">
-                    {label}
-                  </span>
-                  <span className="min-w-0">{summary}</span>
+                <li key={summary}>
+                  <span className="text-badge change-tag">{label}</span>
+                  <span>{summary}</span>
                 </li>
               ))}
             </ul>

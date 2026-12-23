@@ -216,7 +216,7 @@ export function describeSnapshot(
 
 /**
  * 只比较实际提交的值。个人 JSON 已由 restoredLibrary 合并本机偏好，只有历史开关会变化。
- * 双库预检返回的是禁用记住登录之后的内容，在线库始终停用，自动刷新偏好在重新启用后生效。
+ * 双库预检返回的是禁用禅道账号和密码记忆之后的内容，在线库始终停用，自动刷新偏好在重新启用后生效。
  */
 export function privacyChanges(
   before: Library,
@@ -235,11 +235,6 @@ export function privacyChanges(
   flag("保留复制历史", before.remember, after.remember);
   if (snapshot) {
     flag("本机草稿保存", before.persistDrafts, after.persistDrafts);
-    flag(
-      "桌面全局搜索",
-      before.globalSearch.enabled,
-      after.globalSearch.enabled,
-    );
     flag("在线提示词库", snapshot.online.enabled, false);
     flag(
       "自动刷新（重新启用在线库后）",
@@ -249,7 +244,7 @@ export function privacyChanges(
     const prev = before.integration,
       next = after.integration;
     flag("禅道连接", prev.enabled, next.enabled);
-    flag("禅道记住登录", prev.remember, next.remember);
+    flag("禅道记住账号和密码", prev.remember, next.remember);
     flag("禅道复用待办列表", prev.cache, next.cache);
     if (prev.server !== next.server)
       changes.push("禅道站点将更换，请在连接前核对地址。");

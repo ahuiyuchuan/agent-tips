@@ -8,7 +8,8 @@ import { useEffect, useMemo, useState } from "react";
 import { BookPlus, Copy, ExternalLink, Eye, ListPlus } from "lucide-react";
 import { compose, notesKey } from "../../lib/prompts";
 import type { OnlineItem, OnlinePrompt } from "../../lib/online/catalog";
-import { FieldLabel, Modal } from "../ui";
+import { NoteField } from "../References";
+import { Modal } from "../ui";
 import { Checkbox } from "../ui/checkbox";
 import { HelpTip } from "../ui/HelpTip";
 import { HoverTip, IconButton } from "../ui/HoverTip";
@@ -237,7 +238,7 @@ export function PromptDetailDialog({
             {difference}
             {state === "本地已修改" && viewLocal && (
               <button
-                className="mini"
+                className="btn"
                 type="button"
                 disabled={busy}
                 onClick={() => viewLocal?.(item)}
@@ -365,7 +366,7 @@ export function PromptDetailDialog({
                 >
                   <button
                     type="button"
-                    className="mini"
+                    className="btn"
                     onClick={() => copy(title, raw)}
                     disabled={busy}
                   >
@@ -390,26 +391,17 @@ export function PromptDetailDialog({
                 <PromptFields
                   result={result}
                   values={activeValues}
+                  invalidField={result.missing[0]}
                   setField={setField}
                   prefix="online-trial-"
                 />
                 {template.usesNotes && (
-                  <div className="group-field">
-                    <FieldLabel
-                      htmlFor="online-trial-notes"
-                      className="field-label-block"
-                    >
-                      补充需求
-                    </FieldLabel>
-                    <textarea
-                      className="field"
-                      id="online-trial-notes"
-                      value={values[notesKey] ?? ""}
-                      rows={2}
-                      placeholder="可选，补充本次使用的需求或说明"
-                      onChange={(e) => setField(notesKey, e.target.value)}
-                    />
-                  </div>
+                  <NoteField
+                    label="任务说明"
+                    placeholder="可选，补充本次使用的需求或说明"
+                    value={values[notesKey] ?? ""}
+                    change={(v) => setField(notesKey, v)}
+                  />
                 )}
               </div>
             )}
@@ -439,7 +431,7 @@ export function PromptDetailDialog({
             {saved.view && state !== "已添加" && (
               <button
                 type="button"
-                className="mini"
+                className="btn"
                 disabled={busy}
                 onClick={saved.view}
               >
@@ -454,7 +446,7 @@ export function PromptDetailDialog({
               此{combo ? "组合" : "提示词"}已有新版本，当前填写内容已保留。
               <button
                 type="button"
-                className="mini"
+                className="btn"
                 disabled={busy}
                 onClick={() => upgrade()}
               >

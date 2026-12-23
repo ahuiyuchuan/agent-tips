@@ -20,6 +20,7 @@ const cases = desktop
   ? [
       [900, 620],
       [1200, 820],
+      [1280, 720],
     ].flatMap(([width, height]) =>
       [90, 100, 110, 125].flatMap((zoom) =>
         ["compact", "comfortable"].map((density) => ({
@@ -157,6 +158,108 @@ async function check() {
               );
           }
         };
+        // 真实布局才能发现卡片外边距导致的手柄偏移。按当前密度检查标题和每一行，
+        // 用相邻元素的位置差消除弹窗滚动的影响，允许半个逻辑像素的取整误差。
+        const checkManager = async (name: string) => {
+          const heading = ".organization-list-heading";
+          await probe(heading + " > .btn");
+          checkPage(name);
+          const gap = parseFloat(
+            doc
+              .defaultView!.getComputedStyle(doc.documentElement)
+              .getPropertyValue("--panel-gap"),
+          );
+          let bottom = get(heading)!.getBoundingClientRect().bottom;
+          const cards = doc.querySelectorAll(".organization-row");
+          if (!cards.length || !Number.isFinite(gap))
+            throw Error(name + "缺少样例或间距变量");
+          for (const card of cards) {
+            const box = card.getBoundingClientRect();
+            if (Math.abs(box.top - bottom - gap) > 0.5)
+              issues.add(
+                [w, h, density, name, "行间距", box.top - bottom].join(" "),
+              );
+            bottom = box.bottom;
+            const handle = card
+              .closest(".sort-row")
+              ?.querySelector(".sort-handle");
+            if (!handle) continue;
+            const rect = handle.getBoundingClientRect();
+            if (
+              Math.abs(rect.top + rect.height / 2 - box.top - box.height / 2) >
+              0.5
+            )
+              issues.add([w, h, density, name, "手柄偏移"].join(" "));
+          }
+        };
+        // 只测整行的 scrollWidth 不会发现标题压在相邻列上。分别测量文字裁切、
+        // 短标题右侧实际命中元素，以及选中后操作区出现时各列的边界。
+        const checkTickets = async (root: string) => {
+          const rows = doc.querySelectorAll<HTMLElement>(root + " .ticket");
+          if (rows.length < 3) throw Error(root + " 缺少工单样例");
+          const short = rows[1];
+          const cell = short.querySelector(".ticket-title-cell")!;
+          const title = cell.querySelector(".ticket-link")!;
+          short.scrollIntoView({ block: "center" });
+          await draw();
+          const rect = title.getBoundingClientRect();
+          const right = cell.getBoundingClientRect().right;
+          const blank = doc.elementFromPoint(
+            (rect.right + right) / 2,
+            rect.top + rect.height / 2,
+          );
+          if (
+            rect.right >= right ||
+            !blank ||
+            !cell.contains(blank) ||
+            blank.closest("button")
+          )
+            throw Error(w + " " + root + " 短标题空白被占用");
+          for (const checked of [true, false]) {
+            (blank as HTMLElement).click();
+            await draw();
+            if (short.dataset.checked !== String(checked))
+              throw Error(root + " 空白点击没有切换选择");
+            for (const index of [0, 2]) {
+              const link =
+                rows[index].querySelector<HTMLElement>(".ticket-link")!;
+              const box = link
+                .closest(".ticket-title-cell")!
+                .getBoundingClientRect();
+              const style = doc.defaultView!.getComputedStyle(link);
+              if (
+                link.clientWidth < 1 ||
+                link.scrollWidth <= link.clientWidth ||
+                style.textOverflow !== "ellipsis" ||
+                style.overflowX !== "hidden" ||
+                link.getBoundingClientRect().right > box.right + 0.5
+              )
+                issues.add(
+                  [w, density, root, index, checked, "标题截断异常"].join(" "),
+                );
+            }
+          }
+        };
+        await click(".zen-top button:first-of-type");
+        await checkTickets(".zen-popover");
+        // 已选数量会占用标题栏空间。收起弹层后，窗口控制仍须和标题同一行。
+        await click(".zen-popover .ticket input");
+        await click('.zen-access [aria-label="关闭禅道选择"]');
+        const titleBox = get(".header-title")!.getBoundingClientRect();
+        const controlsBox = get(".window-buttons")!.getBoundingClientRect();
+        if (
+          controlsBox.top >= titleBox.bottom ||
+          controlsBox.bottom <= titleBox.top
+        )
+          issues.add([w, density, "已选工单后窗口按钮换行"].join(" "));
+        await click(".zen-selected");
+        await click(".zen-popover .ticket input");
+        await click('.zen-access [aria-label="关闭禅道选择"]');
+        await click(".workflow > .btn");
+        await checkManager("管理流程");
+        await click('.organization-row [aria-label="管理阶段"]');
+        await checkManager("管理阶段");
+        await click('.modal button[aria-label="关闭"]');
         for (const [page, selector] of [
           ["提示词库", ".library-records .record button"],
           ["复制历史", ".page .search input"],
@@ -165,9 +268,28 @@ async function check() {
           await nav(page);
           await probe(selector);
           checkPage(page);
+          if (page === "我的禅道") await checkTickets(".zen-panel");
+          if (page === "提示词库") {
+            await click(".search-toolbar .buttons > .btn:first-child");
+            await checkManager("管理分类");
+            await click('.modal button[aria-label="关闭"]');
+            await click("header .btn.primary");
+            const name = await probe("#prompt-name");
+            const form = name.closest("form")!;
+            // 禁用保存时，读屏提示即使只多出 1px 也会让可滚动表单出现横向滚动条。
+            if (form.scrollWidth > form.clientWidth)
+              issues.add([w, h, density, "新建提示词表单横向溢出"].join(" "));
+            const offset =
+              name.getBoundingClientRect().top -
+              get("#prompt-category")!.getBoundingClientRect().top;
+            if (Math.abs(offset) > 0.5)
+              issues.add([w, h, density, "名称与分类未对齐", offset].join(" "));
+            await click('.modal button[aria-label="关闭"]');
+            if (get(".modal")) throw Error("空白新建提示词未直接关闭");
+          }
         }
         await nav("设置");
-        for (const page of ["通用", "禅道连接", "项目规则", "关于", "数据"]) {
+        for (const page of ["通用", "任务来源", "项目规则", "关于", "数据"]) {
           await nav(page);
           checkPage(page);
           await probe(".settings-content button");

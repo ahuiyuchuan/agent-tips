@@ -1,6 +1,6 @@
 [package]
 name = "agent-tips"
-version = "1.0.0"
+version = "1.1.0"
 authors = ["ahui"]
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -28,9 +28,12 @@ url = "2"
 semver = "1"
 
 # 与 Tauri 共享 Windows SDK 绑定。ShellExecuteExW 的类型依赖 Registry 特性，自启仅管理当前用户的本应用登记。
-# 按住 Ctrl 再双击 Shift 使用独立的 Windows 消息线程，仅由用户的全局搜索开关启停。
+# 保留旧搜索服务的 Windows 依赖，当前前端仅使用应用内双击 Shift 和托盘菜单入口。
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_System_Registry", "Win32_Storage_FileSystem"] }
+# `windows::core::implement` 的宏展开需要应用直接依赖 `windows-core`，否则宏生成的
+# COM 实现无法解析 `windows_core` 路径。版本与 `windows` 保持一致，避免类型不兼容。
+windows-core = "0.62"
 
 # 通过 Tauri CLI 打包时使用嵌入页面，开发时保持 Vite 热更新。
 [features]

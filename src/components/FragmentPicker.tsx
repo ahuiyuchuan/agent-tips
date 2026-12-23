@@ -10,7 +10,12 @@ import {
   type RefObject,
 } from "react";
 import { Plus, Star } from "lucide-react";
-import { categories, compose, type Library, type Prompt } from "../lib/prompts";
+import {
+  localCategories,
+  compose,
+  type Library,
+  type Prompt,
+} from "../lib/prompts";
 import {
   excerpt,
   findFragments,
@@ -22,6 +27,7 @@ import { SegmentedControl } from "./ui/segmented-control";
 import { Select } from "./ui/select";
 
 interface Props {
+  organization?: Library["organization"];
   prompts: Prompt[];
   history: Library["history"];
   chosen: Prompt[];
@@ -35,14 +41,10 @@ const tabs = (["全部", "收藏", "最近"] as const).map((value) => ({
   value,
   label: value,
 }));
-const options: [string, string][] = [
-  ["", "全部分类"],
-  ...categories.map((c): [string, string] => [c, c]),
-];
-
 /** 搜索框保持挂载。已选 ID 从结果中排除，追加后保留筛选条件并让下一项就位。 */
 export function FragmentPicker({
   prompts,
+  organization,
   history,
   chosen,
   input,
@@ -52,7 +54,18 @@ export function FragmentPicker({
 }: Props) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FragmentFilter>("全部");
-  const [category, setCategory] = useState("");
+  const [selectedCategory, setCategory] = useState("");
+  const categories = useMemo(
+    () => localCategories(prompts, organization),
+    [prompts, organization],
+  );
+  const category = categories.includes(selectedCategory)
+    ? selectedCategory
+    : "";
+  const options: [string, string][] = [
+    ["", "全部分类"],
+    ...categories.map((c): [string, string] => [c, c]),
+  ];
   const [cursor, setCursor] = useState(0);
   const [focused, setFocused] = useState(false);
   const toolbar = useRef<HTMLDivElement>(null);

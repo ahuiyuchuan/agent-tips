@@ -62,7 +62,13 @@ export function useDesktopClose(
         try {
           // Tauri 等待此处理器返回后才决定是否销毁。隐藏失败时也阻止销毁，不能悄悄退出。
           const hidden = await invoke<boolean>("desktop_close");
-          if (disposed || hidden || guard.current()) event.preventDefault();
+          if (disposed || hidden) {
+            event.preventDefault();
+          } else if (guard.current()) {
+            // 草稿、编辑器和写盘等待共用退出保护。先阻止销毁，再让后台窗口显示当前提示。
+            event.preventDefault();
+            await invoke("desktop_reveal_close");
+          }
         } catch (error) {
           event.preventDefault();
           if (!disposed)

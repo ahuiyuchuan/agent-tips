@@ -6,7 +6,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
-import { Composer, isPassivePreview } from "../src/components/Composer";
+import {
+  Composer,
+  Preview,
+  isPassivePreview,
+} from "../src/components/Composer";
 import { TicketPrompt } from "../src/components/zentao/TicketPrompt";
 import { Picker } from "../src/components/zentao/Picker";
 import { BatchPreview } from "../src/components/zentao/BatchPreview";
@@ -14,7 +18,7 @@ import { defaults } from "../src/data/defaults";
 import { useReferences } from "../src/hooks/useReferences";
 import type { Zen } from "../src/hooks/useZentao";
 import { renderBatch, type Ticket } from "../src/lib/zentao";
-import type { Prompt } from "../src/lib/prompts";
+import { compose, type Prompt } from "../src/lib/prompts";
 
 vi.mock("../src/hooks/useReferences", () => ({
   useReferences: vi.fn(() => ({ paths: [], states: new Map() })),
@@ -94,6 +98,33 @@ function expectPlainText() {
   expect(preview?.querySelector("button,a")).toBeNull();
 }
 
+it("行内资料、工单和说明使用同一链接样式，受保护内容只有着色且逐字保留", () => {
+  const result = compose(
+    [{ ...online, body: "规范：{{规范参考资料}}\n{{禅道链接}}\n{{补充需求}}" }],
+    {
+      规范参考资料: "D:/example/spec.md",
+      禅道链接: task.link,
+      补充需求: "【D:/example/note.md】",
+    },
+  );
+  const view = render(
+    <TooltipProvider>
+      <Preview text={result.text} segments={result.segments} passive />
+    </TooltipProvider>,
+  );
+  const preview = view.container.querySelector(".preview-text")!;
+  expect(preview.textContent).toBe(result.text);
+  expect(
+    [...preview.querySelectorAll(".preview-link")].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["D:/example/spec.md", task.link, "D:/example/note.md"]);
+  expect(preview.querySelector("button,a")).toBeNull();
+  expect(vi.mocked(useReferences).mock.calls.every(([text]) => !text)).toBe(
+    true,
+  );
+});
+
 it("只判断实际参与输出的模板，脱离来源和无法核实的在线快照保持保护", () => {
   const result = (mode: "all" | "task" | "bug") =>
     renderBatch([local], {}, batch, library, mode).segments;
@@ -165,9 +196,7 @@ it("批量切换分组及确认合并复制时，预览和历史得到相同的�
       />
     </TooltipProvider>,
   );
-  expect(useReferences).toHaveBeenCalledWith(
-    expect.stringContaining(local.body),
-  );
+  expect(useReferences).toHaveBeenCalledWith(["D:/example/local.md"]);
   click("复制预览 · 1 条");
   expect(copy.mock.calls[0][4]).toBe(false);
   vi.mocked(useReferences).mockClear();
@@ -209,13 +238,11 @@ it("工单行快捷复制绕过预览窗口时也传递纯文本标记", () => {
   const view = {
     query: "",
     filter: { project: "", status: "", priority: "" },
-    recentOnly: false,
   };
   const picker: Zen = {
     ...zen,
     kind: "bug",
     views: { bug: view, task: view },
-    recent: [],
     scrolls: { current: { bug: 0, task: 0 } },
     session: {
       generation: 1,

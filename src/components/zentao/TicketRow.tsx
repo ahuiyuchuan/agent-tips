@@ -3,7 +3,7 @@
  * @author ahui
  */
 import { writeClipboardText } from "../../lib/clipboard";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type MouseEvent } from "react";
 import { Checkbox } from "../ui/checkbox";
 import type { TicketAction } from "./TicketPrompt";
 import * as Menu from "@radix-ui/react-context-menu";
@@ -108,38 +108,66 @@ export function TicketRow({
   const open = () => openTicket(t, generation);
   const copyTicketText = useCopyTicketText(t, generation);
   const copy = () => copyTicketText(t.link, "链接");
+  /** 标题专门负责打开详情，其余非操作区域只切换当前工单的选择状态。 */
+  const selectRow = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest("button, input, a, [role='button']")
+    )
+      return;
+    if (disabled && !checked) return;
+    toggle(!checked);
+  };
   return (
     <Menu.Root>
       <Menu.Trigger asChild>
-        <div className="ticket" data-checked={checked}>
+        <div
+          className="ticket"
+          data-checked={checked}
+          onClick={selectRow}
+          role="row"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            // 子控件自行处理 Enter 和空格，避免键盘激活时额外切换整行。
+            if (event.target !== event.currentTarget) return;
+            if (disabled && !checked) return;
+            event.preventDefault();
+            toggle(!checked);
+          }}
+        >
           <Checkbox
             aria-label={"选择 #" + t.id}
             checked={checked}
             disabled={!checked && disabled}
             onChange={(event) => toggle(event.target.checked)}
           />
-          <HoverTip content={details} delay={320}>
-            <button
-              type="button"
-              className="ticket-link"
-              onClick={open}
-              aria-label={
-                "在浏览器打开" + names[t.kind] + " #" + t.id + " " + t.title
-              }
-            >
-              <strong className="flex items-center gap-2">
-                <span className="accent shrink-0">#{t.id}</span>
-                <span className="truncate">{t.title}</span>
-                <ExternalLink />
-              </strong>
-              <span className="block truncate muted text-caption">
-                {t.warning ? (
-                  <span className="danger">{t.warning} · </span>
-                ) : null}
-                {scope || "—"}
-              </span>
-            </button>
-          </HoverTip>
+          <div className="ticket-title-cell min-w-0">
+            {/* 编号、图标和空白属于行选择区域。只有标题按钮可以收缩和打开网页。 */}
+            <strong className="flex items-center gap-2">
+              <span className="accent shrink-0">#{t.id}</span>
+              <HoverTip content={details} delay={320}>
+                <button
+                  type="button"
+                  className="ticket-link min-w-0 truncate"
+                  onClick={open}
+                  aria-label={
+                    "在浏览器打开" + names[t.kind] + " #" + t.id + " " + t.title
+                  }
+                >
+                  {t.title}
+                </button>
+              </HoverTip>
+              <ExternalLink aria-hidden="true" />
+            </strong>
+            <span className="block truncate muted text-caption">
+              {t.warning ? (
+                <span className="danger">{t.warning} · </span>
+              ) : null}
+              {scope || "—"}
+            </span>
+          </div>
           <span className="accent text-caption">
             {t.priority ? "P" + t.priority : "—"}
           </span>

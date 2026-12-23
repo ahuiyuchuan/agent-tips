@@ -7,7 +7,7 @@ import { Checkbox } from "./ui/checkbox";
 import { roleOf } from "../lib/workflow";
 import { SortableList } from "./ui/sortable-list";
 import { defaults } from "../data/defaults";
-import { InsertFiles, ReferenceList } from "./References";
+import { MaterialButton, ReferenceList, NoteField } from "./References";
 import { HelpTip } from "./ui/HelpTip";
 import { SegmentedControl } from "./ui/segmented-control";
 import { HoverTip, IconButton } from "./ui/HoverTip";
@@ -28,10 +28,13 @@ import {
   Upload,
   Eye,
   RotateCcw,
+  Settings2,
 } from "lucide-react";
 import {
   copyName,
-  categories,
+  notesKey,
+  localCategories,
+  categorySchema,
   compose,
   matches,
   type Prompt,
@@ -43,7 +46,10 @@ import { PromptFields } from "./PromptFields";
 import { insertTemplateVariable } from "../lib/template-insertion";
 import { Preview } from "./Composer";
 
+import type { Organization } from "../lib/organization";
 interface LibraryProps {
+  organization?: Organization;
+  manage?: () => void;
   /** 工作台输入时保留检索和位置，不渲染不可见的拖拽列表。 */
   visible?: boolean;
   /** 会话内跨设置页面保留位置，不写入本机偏好。 */
@@ -58,6 +64,8 @@ interface LibraryProps {
   shortcutIds: string[];
   toggleShortcut: (p: Prompt) => void;
   usePrompt: (p: Prompt, append: boolean) => void;
+  /** 与标题栏共用新建逻辑，空库也要尊重已改名、停用或删除的分类。 */
+  create: () => void;
   edit: (p: Prompt) => void;
   remove: (p: Prompt) => void;
   move: (ids: string[], from: string, to: string) => void;
@@ -79,6 +87,8 @@ interface LibraryProps {
 /** 列表展示摘要，完整正文可在编辑器查看。变量模板通过“使用”回到填写区。 */
 export function LibraryView({
   visible = true,
+  organization,
+  manage,
   memory,
   prompts,
   filter,
@@ -86,6 +96,7 @@ export function LibraryView({
   shortcutIds,
   toggleShortcut,
   usePrompt,
+  create,
   edit,
   remove,
   move,
@@ -108,6 +119,15 @@ export function LibraryView({
     list.current.scrollTop = top;
     position.current = { filter, query, top };
   }, [visible, query, filter]);
+  const categories = localCategories(prompts, organization);
+  // 分类停用、删除、改名或最后一条未分类内容移出后，回到有入口的筛选项。
+  useLayoutEffect(() => {
+    if (
+      !["全部", "收藏", "快捷追问"].includes(filter) &&
+      !categories.includes(filter)
+    )
+      setFilter("全部");
+  }, [filter, prompts, setFilter, organization]);
   if (!visible) return null;
   const pinned = new Map(shortcutIds.map((id, i) => [id, i]));
   const found = prompts.filter(
@@ -131,6 +151,12 @@ export function LibraryView({
           onChange={setQuery}
         />
         <div role="group" aria-label="提示词导入导出" className="buttons">
+          {manage && (
+            <button className="btn" onClick={manage}>
+              <Settings2 />
+              管理分类
+            </button>
+          )}
           <HoverTip content="从分享文件或剪贴板导入提示词及组合">
             <button className="btn" onClick={importContent}>
               <Upload />
@@ -151,7 +177,7 @@ export function LibraryView({
       </div>
       <SegmentedControl
         label="提示词分类"
-        className="filters"
+        className="filters library-categories scroll"
         value={filter}
         onValueChange={setFilter}
         items={["全部", "收藏", "快捷追问", ...categories].map((value) => ({
@@ -314,19 +340,8 @@ export function LibraryView({
                 清除筛选
               </button>
             ) : (
-              <button
-                className="btn mx-auto mt-3"
-                onClick={() =>
-                  edit({
-                    id: "",
-                    name: "",
-                    category: "需求",
-                    body: "",
-                    star: false,
-                  })
-                }
-              >
-                新建提示词
+              <button className="btn mx-auto mt-3" onClick={create}>
+                {filter === "快捷追问" ? "新建快捷追问" : "新建提示词"}
               </button>
             )}
           </div>
@@ -341,6 +356,7 @@ export function Editor({
   initial,
   transient = false,
   allPrompts = [],
+  organization,
   shortcut,
   references,
   previous,
@@ -352,6 +368,7 @@ export function Editor({
   /** 临时模板编辑后另存到本地，禁止把工作台临时 ID 写入提示词库。 */
   transient?: boolean;
   allPrompts?: Prompt[];
+  organization?: Organization;
   shortcut: boolean;
   references: string[];
   previous?: Prompt;
@@ -362,6 +379,22 @@ export function Editor({
   const builtin = defaults.prompts.find((p) => p.id === initial.id);
   const [comparing, setComparing] = useState(false);
   const [draft, setDraft] = useState(initial);
+  const [customCategory, setCustomCategory] = useState(false);
+  const [categoryInput, setCategoryInput] = useState("");
+  const categories = localCategories(allPrompts, organization);
+  if (!categories.includes(initial.category)) categories.push(initial.category);
+  const category = customCategory ? categoryInput.trim() : draft.category;
+  const known = organization?.categories.find(
+    (c) => !c.deleted && c.name.toLowerCase() === category.toLowerCase(),
+  );
+  const categoryValid =
+    categorySchema.safeParse(category).success &&
+    !(
+      customCategory &&
+      (known ||
+        categories.some((c) => c.toLowerCase() === category.toLowerCase()))
+    );
+  const edited = { ...draft, category, categoryId: known?.id };
   // 旧版正文与本次恢复的模板同样只用于展示。副本解除更新关联后仍不应自动检查其中的文件路径。
   const passive = !!(
     draft.online ||
@@ -378,8 +411,12 @@ export function Editor({
   const [showPrevious, setShowPrevious] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const trialResult = compose([draft], trialValues);
+  // 新建和旧模板可能只有分类名。保存时推导出的分类 ID 不能让空表单误报未保存，
+  // 自定义名称则保存在独立输入框中，需要与正文修改一起保护。
   const changed =
-    pinned !== shortcut || JSON.stringify(initial) !== JSON.stringify(draft);
+    pinned !== shortcut ||
+    (customCategory && !!category) ||
+    JSON.stringify(initial) !== JSON.stringify(draft);
   useUnsaved(changed || Object.values(trialValues).some(Boolean), "提示词编辑");
   const cancel = () => {
     if (busy) return;
@@ -419,7 +456,13 @@ export function Editor({
         className="flex min-h-0 flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!draft.name.trim() || !draft.body.trim() || busy) return;
+          if (
+            !draft.name.trim() ||
+            !draft.body.trim() ||
+            !categoryValid ||
+            busy
+          )
+            return;
           if (initial.id && !transient && !changed) return;
           if (
             !transient &&
@@ -435,7 +478,7 @@ export function Editor({
                 : draft.name,
             );
             setSaveChoice(true);
-          } else save(draft, pinned, "update");
+          } else save(edited, pinned, "update");
         }}
       >
         <div className="flex gap-3">
@@ -443,7 +486,7 @@ export function Editor({
             <FieldLabel
               htmlFor="prompt-name"
               required
-              className="field-name field-label-block"
+              className="field-name field-label-block category-name"
             >
               名称
             </FieldLabel>
@@ -459,17 +502,47 @@ export function Editor({
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
           </div>
-          <label className="flex flex-col gap-1">
-            分类
-            <Select
-              label="分类"
-              value={draft.category}
-              onChange={(category) =>
-                setDraft({ ...draft, category: category as Prompt["category"] })
-              }
-              options={categories.map((c) => [c, c])}
-            />
-          </label>
+          <div className="category-editor">
+            <div className="field-heading flex">
+              <FieldLabel htmlFor="prompt-category" required>
+                分类
+              </FieldLabel>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setCustomCategory(!customCategory)}
+              >
+                {customCategory ? "选择已有" : "自定义"}
+              </button>
+            </div>
+            {customCategory ? (
+              <input
+                autoFocus
+                id="prompt-category"
+                aria-label="自定义分类"
+                aria-required="true"
+                className="field"
+                placeholder="输入分类名称"
+                maxLength={24}
+                value={categoryInput}
+                aria-invalid={!!categoryInput && !categoryValid}
+                onChange={(event) => setCategoryInput(event.target.value)}
+              />
+            ) : (
+              <Select
+                id="prompt-category"
+                label="分类"
+                value={draft.category}
+                onChange={(category) => setDraft({ ...draft, category })}
+                options={categories.map((c) => [c, c])}
+              />
+            )}
+            {customCategory && !!categoryInput && !categoryValid && (
+              <p className="danger text-caption" role="alert">
+                请输入未使用的分类名称，避开系统筛选项
+              </p>
+            )}
+          </div>
         </div>
         <div className="field-heading flex">
           <div className="field-title">
@@ -478,7 +551,7 @@ export function Editor({
             </FieldLabel>
             <HelpTip title="如何使用模板变量">
               {
-                "{{名称}} 必填，{{名称?}} 和补充需求选填。同名变量只填一次。在已有变量内插入会替换整个变量，连续添加请将光标移到右花括号后。"
+                "{{名称}} 必填，{{名称?}} 和 {{补充需求}}（任务说明）选填。同名变量只填一次。在已有变量内插入会替换整个变量，连续添加请将光标移到右花括号后。"
               }
             </HelpTip>
           </div>
@@ -486,7 +559,7 @@ export function Editor({
             {builtin && builtin.body !== draft.body && (
               <button
                 type="button"
-                className="mini"
+                className="btn"
                 onClick={() => setComparing(true)}
               >
                 查看内置版本
@@ -496,7 +569,7 @@ export function Editor({
             <HoverTip content="临时填写变量，不修改工作台">
               <button
                 type="button"
-                className="mini"
+                className="btn"
                 onClick={() => {
                   setTrial(true);
                 }}
@@ -508,7 +581,7 @@ export function Editor({
             {previous && (
               <button
                 type="button"
-                className="mini"
+                className="btn"
                 onClick={() => setShowPrevious(true)}
               >
                 <RotateCcw />
@@ -521,23 +594,24 @@ export function Editor({
             role="group"
             aria-label="插入模板变量和引用"
           >
-            <InsertFiles
-              area={area}
-              change={(body) => setDraft((old) => ({ ...old, body }))}
-            />
-            {["禅道链接", "补充需求", "自定义变量"].map((k) => (
+            {["任务链接", "任务说明", "自定义变量"].map((k) => (
               <button
                 type="button"
-                className="mini"
+                className="btn"
                 key={k}
                 // 保留 textarea 的选区。按钮抢焦点会让浏览器把光标折叠到正文开头，连续插入时就会产生相邻花括号。
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => insert(k)}
+                onClick={() => insert(k === "任务说明" ? notesKey : k)}
               >
                 <Plus />
                 {k}
               </button>
             ))}
+            <MaterialButton
+              area={area}
+              value={draft.body}
+              change={(body) => setDraft((old) => ({ ...old, body }))}
+            />
           </div>
         </div>
         <textarea
@@ -594,19 +668,22 @@ export function Editor({
                 ? "正在保存，请稍候"
                 : !draft.name.trim()
                   ? "请先填写提示词名称"
-                  : !draft.body.trim()
-                    ? "请先填写提示词正文"
-                    : initial.id && !transient && !changed
-                      ? "当前内容尚未发生变化"
-                      : transient
-                        ? "另存本地副本并用于当前组合"
-                        : ""
+                  : !categoryValid
+                    ? "请填写有效的分类名称"
+                    : !draft.body.trim()
+                      ? "请先填写提示词正文"
+                      : initial.id && !transient && !changed
+                        ? "当前内容尚未发生变化"
+                        : transient
+                          ? "另存本地副本并用于当前组合"
+                          : ""
             }
           >
             <button
               type="submit"
               disabled={
                 busy ||
+                !categoryValid ||
                 !draft.name.trim() ||
                 !draft.body.trim() ||
                 (!!initial.id && !transient && !changed)
@@ -663,6 +740,16 @@ export function Editor({
                 setTrialValues((old) => ({ ...old, [key]: value }))
               }
             />
+            {trialResult.usesNotes && (
+              <NoteField
+                label="任务说明"
+                placeholder="可选，补充本次使用的需求或说明"
+                value={trialValues[notesKey] ?? ""}
+                change={(value) =>
+                  setTrialValues((old) => ({ ...old, [notesKey]: value }))
+                }
+              />
+            )}
             <div className="trial-preview">
               {trialResult.text ? (
                 <Preview
@@ -772,7 +859,7 @@ export function Editor({
               onClick={() => {
                 setSaveChoice(false);
                 save(
-                  { ...draft, name: duplicateName.trim() },
+                  { ...edited, name: duplicateName.trim() },
                   pinned,
                   "duplicate",
                 );
@@ -785,7 +872,7 @@ export function Editor({
               disabled={busy}
               onClick={() => {
                 setSaveChoice(false);
-                save(draft, pinned, "update");
+                save(edited, pinned, "update");
               }}
             >
               保存并更新引用

@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 import { Copy, Save, Eye, FileWarning } from "lucide-react";
 import { toast } from "sonner";
 import { isTauri } from "@tauri-apps/api/core";
-import { categories, matches, type Library } from "../../lib/prompts";
+import { localCategories, matches, type Library } from "../../lib/prompts";
 import {
   buildBackup,
   buildShare,
@@ -51,6 +51,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
   const [tab, setTab] = useState<Tab>("prompts");
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("");
+  const [includeStages, setIncludeStages] = useState(false);
   const [picked, setPicked] = useState(transfer.selection ?? none);
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [preview, setPreview] = useState(!!transfer.selection);
@@ -110,12 +111,12 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
     if (transfer.snapshot && !snapshotName.trim())
       return { error: "请填写分享名称" };
     try {
-      const pack = buildShare(shareData, picked);
+      const pack = buildShare(shareData, picked, includeStages);
       return { pack, review: shareReview(pack) };
     } catch (e) {
       return { error: reason(e) };
     }
-  }, [shareData, personal, picked, total]);
+  }, [shareData, personal, picked, total, includeStages]);
   const { pack, review } = prepared;
   const names = new Map(review?.names);
   custom.forEach((name, path) => {
@@ -215,7 +216,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
               条规则
             </p>
             <p>
-              包含收藏与顺序、主题、历史开关及项目规则。不含站点、登录凭据、工单缓存、工作台草稿和文件实体。
+              包含分类、流程、阶段、收藏与顺序、主题、历史开关及项目规则。不含站点、登录凭据、工单缓存、工作台草稿和文件实体。
             </p>
             <label className="flex gap-2 items-center">
               <Checkbox
@@ -249,7 +250,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
           </>
         ) : !preview ? (
           <>
-            <div className="flex gap-2 items-center">
+            <div className="flex flex-wrap gap-2 items-center">
               <SegmentedControl<Tab>
                 label="分享类型"
                 className="stage-list"
@@ -266,7 +267,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
               />
               <HoverTip content="选择全部提示词、组合和快捷追问，包含筛选外的内容">
                 <button
-                  className="mini ml-auto"
+                  className="btn ml-auto"
                   onClick={() => {
                     setPicked(all);
                     setConvert(false);
@@ -278,7 +279,7 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
                 </button>
               </HoverTip>
               <button
-                className="mini"
+                className="btn"
                 disabled={!total}
                 onClick={() => {
                   setPicked(none);
@@ -304,7 +305,9 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
                   className="!w-32"
                   options={[
                     ["", "全部分类"],
-                    ...categories.map((k) => [k, k] as const),
+                    ...localCategories(data.prompts, data.organization).map(
+                      (k) => [k, k] as const,
+                    ),
                   ]}
                 />
               )}
@@ -358,6 +361,20 @@ export function ExportPanel({ data, transfer, busy, run, close }: PanelProps) {
               主动选择 {total} 项 · 自动包含 {extras.length} 条依赖 · 共{" "}
               {pack?.prompts.length ?? 0} 条提示词
             </div>
+            <label className="flex gap-2 items-center">
+              <Checkbox
+                checked={includeStages}
+                onChange={(e) => setIncludeStages(e.target.checked)}
+              />
+              包含所选提示词关联的启用流程与阶段
+              {includeStages
+                ? "（" +
+                  (pack?.stages ?? [])
+                    .map((s) => s.flow + " / " + s.name)
+                    .join("、") +
+                  "）"
+                : ""}
+            </label>
             {!!extras.length && (
               <details>
                 <summary>查看自动包含的依赖</summary>

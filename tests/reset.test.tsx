@@ -95,43 +95,21 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-it("恢复内置模板时保留改写副本，历史、项目规则、快捷追问和两组草稿引用同步切换，重复执行不增殖", () => {
+it("恢复内置内容保留原 ID、改写正文、排序、关联和草稿，重复执行不增殖", () => {
   const source = fixture();
-  const { data, prompt, scenario, drafts } = planReset(source, "builtins", [
-    draft,
+  const { data, drafts } = planReset(source, "builtins", [draft]);
+  expect(data.prompts).toEqual(source.prompts);
+  expect(data.combos).toEqual(source.combos);
+  expect(data.integration).toEqual(source.integration);
+  expect(data.shortcutIds).toEqual([
+    "commit",
+    "general",
+    ...defaults.shortcutIds,
   ]);
-  const copy = prompt("commit");
-  expect(copy).not.toBe("commit");
-  expect(data.prompts.find((p) => p.id === copy)).toMatchObject({
-    role: "commit",
-    name: "全面检查与 Git 提交消息（保留）",
-    body: "单独定制的提交规范",
-  });
-  expect(data.combos[0]).toEqual(defaults.combos[0]);
-  expect(data.combos.find((c) => c.id === "custom")?.ids).toEqual([
-    "scope",
-    copy,
-  ]);
-  const rule = data.integration.rules[0];
-  expect(rule.bug).toBe("custom");
-  expect(rule.task).not.toBe("git");
-  expect(data.combos.find((c) => c.id === rule.task)?.ids).toEqual([
-    copy,
-    "scope",
-  ]);
-  expect(scenario("c:git")).toBe("c:" + rule.task);
-  expect(scenario("p:commit")).toBe("p:" + copy);
-  expect(data.shortcutIds).toEqual([...defaults.shortcutIds, copy, "general"]);
-  expect(data.history[0]).toMatchObject({
-    text: "不可改写",
-    sourceId: copy,
-    promptIds: [copy],
-    draft: { ids: [copy] },
-  });
-  expect(data.previousPrompts[0].prompt.id).toBe(copy);
-  expect(data.workspaceDrafts[0].ids).toEqual([copy]);
-  expect(drafts[0].batch?.secondary).toEqual([copy, "scope"]);
-  expect(data.theme).toBe("dark");
+  expect(data.history).toEqual(source.history);
+  expect(data.previousPrompts).toEqual(source.previousPrompts);
+  expect(data.workspaceDrafts).toEqual([draft]);
+  expect(drafts[0].batch?.secondary).toEqual(["commit", "scope"]);
   expect(planReset(data, "builtins", drafts).data).toEqual(data);
   expect(source).toEqual(fixture());
 });
@@ -148,11 +126,11 @@ it("旧库已迁出的模板和追问保留，已删除的内置项补回，同�
     old.prompts.find((p) => p.id === "remaining"),
   );
   expect(data.shortcutIds).toContain("remaining");
-  expect(data.prompts.find((p) => p.id === "changes")).toEqual(
-    defaults.prompts.find((p) => p.id === "changes"),
+  expect(data.prompts.find((p) => p.id === "changes")?.name).toBe(
+    removed.name + "（内置）",
   );
   expect(data.prompts.find((p) => p.id === "local")).toMatchObject({
-    name: removed.name + "（保留 2）",
+    name: removed.name,
     body: "自定义",
   });
 });
@@ -260,8 +238,7 @@ it("在实际工作台恢复内置库保留输入，恢复偏好保留自定义�
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  const field = () =>
-    screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement;
+  const field = () => screen.getByLabelText("任务说明") as HTMLTextAreaElement;
   await screen.findByText("自定义组合");
   fireEvent.change(field(), { target: { value: "未保存的业务输入" } });
   const open = () => {

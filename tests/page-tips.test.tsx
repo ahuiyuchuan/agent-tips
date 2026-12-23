@@ -15,6 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
+import { toast } from "sonner";
 import { BookOpen } from "lucide-react";
 import { WindowBar } from "../src/components/WindowBar";
 import { Sidebar } from "../src/components/shell/Sidebar";
@@ -104,6 +105,7 @@ it("本地列表逐个核实拖动、收藏、使用、复制和更多，收藏�
         setFilter={vi.fn()}
         toggleShortcut={vi.fn()}
         usePrompt={vi.fn()}
+        create={vi.fn()}
         edit={vi.fn()}
         remove={vi.fn()}
         move={vi.fn()}
@@ -135,6 +137,40 @@ it("本地列表逐个核实拖动、收藏、使用、复制和更多，收藏�
   // 收藏后行移入独立排序分组，不能继续对已卸载的原节点发事件。
   expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
   await checkTip(button("取消收藏"), "取消收藏");
+});
+
+it("提示词库管理分类沿用标准按钮样式，与导入导出操作保持一致", () => {
+  const { container } = render(
+    <TooltipProvider>
+      <LibraryView
+        prompts={defaults.prompts.slice(0, 1)}
+        organization={defaults.organization}
+        manage={vi.fn()}
+        shortcutIds={[]}
+        filter="全部"
+        setFilter={vi.fn()}
+        toggleShortcut={vi.fn()}
+        usePrompt={vi.fn()}
+        create={vi.fn()}
+        edit={vi.fn()}
+        remove={vi.fn()}
+        move={vi.fn()}
+        star={vi.fn()}
+        copy={vi.fn()}
+        share={vi.fn()}
+        importContent={vi.fn()}
+        exportContent={vi.fn()}
+      />
+    </TooltipProvider>,
+  );
+  const toolbar = container.querySelector('[aria-label="提示词导入导出"]');
+  expect(toolbar).toBeTruthy();
+  for (const name of ["管理分类", "导入", "导出提示词及组合"])
+    expect(
+      within(toolbar as HTMLElement)
+        .getByRole("button", { name })
+        .classList.contains("btn"),
+    ).toBe(true);
 });
 
 it("模板说明在表单中可固定和关闭，不误提交。更新所有引用默认聚焦取消，换行符正常显示", async () => {
@@ -325,17 +361,27 @@ it("项目规则的问号不随记录重复，错误靠近字段，文件选择�
   });
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(button("添加资料"));
-  let resolve!: (value: string[]) => void;
-  vi.spyOn(references, "chooseFiles").mockReturnValue(
-    new Promise<string[]>((done) => {
+  let resolve!: (value: references.MaterialSelection[]) => void;
+  vi.spyOn(references, "chooseMaterials").mockReturnValue(
+    new Promise<references.MaterialSelection[]>((done) => {
       resolve = done;
     }),
   );
-  fireEvent.click(button("选择本地文件"));
+  fireEvent.click(button("选择本地资料"));
   const material = screen.getByLabelText("资料路径或链接");
   fireEvent.change(material, { target: { value: "手动修改" } });
-  await act(async () => resolve(["旧选择"]));
+  await act(async () => resolve([{ path: "旧选择", kind: "file" }]));
   expect(material).toHaveProperty("value", "手动修改");
+  const notify = vi.spyOn(toast, "error").mockReturnValue("mock");
+  vi.mocked(references.chooseMaterials).mockRejectedValueOnce("选择资料失败");
+  fireEvent.click(button("选择本地资料"));
+  await waitFor(() =>
+    expect(notify).toHaveBeenCalledExactlyOnceWith("选择资料失败"),
+  );
+  expect(material).toHaveProperty("value", "手动修改");
+  // 前面已触发保存校验，名称仍为空。保留该字段错误，选择失败不能再插入第二条。
+  expect(screen.getByRole("alert").textContent).toBe("请填写项目资料名称");
+  expect(screen.queryByText(/选择资料失败/)).toBeNull();
   fireEvent.click(button("新增"));
   expect(
     screen.getAllByRole("button", { name: "默认组合如何生效" }),
@@ -384,8 +430,11 @@ it("工作台按是否选了附加片段解释移除主项的效果，预览缺�
   rerender(view(2));
   await checkTip(button("移除"), "将首个片段设为主提示词");
   await checkTip(button("移除片段"), "从组合中移除附加片段");
-  fireEvent.click(button("补充需求会添加到哪里"));
+  fireEvent.click(button("任务说明会添加到哪里"));
   expect(screen.getByRole("tooltip").textContent).toContain("{{补充需求}}");
+  expect(screen.getByRole("tooltip").textContent).toContain(
+    "收尾阶段默认不引用",
+  );
 });
 
 it("分享明确区分当前结果与全部，清空后恢复未选择状态", async () => {

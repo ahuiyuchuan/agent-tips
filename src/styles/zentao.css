@@ -46,20 +46,17 @@
 .ticket[data-checked="true"] {
   background: var(--action-soft);
 }
-.ticket-link {
-  min-width: 0;
-  text-align: left;
-}
-.ticket-link svg.lucide {
+/* 预留图标位置，悬停时不移动截断点，也不扩大标题按钮的点击范围。 */
+.ticket-link + svg.lucide {
   opacity: 0;
   width: 13px;
   height: 13px;
   color: var(--text-3);
 }
-.ticket-link:is(:hover, :focus-visible) svg {
+.ticket-link:is(:hover, :focus-visible) + svg {
   opacity: 1;
 }
-.ticket-link:is(:hover, :focus-visible) strong {
+.ticket-link:is(:hover, :focus-visible) {
   text-decoration: underline;
 }
 .ticket > small {
@@ -202,6 +199,7 @@
   scrollbar-gutter: stable;
 }
 .ticket-edit .mini {
+  flex-shrink: 1;
   justify-content: flex-start;
 }
 /* 徽标使用等宽计数，窄窗口保留任务和 Bug 名称。 */

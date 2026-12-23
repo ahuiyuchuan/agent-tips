@@ -3,10 +3,15 @@
  * @author ahui
  */
 import { writeClipboardText } from "../lib/clipboard";
-import { useRef, useLayoutEffect, type RefObject } from "react";
+import {
+  useId,
+  useRef,
+  useLayoutEffect,
+  useState,
+  type RefObject,
+} from "react";
 import * as Menu from "@radix-ui/react-context-menu";
 import {
-  Paperclip,
   FolderOpen,
   FileText,
   Copy,
@@ -19,7 +24,8 @@ import {
 import { toast } from "sonner";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  chooseFiles,
+  type MaterialKind,
+  chooseMaterials,
   descriptions,
   insertReferences,
   replaceReference,
@@ -31,32 +37,89 @@ import { HelpTip } from "./ui/HelpTip";
 const message = (error: unknown) =>
   typeof error === "string" ? error : "无法访问文件，请检查路径或权限";
 
-/** 只在文件选择成功时改变文本。弹窗打开期间若来源发生变化，不把旧光标应用到新正文。 */
-export function InsertFiles({
+/** 同一标题操作兼顾资料字段的单值替换与正文的选区插入。输入或目标变化后丢弃旧选择。 */
+export function MaterialButton({
   area,
+  value,
   change,
+  kind,
+  disabled,
+  workbench = false,
 }: {
-  area: RefObject<HTMLTextAreaElement>;
+  area?: RefObject<HTMLTextAreaElement>;
+  value?: string;
   change: (value: string) => void;
+  kind?: MaterialKind;
+  disabled?: boolean;
+  /** 仅快捷组合左侧工作台的标题操作使用文字样式。 */
+  workbench?: boolean;
 }) {
   const busy = useRef(false);
-  const insert = async () => {
-    const node = area.current;
-    if (!node || busy.current) return;
-    const { value, selectionStart, selectionEnd } = node;
+  const [pending, setPending] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const epoch = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      epoch.current++;
+    },
+    [value, kind, disabled],
+  );
+  const pick = async () => {
+    const node = area?.current;
+    if ((area && !node) || busy.current) return;
+    const previous = node?.value;
+    const start = node?.selectionStart ?? 0;
+    const end = node?.selectionEnd ?? 0;
+    const request = epoch.current;
     busy.current = true;
+    setPending(true);
     try {
-      const paths = await chooseFiles(true);
-      if (!paths.length || !node.isConnected) return;
-      if (node.value !== value) {
+      const selections = await chooseMaterials(!!area, kind);
+      if (
+        !selections.length ||
+        epoch.current !== request ||
+        !button.current?.isConnected ||
+        button.current.closest("[hidden]")
+      )
+        return;
+      if (
+        !node &&
+        (selections.length !== 1 || (kind && selections[0].kind !== kind))
+      ) {
+        toast.error(
+          kind === "folder"
+            ? "请选择文件夹"
+            : kind === "file"
+              ? "请选择文件"
+              : "请选择一项资料",
+        );
+        return;
+      }
+      if (!node) {
+        change(selections[0].path);
+        return;
+      }
+      if (!node.isConnected || area?.current !== node) return;
+      if (
+        node.value !== previous ||
+        node.selectionStart !== start ||
+        node.selectionEnd !== end
+      ) {
         toast.info("正文已变化，请重新选择插入位置");
         return;
       }
       const result = insertReferences(
-        value,
-        selectionStart,
-        selectionEnd,
-        paths,
+        node.value,
+        start,
+        end,
+        selections.map((item) => item.path),
       );
       change(result.text);
       requestAnimationFrame(() => {
@@ -65,28 +128,100 @@ export function InsertFiles({
         node.setSelectionRange(result.caret, result.caret);
       });
     } catch (err) {
-      toast.error(message(err));
+      // 选择器错误属于一次操作反馈，不在字段标题行追加内容或挤压右侧按钮。
+      if (
+        request === epoch.current &&
+        button.current?.isConnected &&
+        !button.current.closest("[hidden]")
+      )
+        toast.error(message(err));
     } finally {
       busy.current = false;
+      if (mounted.current) setPending(false);
     }
   };
   return (
-    <HoverTip content="在光标处插入本地路径，不上传文件">
-      <button
-        className="mini"
-        type="button"
-        // 文件选择前保留 textarea 的原始选区，选择器关闭后才能替换正确范围。
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={insert}
+    <>
+      <HoverTip
+        content={
+          "选择本地资料。" +
+          (area
+            ? "在光标处插入路径，可多选文件"
+            : kind === "folder"
+              ? "此字段只接受文件夹"
+              : kind === "file"
+                ? "此字段只接受文件"
+                : "在同一窗口中选择文件或文件夹")
+        }
       >
-        <Paperclip />
-        插入文件或图片
-      </button>
-    </HoverTip>
+        <button
+          className={workbench ? "mini" : "btn"}
+          type="button"
+          ref={button}
+          disabled={disabled || pending}
+          aria-busy={pending}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={pick}
+        >
+          选择本地资料
+        </button>
+      </HoverTip>
+    </>
+  );
+}
+
+/** 独立说明栏与工作台共用路径插入方式。只展示用户在本栏填写的引用。 */
+export function NoteField({
+  label,
+  value,
+  change,
+  placeholder,
+  accessibleName,
+  rows = 2,
+  disabled,
+}: {
+  label: string;
+  value: string;
+  change: (value: string) => void;
+  placeholder: string;
+  accessibleName?: string;
+  rows?: number;
+  disabled?: boolean;
+}) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  const id = useId();
+  return (
+    <>
+      <div className="label field-heading mt-2">
+        <label htmlFor={id}>{label}</label>
+        <div className="field-actions">
+          <MaterialButton
+            area={area}
+            value={value}
+            change={change}
+            disabled={disabled}
+          />
+        </div>
+      </div>
+      <textarea
+        id={id}
+        ref={area}
+        className="field"
+        rows={rows}
+        aria-label={accessibleName ?? label}
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => change(e.target.value)}
+      />
+      {!disabled && <ReferenceList text={value} change={change} />}
+    </>
   );
 }
 
 type LinkProps = {
+  kind?: MaterialKind;
+  context?: string;
   path: string;
   state: FileState;
   refresh: () => void;
@@ -96,10 +231,12 @@ type LinkProps = {
 /** 默认定位，直接打开仅出现在右键菜单中，菜单也支持 Shift + F10。 */
 export function ReferenceLink({
   path,
+  context,
   state,
   refresh,
   replace,
   inline,
+  kind,
 }: LinkProps) {
   const missing = ["missing", "denied", "unsupported"].includes(state);
   const status =
@@ -116,7 +253,7 @@ export function ReferenceLink({
     () => () => {
       pathEpoch.current++;
     },
-    [path],
+    [path, kind, context],
   );
   const copyPath = async () => {
     const request = pathEpoch.current;
@@ -165,11 +302,20 @@ export function ReferenceLink({
   const reconnect = async () => {
     if (action.current) return;
     action.current = true;
+    const request = pathEpoch.current;
     try {
-      const [file] = await chooseFiles(false);
-      if (file) replaceNow.current?.(file);
+      const [selection] = await chooseMaterials(false, kind);
+      if (
+        selection &&
+        request === pathEpoch.current &&
+        !trigger.current?.closest("[hidden]")
+      ) {
+        if (kind && selection.kind !== kind)
+          return toast.error(kind === "folder" ? "请选择文件夹" : "请选择文件");
+        replaceNow.current?.(selection.path);
+      }
     } catch (err) {
-      toast.error(message(err));
+      if (request === pathEpoch.current) toast.error(message(err));
     } finally {
       action.current = false;
     }
@@ -240,7 +386,7 @@ export function ReferenceLink({
             <>
               <Menu.Item disabled={!isTauri()} onSelect={reconnect}>
                 <Replace />
-                重新关联文件
+                重新关联资料
               </Menu.Item>
               <Menu.Item className="danger" onSelect={() => replace("")}>
                 <Unlink />
@@ -256,9 +402,11 @@ export function ReferenceLink({
 
 /** 编辑区的引用索引，直接从正文推导，无旧库迁移和失效副本。 */
 export function ReferenceList({
+  kind,
   text,
   change,
 }: {
+  kind?: MaterialKind;
   text: string;
   change: (value: string) => void;
 }) {
@@ -286,6 +434,8 @@ export function ReferenceList({
         {paths.map((path) => (
           <ReferenceLink
             key={path}
+            context={text}
+            kind={kind}
             path={path}
             state={states.get(path) ?? "unknown"}
             refresh={refresh}
@@ -294,57 +444,5 @@ export function ReferenceList({
         ))}
       </div>
     </div>
-  );
-}
-
-/** 文档路径变量只存原始路径，包围符由外层模板决定。也允许直接输入目录。 */
-export function PathField({
-  id,
-  name,
-  value,
-  change,
-  required = false,
-  invalid = false,
-}: {
-  id: string;
-  name: string;
-  value: string;
-  change: (value: string) => void;
-  required?: boolean;
-  invalid?: boolean;
-}) {
-  const input = useRef<HTMLInputElement>(null);
-  const pick = async () => {
-    try {
-      const [file] = await chooseFiles(false);
-      if (file && input.current) {
-        if (input.current.value === value) change(file);
-        else toast.info("路径已变化，请重新选择文件");
-      }
-    } catch (err) {
-      toast.error(message(err));
-    }
-  };
-  return (
-    <>
-      <div className="flex items-center gap-2">
-        <input
-          ref={input}
-          className="field"
-          id={id}
-          aria-required={required}
-          aria-invalid={invalid}
-          placeholder={"请输入" + name}
-          value={value}
-          onChange={(e) => change(e.target.value)}
-        />
-        {!name.includes("目录") && (
-          <IconButton title="选择本地文件" aria-label="选择文件" onClick={pick}>
-            <FolderOpen />
-          </IconButton>
-        )}
-      </div>
-      <ReferenceList text={value} change={change} />
-    </>
   );
 }

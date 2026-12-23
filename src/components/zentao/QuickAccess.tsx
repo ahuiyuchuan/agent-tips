@@ -167,7 +167,7 @@ export function QuickAccess({
           )}
           {!opened && (
             <IconButton
-              title={session ? "刷新任务和 Bug" : "前往禅道连接"}
+              title={session ? "刷新任务和 Bug" : "前往任务来源"}
               disabled={busy || z.connecting}
               disabledHint={
                 z.connecting ? "正在认证，请稍候" : "正在刷新任务和 Bug"

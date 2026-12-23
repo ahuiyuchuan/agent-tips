@@ -13,6 +13,7 @@ import {
   type Library,
   type Prompt,
 } from "./prompts";
+import { itemName } from "./organization";
 import { roleOf } from "./workflow";
 import { references } from "./references";
 import { accountInfo, internalAddress } from "./privacy";
@@ -44,6 +45,21 @@ const share = z
     prompts: z.array(prompt).min(1).max(2000),
     combos: z.array(combo).max(500),
     shortcuts: refs,
+    // 只允许所选模板的最小关联信息，引用包内键，禁止注入整套本机组织或任务来源。
+    stages: z
+      .array(
+        z
+          .object({
+            flowId: localId.max(120),
+            flow: itemName,
+            id: localId.max(120),
+            name: itemName,
+            ref: key,
+          })
+          .strict(),
+      )
+      .max(2000)
+      .optional(),
   })
   .strict();
 const stored = snapshotSchema.shape;
@@ -52,6 +68,9 @@ const backup = z
     ...head,
     type: z.literal("backup"),
     created: z.string().datetime(),
+    // 1.0.0 个人备份没有本机组织配置。导入旧文件时沿用接收设备配置，
+    // 由 librarySchema 按分类名称迁移备份中的模板，避免覆盖本机流程和阶段。
+    organization: stored.organization.optional(),
     prompts: z.array(promptSchema.extend({ id: localId }).strict()),
     combos: z.array(
       comboSchema.extend({ id: localId, ids: localRefs.min(1) }).strict(),
@@ -165,6 +184,7 @@ export function parsePackage(raw: string): Share | Backup {
     const valid = new Set(keys);
     for (const c of pack.combos) unique(c.refs, valid);
     unique(pack.shortcuts, valid);
+    if (pack.stages) unique(pack.stages.map((s) => s.id));
   } else {
     const ids = pack.prompts.map((p) => p.id);
     unique(ids);
@@ -237,7 +257,11 @@ export function sourceOf(item: { source?: string; id: string }) {
   return localSource("agent-tips:local-source:" + item.id);
 }
 /** 按库中实际顺序选取定义，组合与追问独立保留各自的引用顺序。 */
-export function buildShare(data: Library, selection: Selection): Share {
+export function buildShare(
+  data: Library,
+  selection: Selection,
+  includeStages = false,
+): Share {
   const combos = data.combos.filter((c) => selection.combos.includes(c.id));
   const shortcuts = data.shortcutIds.filter((i) =>
     selection.shortcuts.includes(i),
@@ -265,6 +289,8 @@ export function buildShare(data: Library, selection: Selection): Share {
       name: p.name,
       body: p.body,
       category: p.category,
+      categoryId: p.categoryId,
+      constraint: p.constraint,
       role: roleOf(p),
       source: sourceOf(p),
     })),
@@ -275,6 +301,31 @@ export function buildShare(data: Library, selection: Selection): Share {
       refs: c.ids.map(ref),
     })),
     shortcuts: shortcuts.map(ref),
+    ...(includeStages
+      ? {
+          stages: data.organization.flows
+            .filter((f) => f.enabled && !f.deleted)
+            .flatMap((f) =>
+              data.organization.stages.flatMap((s) =>
+                s.flowId === f.id &&
+                s.enabled &&
+                !s.deleted &&
+                s.promptId &&
+                ids.has(s.promptId)
+                  ? [
+                      {
+                        flowId: f.id,
+                        flow: f.name,
+                        id: s.id,
+                        name: s.name,
+                        ref: ref(s.promptId),
+                      },
+                    ]
+                  : [],
+              ),
+            ),
+        }
+      : {}),
   };
 }
 /**
@@ -297,6 +348,7 @@ export function buildBackup(
     version: 1,
     type: "backup",
     created: new Date().toISOString(),
+    organization: data.organization,
     prompts: data.prompts,
     combos: data.combos,
     shortcutIds: data.shortcutIds,
@@ -330,7 +382,8 @@ export function restoredLibrary(data: Library, pack: Backup): Library {
   );
   return librarySchema.parse({
     ...data,
-    catalogVersion: 2,
+    catalogVersion: 3,
+    organization: pack.organization ?? data.organization,
     prompts: pack.prompts,
     combos: pack.combos,
     shortcutIds: pack.shortcutIds,
@@ -455,6 +508,7 @@ export function sharedPrompt(p: Share["prompts"][number], id: string): Prompt {
     id,
     name: p.name,
     category: p.category,
+    constraint: p.constraint ?? p.category === "规范",
     body: p.body,
     role: p.role,
     star: false,

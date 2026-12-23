@@ -3,7 +3,7 @@
  * @author ahui
  */
 import { roleOf } from "./workflow";
-import { issueKind, linkKey, type Library, type Prompt } from "./prompts";
+import { issueKind, hasTaskLink, type Library, type Prompt } from "./prompts";
 import { recommend, type Ticket, type Kind } from "./zentao";
 /** 将已有组合与单模板放入同一菜单。纯约束组合可叠加在本类型的默认主模板后。 */
 function scenarios(data: Library, kind: Kind, chosen: Prompt[]) {
@@ -16,9 +16,7 @@ function scenarios(data: Library, kind: Kind, chosen: Prompt[]) {
     data.prompts.find(
       (p) => roleOf(p) === (kind === "task" ? "general" : "generalFix"),
     );
-  const custom = data.prompts.filter(
-    (p) => !issueKind(p) && p.category !== "规范",
-  );
+  const custom = data.prompts.filter((p) => !issueKind(p) && !p.constraint);
   const options = [...templates, ...custom].map((p) => ({
     key: "p:" + p.id,
     name: p.name,
@@ -28,7 +26,7 @@ function scenarios(data: Library, kind: Kind, chosen: Prompt[]) {
     const prompts = c.ids.map((id) => data.prompts.find((p) => p.id === id)!);
     if (!prompts.every(valid)) return [];
     const ids =
-      primary && prompts.every((p) => p.category === "规范")
+      primary && prompts.every((p) => p.constraint)
         ? [primary.id, ...c.ids]
         : c.ids;
     return [{ key: "c:" + c.id, name: "组合 · " + c.name, ids }];
@@ -53,7 +51,7 @@ export function resolveScenario(
   const match = recommend(items, data.integration.rules);
   const options = scenarios(data, kind, chosen);
   const get = (key: string) => options.find((o) => o.key === key);
-  const current = chosen.some((p) => p.body.includes(linkKey) || issueKind(p))
+  const current = chosen.some((p) => hasTaskLink(p.body) || issueKind(p))
     ? get("current")
     : undefined;
   const fallback = (id: string) =>

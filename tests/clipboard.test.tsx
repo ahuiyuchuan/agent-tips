@@ -184,6 +184,33 @@ it("工单标题已变更，右键复制编号及标题不再回退到旧正文"
   expect(toast.error).not.toHaveBeenCalled();
 });
 
+it("点击工单标题之外的行区域只切换选择，不打开详情", () => {
+  const toggle = vi.fn();
+  render(
+    <TooltipProvider>
+      <TicketRow
+        ticket={ticket}
+        generation={1}
+        checked={false}
+        disabled={false}
+        toggle={toggle}
+        run={vi.fn()}
+        hint={() => "复制"}
+      />
+    </TooltipProvider>,
+  );
+  const row = screen.getByRole("row");
+  fireEvent.click(row);
+  expect(toggle).toHaveBeenCalledWith(true);
+  expect(invoke).not.toHaveBeenCalledWith("open_link", expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: /在浏览器打开/ }));
+  expect(invoke).toHaveBeenCalledWith("open_link", {
+    target: "task",
+    id: 123,
+    generation: 1,
+  });
+});
+
 it.each([false, true])(
   "移除工单行后，迟到的成功不能冒充当前页面的结果（已选列表 %s）",
   async (list) => {

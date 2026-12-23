@@ -10,6 +10,7 @@ import {
   type Combo,
   type Prompt,
 } from "./prompts";
+import { available } from "./organization";
 import { flows, roleOf, type Role } from "./workflow";
 import { sourceOf, sharedPrompt, type Share } from "./packages";
 
@@ -55,7 +56,10 @@ export function promptDetail(prompt: Prompt): string {
 const sameOrder = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, i) => b[i] === id);
 const sameMeaning = (a: Prompt, b: Prompt) =>
-  a.body === b.body && a.category === b.category && roleOf(a) === roleOf(b);
+  a.body === b.body &&
+  a.category === b.category &&
+  a.constraint === b.constraint &&
+  roleOf(a) === roleOf(b);
 const copyName = (name: string, used: Set<string>) => {
   let next = name;
   for (let i = 1; used.has(next); i++) {
@@ -74,6 +78,7 @@ const copyName = (name: string, used: Set<string>) => {
  * @param pin 是否按来源相对顺序追加追问。
  * @param active 当前工作台中实际使用的提示词 ID。
  * @param targets 仅供在线库传入已核实来源和稳定 ID 的本地目标，外部分享包不能指定。
+ * @param assignments 接收方显式选择的分类、流程和空阶段，包内字段不能指定覆盖策略。
  * @returns 可预览的行、引用映射、完整快照和不可提交原因。
  */
 export function importPlan(
@@ -83,6 +88,7 @@ export function importPlan(
   pin = true,
   active: string[] = [],
   targets?: ReadonlyMap<string, string>,
+  assignments: Record<string, string> = {},
 ) {
   const rows: PlanRow[] = [],
     mapping = new Map<string, string>();
@@ -92,6 +98,18 @@ export function importPlan(
     usedComboNames = new Set(combos.map((c) => c.name));
   const reserved = new Set<string>();
   const issues: string[] = [];
+  const config = structuredClone(data.organization);
+  const reports: {
+    key: string;
+    label: string;
+    value: string;
+    options: [string, string][];
+  }[] = [];
+  const notices: string[] = [];
+  const sameName = (a: string, b: string) =>
+    a.toLowerCase() === b.toLowerCase();
+  const fallback = config.categories.find((c) => c.id === config.fallbackId)!;
+  const categories = config.categories.filter(available);
   const impact = (id: string, type: "提示词" | "组合") => {
     const linked =
       type === "提示词"
@@ -240,6 +258,50 @@ export function importPlan(
   }
   for (const p of pack.prompts) {
     const incoming = sharedPrompt(p, crypto.randomUUID());
+    const byName = categories.find((c) => sameName(c.name, p.category));
+    const byId = config.categories.find((c) => c.id === p.categoryId);
+    const key = "category:" + p.key;
+    // 新包优先核对 ID 和名称。在线目录及旧包没有本机 ID，按名称建议映射；停用或已删除项不自动复活。
+    const conflict = !!(
+      (byId && byId !== byName) ||
+      (p.categoryId && byName && byId !== byName) ||
+      (!byName && config.categories.some((c) => sameName(c.name, p.category)))
+    );
+    const create = !byName && !conflict;
+    let selected = byName;
+    if (!targets && (conflict || (!byId && p.categoryId) || create)) {
+      const value = assignments[key] ?? (create ? "new:" + p.category : "");
+      reports.push({
+        key,
+        label:
+          p.name +
+          " · " +
+          p.category +
+          (conflict ? "（分类 ID 或名称冲突）" : "（本机缺少此分类）"),
+        value,
+        options: [
+          ...(create
+            ? [
+                ["new:" + p.category, "新增「" + p.category + "」"] as [
+                  string,
+                  string,
+                ],
+              ]
+            : []),
+          ...categories.map((c) => [c.id, c.name] as [string, string]),
+        ],
+      });
+      selected = categories.find((c) => c.id === value);
+    } else if (targets && conflict) selected = fallback;
+    if (selected) {
+      incoming.categoryId = selected.id;
+      incoming.category = selected.name;
+    } else if (!targets && conflict) {
+      incoming.categoryId = undefined;
+      issues.push("请为「" + p.name + "」明确选择目标分类。");
+    } else if (!targets && create)
+      // 旧分享包没有分类 ID 时，为接收方新建的分类分配本机稳定 ID。
+      incoming.categoryId = p.categoryId ?? crypto.randomUUID();
     const target = resolve(
       "提示词",
       p.key,
@@ -250,7 +312,26 @@ export function importPlan(
       (a, b) => a.body === b.body,
       promptDetail(incoming),
     );
-    if (target) mapping.set(p.key, target);
+    if (target) {
+      mapping.set(p.key, target);
+      if (!selected && incoming.categoryId && target === incoming.id) {
+        const id = incoming.categoryId;
+        if (config.categories.some((c) => c.id === id))
+          incoming.categoryId = undefined;
+        else
+          config.categories.push({
+            id,
+            name: incoming.category,
+            enabled: true,
+          });
+        const row = prompts.find((p) => p.id === target)!;
+        row.categoryId = incoming.categoryId;
+      }
+      if (reports.some((r) => r.key === key))
+        notices.push(
+          p.name + " → " + prompts.find((item) => item.id === target)!.category,
+        );
+    }
   }
   const definitions = new Map(pack.prompts.map((p) => [p.key, p.name]));
   const sameCombo = (a: Combo, b: Combo) => sameOrder(a.ids, b.ids);
@@ -293,7 +374,98 @@ export function importPlan(
     ? pack.shortcuts.flatMap((k) => mapping.get(k) ?? [])
     : [];
   const shortcutIds = [...new Set([...data.shortcutIds, ...shortcuts])];
-  const changedRules = withCombos({ ...data, prompts, shortcutIds }, combos);
+  // 只有勾选携带的阶段才参与映射，任何冲突都不能覆盖接收方原有绑定。
+  for (const step of pack.stages ?? []) {
+    const promptId = mapping.get(step.ref);
+    const label = step.flow + " / " + step.name;
+    if (!promptId) {
+      notices.push(label + " · 缺少提示词，未关联");
+      continue;
+    }
+    const fkey = "flow:" + step.flowId;
+    const local = data.organization.flows.find((f) => f.id === step.flowId);
+    const compatible = local && available(local) && local.name === step.flow;
+    const create =
+      !local &&
+      !data.organization.flows.some(
+        (f) => !f.deleted && sameName(f.name, step.flow),
+      );
+    const fid = assignments[fkey] ?? (compatible ? step.flowId : "");
+    if (!compatible && !reports.some((r) => r.key === fkey))
+      reports.push({
+        key: fkey,
+        label: step.flow + "（流程缺失、停用或重名）",
+        value: fid,
+        options: [
+          ["", "未关联"],
+          ...(create
+            ? [["new:" + step.flowId, "新增流程"] as [string, string]]
+            : []),
+          ...config.flows
+            .filter(available)
+            .map((f) => [f.id, f.name] as [string, string]),
+        ],
+      });
+    const flowId = create && fid === "new:" + step.flowId ? step.flowId : fid;
+    if (
+      create &&
+      flowId === step.flowId &&
+      !config.flows.some((f) => f.id === flowId)
+    )
+      config.flows.push({ id: flowId, name: step.flow, enabled: true });
+    if (!config.flows.some((f) => available(f) && f.id === flowId)) {
+      notices.push(label + " · 未关联流程");
+      continue;
+    }
+    const bound = config.stages.find((s) => s.id === step.id);
+    if (
+      bound &&
+      available(bound) &&
+      bound.flowId === flowId &&
+      bound.name === step.name &&
+      bound.promptId === promptId
+    )
+      continue;
+    const skey = "step:" + step.id;
+    const options = config.stages.filter(
+      (s) => s.flowId === flowId && available(s) && !s.promptId,
+    );
+    const canAdd = !config.stages.some(
+      (s) => s.flowId === flowId && !s.deleted && sameName(s.name, step.name),
+    );
+    const value = assignments[skey] ?? "";
+    reports.push({
+      key: skey,
+      label: label + "（阶段缺失或关联冲突）",
+      value,
+      options: [
+        ["", "未关联"],
+        ...(canAdd ? [["+", "新增阶段"] as [string, string]] : []),
+        ...options.map((s) => [s.id, s.name] as [string, string]),
+      ],
+    });
+    const chosen = options.find((s) => s.id === value);
+    if (chosen) {
+      chosen.promptId = promptId;
+      delete chosen.role;
+    } else if (value === "+" && canAdd)
+      config.stages.push({
+        id: bound ? crypto.randomUUID() : step.id,
+        flowId,
+        name: step.name,
+        enabled: true,
+        promptId,
+      });
+    else {
+      notices.push(label + " · 未关联阶段");
+      continue;
+    }
+    notices.push(label + " · 已关联" + (chosen ? "到 " + chosen.name : ""));
+  }
+  const changedRules = withCombos(
+    { ...data, organization: config, prompts, shortcutIds },
+    combos,
+  );
   const next = librarySchema.parse(changedRules);
   const added = rows.filter(
     (r) => r.decision === "new" || r.decision === "both",
@@ -308,7 +480,11 @@ export function importPlan(
     added,
     overwritten,
     shortcutCount,
-    changed: !!(added + overwritten + shortcutCount),
+    reports,
+    notices,
+    changed:
+      !!(added + overwritten + shortcutCount) ||
+      JSON.stringify(config) !== JSON.stringify(data.organization),
     cleaned: changedRules.integration !== data.integration,
   };
 }

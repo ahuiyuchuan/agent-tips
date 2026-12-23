@@ -61,6 +61,56 @@ const blank = () =>
   });
 
 describe("Agent Tips 分享与备份格式", () => {
+  it("自定义分类随模板、快捷追问分享和个人备份往返，保留名称不能冒充分类", () => {
+    const source = library();
+    source.prompts[0].category = "性能调优";
+    delete source.prompts[0].categoryId;
+    const share = parsePackage(
+      encodePackage(
+        buildShare(source, { prompts: [], combos: [], shortcuts: ["main"] }),
+      ),
+    );
+    if (share.type !== "share") throw Error("期望分享包");
+    expect(share.prompts[0].category).toBe("性能调优");
+    const backup = parsePackage(encodePackage(buildBackup(source)));
+    if (backup.type !== "backup") throw Error("期望个人备份");
+    expect(restoredLibrary(defaults, backup).prompts[0].category).toBe(
+      "性能调优",
+    );
+    for (const category of [
+      "",
+      "  ",
+      "全部",
+      "收藏",
+      "快捷追问",
+      "甲".repeat(25),
+    ]) {
+      source.prompts[0].category = category;
+      expect(librarySchema.safeParse(source).success).toBe(false);
+    }
+  });
+  it("旧分享包缺少分类 ID 时仍能创建本机分类并关联新模板", () => {
+    const source = library();
+    source.prompts[0].category = "性能调优";
+    delete source.prompts[0].categoryId;
+    const pack = buildShare(source, {
+      prompts: ["main"],
+      combos: [],
+      shortcuts: [],
+    });
+
+    const plan = importPlan(blank(), pack);
+    const imported = plan.next.prompts.find(
+      (item) => item.name === "开发模板",
+    )!;
+    const category = plan.next.organization.categories.find(
+      (item) => item.name === "性能调优",
+    );
+
+    expect(category).toBeDefined();
+    expect(imported.categoryId).toBe(category?.id);
+    expect(plan.issues).toEqual([]);
+  });
   it("旧备份恢复到精简新库后保留用户修改、组合依赖及自定义追问顺序", () => {
     const previous = librarySchema.parse(initialSnapshot);
     const project = previous.prompts.find((p) => p.id === "project")!;
@@ -73,6 +123,50 @@ describe("Agent Tips 分享与备份格式", () => {
     expect(restored.combos).toEqual(previous.combos);
     expect(restored.shortcutIds).toEqual(previous.shortcutIds);
     expect(defaults.prompts).toHaveLength(17);
+  });
+  it("继续导入 1.0.0 个人备份并保留接收设备的分类、流程和阶段配置", () => {
+    const source = library();
+    const custom = {
+      id: "local:性能调优",
+      name: "性能调优",
+      enabled: true,
+    };
+    const customFlow = {
+      id: "local:补充验证",
+      name: "补充验证",
+      enabled: true,
+    };
+    const customStage = {
+      id: "local:补充验证:检查",
+      flowId: customFlow.id,
+      name: "检查",
+      enabled: true,
+      promptId: "main",
+    };
+    const current = librarySchema.parse({
+      ...source,
+      organization: {
+        ...source.organization,
+        categories: [...source.organization.categories, custom],
+        flows: [...source.organization.flows, customFlow],
+        stages: [...source.organization.stages, customStage],
+      },
+    });
+    const old = buildBackup(source) as unknown as Record<string, unknown>;
+    delete old.organization;
+    old.prompts = (old.prompts as Record<string, unknown>[]).map(
+      ({ categoryId: _categoryId, constraint: _constraint, ...prompt }) =>
+        prompt,
+    );
+    const pack = parsePackage(JSON.stringify(old));
+    if (pack.type !== "backup") throw Error("期望个人备份");
+
+    const restored = restoredLibrary(current, pack);
+
+    expect(restored.organization.categories).toContainEqual(custom);
+    expect(restored.organization.flows).toEqual(current.organization.flows);
+    expect(restored.organization.stages).toEqual(current.organization.stages);
+    expect(restored.prompts[0].categoryId).toBe("category:需求");
   });
   it("组合分享包含所有依赖，保持共享引用、排列和变量正文", () => {
     const source = library();

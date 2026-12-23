@@ -2,6 +2,7 @@
  * 单条场景预览只接收当前记录，不读取工作台变量或面板的批量说明。
  * @author ahui
  */
+import { NoteField } from "../References";
 import { useUnsaved } from "../../hooks/useUnsaved";
 import { useState } from "react";
 import { Copy } from "lucide-react";
@@ -147,13 +148,11 @@ export function TicketPrompt({
             />
           </>
         )}
-        <textarea
-          className="field mt-3"
-          aria-label="本条补充说明"
+        <NoteField
+          label="本条补充说明"
           placeholder="本条补充说明（选填）"
           value={note}
-          rows={2}
-          onChange={(e) => setNote(e.target.value)}
+          change={setNote}
         />
         {action !== "note" && option && (
           <div className="shortcut-preview">

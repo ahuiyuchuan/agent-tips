@@ -79,6 +79,55 @@ html[data-window-hidden] :is(.animate-spin, .animate-pulse) {
   background: var(--bg-subtle);
   color: var(--text-2);
 }
+.whats-new-content {
+  display: grid;
+  gap: 12px;
+  max-height: min(62vh, 560px);
+  padding-right: 4px;
+}
+.whats-new-version {
+  min-width: 0;
+}
+.whats-new-version-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.whats-new-release-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.whats-new-release-heading .mini {
+  flex: 0 0 auto;
+  gap: 4px;
+  color: var(--text-2);
+}
+.whats-new-release-heading .mini:hover {
+  color: var(--action-text);
+}
+.whats-new-release-heading .mini svg.lucide {
+  width: 13px;
+  height: 13px;
+}
+.whats-new-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.whats-new-list li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  min-width: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .recovery-screen {
   height: 100dvh;
   display: flex;

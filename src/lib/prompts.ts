@@ -4,10 +4,42 @@
  * @author ahui
  */
 import { roles, roleOf } from "./workflow";
+import { isMaterialField } from "./material-fields";
 import { references as fileReferences, pathsIn } from "./references";
 import { z } from "zod";
 import integration from "../data/integration.json";
-export const categories = ["需求", "Bug", "文档", "复核", "规范"] as const;
+import {
+  available,
+  builtinCategories,
+  categorySchema,
+  organizationSchema,
+  organize,
+  type Organization,
+} from "./organization";
+export { categorySchema };
+/** 新选择只展示启用项。独立试填页未传入主库时仍可显示已有分类。 */
+export function localCategories(
+  prompts: readonly Prompt[],
+  config?: Organization,
+): string[] {
+  if (!config)
+    return [
+      ...new Set([...builtinCategories, ...prompts.map((p) => p.category)]),
+    ];
+  const fallbackName = config.categories.find(
+    (category) => category.id === config.fallbackId,
+  )?.name;
+  const assigned = new Set(prompts.map((prompt) => prompt.categoryId));
+  return config.categories
+    .filter(
+      (category) =>
+        available(category) &&
+        (category.id !== config.fallbackId ||
+          assigned.has(category.id) ||
+          prompts.some((prompt) => prompt.category === fallbackName)),
+    )
+    .map((category) => category.name);
+}
 const label = z.string().trim().min(1).max(80);
 /** 只存不透明标识和比较基准。来源地址、访问令牌和缓存始终留在桌面服务中。 */
 const onlineLink = z
@@ -29,7 +61,9 @@ export const promptSchema = z.object({
   source: z.string().uuid().optional(),
   id: z.string().min(1),
   name: label,
-  category: z.enum(categories),
+  category: categorySchema,
+  categoryId: z.string().min(1).max(120).optional(),
+  constraint: z.boolean().optional(),
   // 代码和 Markdown 可以从缩进行开始，校验空白时保留用户输入的格式。
   body: z.string().refine((value) => !!value.trim()),
   star: z.boolean(),
@@ -69,7 +103,8 @@ export const workspaceDraftSchema = z.object({
   mode: z.enum(["all", "task", "bug"]),
   include: z.boolean(),
   notesOn: z.boolean(),
-  lastFlow: z.enum(["通用", "需求", "Bug", "文档"]),
+  lastFlow: z.string().min(1).max(120),
+  stageId: z.string().min(1).max(120).optional(),
   values: z.record(z.string()).default({}),
   override: z
     .object({
@@ -95,7 +130,10 @@ export const comboSchema = z.object({
 export const historyLimit = 40;
 export const snapshotSchema = z.object({
   version: z.literal(1),
-  catalogVersion: z.union([z.literal(1), z.literal(2)]).default(1),
+  catalogVersion: z
+    .union([z.literal(1), z.literal(2), z.literal(3)])
+    .default(1),
+  organization: organizationSchema.optional(),
   dismissStar: z.boolean().default(false),
   // 只允许非敏感偏好进入快照。规则中的组合 ID 在使用时重新解析，已删除的引用不生效。
   integration: z
@@ -104,6 +142,8 @@ export const snapshotSchema = z.object({
       server: z.string(),
       cache: z.boolean(),
       remember: z.boolean(),
+      // 仅保存系统凭据的随机绑定标识，避免账号切换时误用残留记录。
+      binding: z.string().uuid().optional(),
       rules: z.array(
         z.object({
           match: z.string(),
@@ -127,7 +167,7 @@ export const snapshotSchema = z.object({
       ),
     })
     .default(integration),
-  // 应用内双击 Shift，全局需同时按住 Ctrl。读取旧快照只继承桌面开关，忽略旧组合键配置。
+  // 仅保留应用内双击 Shift。旧版本的桌面快捷键字段只按兼容数据读取，不再作为设置项或监听条件。
   globalSearch: z
     .object({ enabled: z.boolean().default(true) })
     .default({ enabled: true }),
@@ -191,6 +231,7 @@ export const librarySchema = snapshotSchema
     const ids = new Set(data.prompts.map((p) => p.id));
     return {
       ...data,
+      ...organize(data.prompts, data.organization),
       shortcutIds: [...new Set(data.shortcutIds)].filter((id) => ids.has(id)),
     };
   });
@@ -201,6 +242,13 @@ export type Combo = z.infer<typeof comboSchema>;
 /** 两个保留字段由工作台和追问共用，补充需求始终选填。 */
 export const linkKey = "禅道链接";
 export const notesKey = "补充需求";
+/** 任务链接为新模板使用的通用键。保留旧草稿的内部键，共用同一输入及去重规则。 */
+export function hasTaskLink(body: string) {
+  const paths = fileReferences(body);
+  return Array.from(
+    body.matchAll(/\{\{[ \t]*(?:任务链接|禅道链接)[ \t]*\??[ \t]*\}\}/g),
+  ).some((m) => !paths.some((r) => r.start <= m.index && m.index < r.end));
+}
 
 /** 最终正文由模板生成过程直接标出来源，区间使用 UTF-16 半开索引。 */
 export type PreviewSourceSegment = {
@@ -277,13 +325,21 @@ export function compose(
   const fields = new Set<string>();
   const mandatory = new Set<string>();
   const value = (name: string) =>
-    Object.hasOwn(values, name) && values[name].trim() ? values[name] : "";
+    Object.hasOwn(values, name) && values[name].trim()
+      ? values[name]
+      : name === linkKey &&
+          Object.hasOwn(values, "任务链接") &&
+          values["任务链接"].trim()
+        ? values["任务链接"]
+        : "";
   let usesNotes = false,
     noted = false,
     linked = false;
-  const sections: PreviewChunk[][] = Array.from(
+  const uniquePrompts = Array.from(
     new Map(prompts.map((p) => [p.id, p])).values(),
-  ).map((p, promptIndex) => {
+  );
+  const noteLabel = "任务说明";
+  const sections: PreviewChunk[][] = uniquePrompts.map((p, promptIndex) => {
     const paths = fileReferences(p.body);
     // 单行可选项缺省时连同标签和换行移除。模板静态文字与填写值分开累积，
     // 避免裁掉粘贴代码的首尾换行，或把工单标题、路径及输入中的花括号再次当作变量。
@@ -309,7 +365,8 @@ export function compose(
       const at = match.index + start;
       if (paths.some((r) => r.start <= at && r.end > at)) continue;
       const key = (line ?? inline).trim();
-      const name = key.replace(/\?$/, "").trim();
+      const variable = key.replace(/\?$/, "").trim();
+      const name = variable === "任务链接" ? linkKey : variable;
       if (!name) continue;
       const optional =
         key.endsWith("?") ||
@@ -331,29 +388,37 @@ export function compose(
         continue;
       }
       let prefix = "";
+      let templatePrefix = raw.slice(0, start);
       let fillChunks: PreviewChunk[] = [
         {
           text: input,
           kind: "variable",
-          label:
-            (/路径|目录|资料/.test(name) ? "参考资料 · " : "模板变量 · ") +
-            name,
+          label: (isMaterialField(name) ? "参考资料 · " : "模板变量 · ") + name,
           promptId: p.id,
         },
       ];
       if (name === notesKey) {
         noted = true;
-        if (!line || raw.trimStart().startsWith("{{"))
-          prefix = ["general", "generalFix", "generalReview"].includes(
-            roleOf(p) ?? "",
-          )
-            ? "需求 / 问题描述：\n"
-            : "补充需求：\n";
+        // 工作台字段与生成正文共用一个标签，旧模板写入的行内标题也统一到此处。
+        templatePrefix = "";
+        prefix = noteLabel + "：\n";
+        // 跨模板已有段落分隔。只补足本模板紧邻工单后的空行，保留用户已有的换行和缩进。
+        const previous = parts.at(-1)?.kind;
+        if (
+          (previous === "ticket-link" || previous === "ticket-note") &&
+          !tail.trim()
+        ) {
+          const breaks = tail.match(/\r?\n/g) ?? [];
+          const newline =
+            breaks[0] ?? (p.body.includes("\r\n") ? "\r\n" : "\n");
+          if (breaks.length < 2)
+            tail = newline.repeat(2 - breaks.length) + tail;
+        }
         fillChunks = [
           {
             text: input,
             kind: "input",
-            label: fields.has(linkKey) ? "补充说明" : "需求 / 问题描述",
+            label: noteLabel,
             promptId: p.id,
           },
         ];
@@ -373,16 +438,13 @@ export function compose(
                 {
                   text: content,
                   kind: "ticket-link",
-                  label: "禅道工单链接",
+                  label: "任务链接",
                   promptId: p.id,
                 },
               ];
       }
       // 自动生成的说明前缀属于模板，输入区间只覆盖用户原文，方便选区复制和重复变量定位。
-      parts.push(
-        staticChunk(tail + raw.slice(0, start) + prefix),
-        ...fillChunks,
-      );
+      parts.push(staticChunk(tail + templatePrefix + prefix), ...fillChunks);
       tail = raw.slice(end);
     }
     parts.push(staticChunk(tail + p.body.slice(cursor)));
@@ -398,12 +460,12 @@ export function compose(
   if (!noted && notes)
     sections.splice(1, 0, [
       {
-        text: prompts.length ? "需求 / 问题描述：\n" + notes : notes,
+        text: prompts.length ? noteLabel + "：\n" + notes : notes,
         kind: "input",
         standalone: "input",
         // 有模板时正文已有说明标题，避免再展示一遍。
-        section: prompts.length ? undefined : "需求 / 问题描述",
-        label: "需求 / 问题描述",
+        section: prompts.length ? undefined : noteLabel,
+        label: noteLabel,
       },
     ]);
   const visibleSections = sections.filter((section) =>
@@ -453,7 +515,7 @@ export function compose(
   if (fields.has(linkKey) && !links && value(linkKey))
     errors.push("链接不能为空");
   if (links && links.split("\n").some((url) => !validUrl(url)))
-    errors.push("禅道链接请每行填写一个完整的 HTTP(S) 地址");
+    errors.push("任务链接请每行填写一个完整的 HTTP(S) 地址");
   if (
     (kinds.includes("Bug") && prompts.some((p) => issueKind(p) === "task")) ||
     (kinds.includes("需求") && prompts.some((p) => issueKind(p) === "bug"))
@@ -507,7 +569,7 @@ export function compose(
  * 防止远端前后缀拼接出新的本机路径。手改预览丢失区间后，调用方不再从成文反推来源。
  * @param result 当前生成器输出，正文和 UTF-16 区间必须出自同一次生成。
  * @param local 本地库的 ID 索引，不含临时目录快照。
- * @returns 按首次出现去重的路径，供复制前一次批量核实。未知来源、工单和在线静态文字均跳过。
+ * @returns 按首次出现去重的路径，供复制前一次批量核实。未知来源、工单标题、工单链接和在线静态文字均跳过。
  */
 export function localReferencePaths(
   result: Pick<ReturnType<typeof compose>, "text" | "segments">,
@@ -518,6 +580,7 @@ export function localReferencePaths(
     const p = segment.promptId ? local.get(segment.promptId) : undefined;
     if (
       segment.kind !== "input" &&
+      segment.kind !== "ticket-note" &&
       segment.kind !== "variable" &&
       !(
         (segment.kind === "prompt" || segment.kind === "extra") &&
@@ -652,6 +715,15 @@ export function restoreRemovedPrompt(
     prompts,
     combos,
     shortcutIds,
+    organization: {
+      ...current.organization,
+      stages: current.organization.stages.map((s) => {
+        const old = before.organization.stages.find((row) => row.id === s.id);
+        return !s.promptId && old?.promptId === id && !s.deleted
+          ? { ...s, promptId: id }
+          : s;
+      }),
+    },
     integration: { ...current.integration, rules },
     previousPrompts: [
       ...current.previousPrompts.filter((entry) => entry.prompt.id !== id),
@@ -735,13 +807,56 @@ export function withCombos(data: Library, combos: Combo[]): Library {
   return { ...data, combos, integration };
 }
 
+/** 删除模板时为每个受影响的保存点保留独立快照。独立 ID 避免同名种子恢复后替换旧正文。 */
+export function snapshotDraft<
+  T extends {
+    ids: string[];
+    snapshots?: Prompt[];
+    batch?: WorkspaceDraft["batch"];
+  },
+>(draft: T, prompt: Prompt, snapshot: Prompt): T {
+  const affected = [...draft.ids, ...(draft.batch?.secondary ?? [])].includes(
+    prompt.id,
+  );
+  if (!affected) return draft;
+  const remap = (key: string) => (key === prompt.id ? snapshot.id : key);
+  return {
+    ...draft,
+    ids: draft.ids.map(remap),
+    snapshots: [
+      ...(draft.snapshots ?? []).filter((p) => p.id !== prompt.id),
+      snapshot,
+    ],
+    ...(draft.batch
+      ? {
+          batch: {
+            ...draft.batch,
+            secondary: draft.batch.secondary.map(remap),
+          },
+        }
+      : {}),
+  };
+}
+
 /**
  * 删除提示词及关联引用，剩余片段仍按原顺序使用。空组合会同时移除。
  * @param data 已校验的当前库。
  * @param id 待删除的唯一标识。
- * @returns 保存前的新快照，不会更改原对象或历史。
+ * @param snapshot 可选的工作台临时副本，保存点与当前窗口共用相同 ID。
+ * @returns 保存前的新快照，保留历史原文。
  */
-export function removePrompt(data: Library, id: string): Library {
+export function removePrompt(
+  data: Library,
+  id: string,
+  snapshot?: Prompt,
+): Library {
+  const p = data.prompts.find((item) => item.id === id);
+  if (!p) return data;
+  const copy = snapshot ?? {
+    ...p,
+    id: "temp-" + crypto.randomUUID(),
+    role: roleOf(p),
+  };
   const combos = data.combos
     .map((c) =>
       c.ids.includes(id) ? { ...c, ids: c.ids.filter((i) => i !== id) } : c,
@@ -750,9 +865,23 @@ export function removePrompt(data: Library, id: string): Library {
   return withCombos(
     {
       ...data,
-      previousPrompts: data.previousPrompts.filter(
-        (entry) => entry.prompt.id !== id,
+      organization: {
+        ...data.organization,
+        stages: data.organization.stages.map((s) =>
+          s.promptId === id ? { ...s, promptId: null } : s,
+        ),
+      },
+      savedWorkspace:
+        data.savedWorkspace && snapshotDraft(data.savedWorkspace, p, copy),
+      workspaceDrafts: data.workspaceDrafts.map((d) =>
+        snapshotDraft(d, p, copy),
       ),
+      history: data.history.map((h) =>
+        h.draft && h.draft.ids.includes(id)
+          ? { ...h, draft: snapshotDraft(h.draft, p, copy) }
+          : h,
+      ),
+      previousPrompts: data.previousPrompts,
       shortcutIds: setShortcut(data.shortcutIds, id, false),
       prompts: data.prompts.filter((p) => p.id !== id),
     },

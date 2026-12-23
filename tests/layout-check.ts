@@ -2,7 +2,11 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { defaults } from "../src/data/defaults";
 Object.assign(globalThis, { isTauri: true });
-const server = "https://example.invalid";
+// HTTP 样例只切换模拟配置，用于核对已授权恢复、未连接和风险提示的布局。
+const scenario = new URLSearchParams(location.search);
+const server = scenario.has("http")
+  ? "http://example.invalid:83/zentao"
+  : "https://example.invalid";
 const data = {
   ...defaults,
   theme: "light",
@@ -41,7 +45,9 @@ const rows = (kind: string, n: number) =>
     title:
       idx === 0
         ? "【布局样例】中文{{字段}} $& 验证长标题与截断 · ".repeat(9)
-        : "合成记录 " + (n - idx),
+        : idx === 2
+          ? "LongTicketTitleWithoutSpaces".repeat(12)
+          : "合成记录 " + (n - idx),
     status: kind === "task" ? "doing" : "active",
     priority: "1",
     project: "项目名称".repeat(12),
@@ -109,6 +115,8 @@ mockIPC(
       content = args.content;
       return ++revision;
     }
+    if (cmd === "zen_login" && args.input.restore && scenario.has("offline"))
+      throw "禅道服务暂时不可用，请稍后重试";
     if (cmd === "zen_login")
       return { generation: 1, name: "布局验证", account: "demo", server };
     if (cmd === "zen_list")

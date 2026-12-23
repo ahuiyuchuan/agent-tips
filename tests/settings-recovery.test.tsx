@@ -63,31 +63,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("统一搜索显示固定的双击 Shift，开关只修改桌面偏好并区分失败和关闭状态", () => {
+it("统一搜索文案使用双击 Shift，Esc 和 Ctrl 逗号仍由默认快捷键处理", () => {
   const view = render(<View tab="通用" />);
   const row = screen.getByText("统一搜索").closest(".setting-row")!;
-  expect(row.textContent).toContain("应用内双击 Shift");
-  expect(row.textContent).toContain("全局按住 Ctrl 再双击 Shift");
-  const toggle = screen.getByRole("switch", { name: "启用桌面全局搜索" });
-  expect(row.contains(toggle)).toBe(true);
+  expect(row.textContent).toContain("双击 Shift");
+  expect(row.textContent).not.toContain("全局按住 Ctrl 再双击 Alt");
+  expect(screen.queryByRole("switch", { name: "启用桌面全局搜索" })).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByText(/Ctrl\s*\+\s*K/)).toBeNull();
-  fireEvent.click(toggle);
-  expect(save).toHaveBeenCalledWith({
-    ...defaults,
-    globalSearch: { enabled: false },
-  });
   view.rerender(<View tab="通用" shortcutStatus="failed" />);
-  expect(screen.getByRole("status").textContent).toContain("启用失败");
-  expect(screen.getByRole("status").classList.contains("danger")).toBe(true);
-  view.rerender(<View tab="通用" shortcutStatus="off" busy />);
-  expect(screen.getByRole("status").textContent).toContain("仅在应用内生效");
-  expect(toggle.hasAttribute("disabled")).toBe(true);
+  expect(
+    screen.getByText("统一搜索").closest(".setting-row")?.textContent,
+  ).toContain("双击 Shift");
 });
 
 it.each([
-  ["恢复默认设置", "settings", "自定义来源、禅道连接和项目规则保持不变"],
-  ["恢复内置提示词库", "builtins", "已修改的内置内容会保留副本"],
+  ["恢复默认设置", "settings", "自定义来源、任务来源和项目规则保持不变"],
+  ["恢复内置提示词库", "builtins", "保留已有正文、名称、排序和关联"],
   ["恢复出厂设置", "factory", "保留 Windows 凭据和自动备份"],
 ] as const)(
   "%s 必须先确认范围，取消恢复焦点，明确确认才交给工作台",
@@ -223,6 +215,6 @@ it("恢复内置模板时，项目规则映射跟随最新快照，未保存的�
   expect(blocked()).toBe("false");
   rerender(<View tab="项目规则" data={next} />);
   expect(screen.getByDisplayValue(rule.name)).toBeTruthy();
-  rerender(<View tab="禅道连接" data={next} />);
+  rerender(<View tab="任务来源" data={next} />);
   expect(blocked()).toBe("true");
 });

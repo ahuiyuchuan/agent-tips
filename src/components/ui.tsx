@@ -3,6 +3,7 @@
  * @author ahui
  */
 import { HoverTip } from "./ui/HoverTip";
+import { HelpTip } from "./ui/HelpTip";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
@@ -55,7 +56,9 @@ export function FieldLabel({
 
 /** 按业务分类显示统一图标，文字标题独立呈现，避免只通过颜色传递信息。 */
 export function Glyph({ category }: { category: Prompt["category"] }) {
-  const Icon = icons[category];
+  const Icon = Object.hasOwn(icons, category)
+    ? icons[category as keyof typeof icons]
+    : FileText;
   return (
     <span className="glyph" data-type={category}>
       <Icon size={17} />
@@ -99,6 +102,7 @@ export function Modal({
   locked = false,
   dismissOnOutsideClick = true,
   onEscapeKeyDown,
+  titleHelp,
 }: {
   title: string;
   close: () => void;
@@ -110,6 +114,8 @@ export function Modal({
   dismissOnOutsideClick?: boolean;
   /** 仅最上层弹窗处理，允许列表工具栏等在退出前先取消筛选。 */
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  /** 标题旁的业务说明。只在需要解释当前弹窗职责时提供，复用统一问号组件。 */
+  titleHelp?: { title: string; children: string; side?: "right" | "bottom" };
 }) {
   const restoreFocus = useDialogReturnFocus();
   return (
@@ -177,13 +183,20 @@ export function Modal({
           className={"modal " + (wide ? "wide" : "")}
         >
           <div className="flex items-center justify-between mb-4">
-            <Dialog.Title
-              data-dialog-title
-              tabIndex={-1}
-              className="text-section font-semibold outline-none"
-            >
-              {title}
-            </Dialog.Title>
+            <div className="flex items-center gap-1 min-w-0">
+              <Dialog.Title
+                data-dialog-title
+                tabIndex={-1}
+                className="text-section font-semibold outline-none"
+              >
+                {title}
+              </Dialog.Title>
+              {titleHelp && (
+                <HelpTip title={titleHelp.title} side={titleHelp.side}>
+                  {titleHelp.children}
+                </HelpTip>
+              )}
+            </div>
             <HoverTip content="关闭">
               <Dialog.Close
                 className="icon"

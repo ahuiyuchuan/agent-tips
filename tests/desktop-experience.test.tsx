@@ -67,6 +67,7 @@ afterEach(async () => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   ipc.mockReset().mockResolvedValue(true);
   await resetInterface();
   localStorage.clear();
@@ -93,9 +94,6 @@ it("等主库就绪后延迟一秒，严格模式、手动接管及重复点击�
     result.current.checkWithFeedback();
   });
   expect(result.current.manual).toBe(true);
-  act(() => {
-    result.current.setAuto(false);
-  });
   await act(async () => request.resolve(newer));
   expect(result.current.release).toEqual(newer);
   expect(ipc.mock.calls).toEqual([["check_update"]]);
@@ -104,7 +102,7 @@ it("等主库就绪后延迟一秒，严格模式、手动接管及重复点击�
 });
 
 it.each(["false", "broken"])(
-  "偏好为 %s，启动与重复切页都不联网，手动检查仍有结果",
+  "旧的启动检查偏好为 %s 时仍按固定默认行为检查，手动检查仍有结果",
   async (flag) => {
     vi.useFakeTimers();
     localStorage.setItem("agent-tips.update.on-start", flag);
@@ -116,41 +114,35 @@ it.each(["false", "broken"])(
     rerender(false);
     rerender(true);
     await act(() => vi.runAllTimersAsync());
-    expect(ipc).not.toHaveBeenCalled();
+    expect(ipc).toHaveBeenCalledWith("check_update");
     await act(() => result.current.check());
     expect(result.current.release).toBeNull();
   },
 );
 
-it.each(["关闭", "恢复"])(
-  "%s不接纳旧响应，随后手动检查等待旧请求结束再单独执行",
-  async (mode) => {
-    vi.useFakeTimers();
-    const request = pending(),
-      next = pending();
-    ipc.mockReturnValueOnce(request.promise).mockReturnValueOnce(next.promise);
-    const { result } = renderHook(() => useUpdates(true));
-    await act(() => vi.advanceTimersByTimeAsync(1001));
-    act(() => {
-      if (mode === "恢复") result.current.reset();
-      else result.current.setAuto(false);
-    });
-    expect(result.current.busy).toBe(false);
-    act(() => {
-      void result.current.check();
-      void result.current.check();
-    });
-    expect(ipc).toHaveBeenCalledTimes(1);
-    await act(async () => request.resolve(newer));
-    expect(result.current.release).toBeUndefined();
-    expect(ipc).toHaveBeenCalledTimes(2);
-    await act(async () => next.resolve(null));
-    expect(result.current.release).toBeNull();
-    expect(result.current.busy).toBe(false);
-  },
-);
+it("重置不接纳旧响应，随后手动检查等待旧请求结束再单独执行", async () => {
+  vi.useFakeTimers();
+  const request = pending(),
+    next = pending();
+  ipc.mockReturnValueOnce(request.promise).mockReturnValueOnce(next.promise);
+  const { result } = renderHook(() => useUpdates(true));
+  await act(() => vi.advanceTimersByTimeAsync(1001));
+  act(() => result.current.reset());
+  expect(result.current.busy).toBe(false);
+  act(() => {
+    void result.current.check();
+    void result.current.check();
+  });
+  expect(ipc).toHaveBeenCalledTimes(1);
+  await act(async () => request.resolve(newer));
+  expect(result.current.release).toBeUndefined();
+  expect(ipc).toHaveBeenCalledTimes(2);
+  await act(async () => next.resolve(null));
+  expect(result.current.release).toBeNull();
+  expect(result.current.busy).toBe(false);
+});
 
-it("启动失败只提醒一次，可静音和恢复。手动失败保留上次有效版本且不泄露异常", async () => {
+it("启动失败显示提醒，手动失败保留上次有效版本且不泄露异常", async () => {
   vi.useFakeTimers();
   ipc
     .mockRejectedValueOnce("请求超时")
@@ -161,12 +153,6 @@ it("启动失败只提醒一次，可静音和恢复。手动失败保留上次�
   rerender();
   await act(() => vi.runAllTimersAsync());
   expect(toast.warning).toHaveBeenCalledTimes(1);
-  const action = vi.mocked(toast.warning).mock.calls[0][1]?.action;
-  if (!action || typeof action !== "object" || !("onClick" in action))
-    throw Error("缺少静音操作");
-  render(<button onClick={action.onClick}>{action.label}</button>);
-  fireEvent.click(screen.getByText("关闭此类提醒"));
-  expect(result.current.muted).toBe(true);
   await act(() => result.current.check());
   await act(() => result.current.check());
   expect(result.current.release).toEqual(newer);
@@ -175,11 +161,8 @@ it("启动失败只提醒一次，可静音和恢复。手动失败保留上次�
   ipc.mockRejectedValueOnce("GitHub 限制访问");
   const second = renderHook(() => useUpdates(true));
   await act(() => vi.runAllTimersAsync());
-  expect(toast.warning).toHaveBeenCalledTimes(1);
+  expect(toast.warning).toHaveBeenCalledTimes(2);
   expect(second.result.current.error).toContain("限制访问");
-  act(() => {
-    second.result.current.setMuted(false);
-  });
   expect(second.result.current.muted).toBe(false);
 });
 
@@ -192,22 +175,34 @@ it("没有可信旧版本只建立起点，降级、预发布或没有变化时�
     expect(since("0.2.0", value)).toEqual({ mark: null, entries: [] });
   expect(since(version, "0.3.0")).toEqual({ mark: null, entries: [] });
   expect(since(version, version)).toEqual({ mark: null, entries: [] });
+  expect(since("1.0.0", "1.1.0", true)).toEqual({
+    mark: null,
+    entries: [],
+  });
 });
 
 it.each(["0.1.0", "0.2.0", "0.3.0"])(
   "设备已读 %s，跨版本升级只展示正式发布的内容",
   (seen) => {
-    expect(version).toBe("1.0.0");
+    expect(version).toBe("1.1.0");
     const result = since(seen, version);
     expect(result.mark).toBe(version);
-    expect(result.entries.map((entry) => entry.version)).toEqual(["1.0.0"]);
+    expect(result.entries.map((entry) => entry.version)).toEqual([
+      "1.0.0",
+      "1.1.0",
+    ]);
   },
 );
 
-it("初次打开仅在本机记下当前版本，不弹升级介绍也不请求网络", () => {
+it("初次正式启动仅记下当前版本，不弹升级介绍也不请求网络", async () => {
+  vi.stubEnv("DEV", false);
+  vi.stubEnv("VITE_TEST_PACKAGE", "false");
+  vi.resetModules();
+  const { WhatsNewDialog: ProductionWhatsNewDialog } =
+    await import("../src/components/WhatsNewDialog");
   render(
     <TooltipProvider>
-      <WhatsNewDialog />
+      <ProductionWhatsNewDialog />
     </TooltipProvider>,
   );
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -245,13 +240,18 @@ it("已读记录无法保存时可离线回看首发内容，点击完整更新�
 });
 
 it("升级介绍等待关键弹窗关闭，同版本重启不重复展示", async () => {
+  vi.stubEnv("DEV", false);
+  vi.stubEnv("VITE_TEST_PACKAGE", "false");
+  vi.resetModules();
+  const { WhatsNewDialog: ProductionWhatsNewDialog } =
+    await import("../src/components/WhatsNewDialog");
   localStorage.setItem("agent-tips.whats-new.seen", "0.1.0");
   const alert = document.createElement("div");
   alert.setAttribute("role", "alertdialog");
   document.body.append(alert);
   const dialog = (
     <TooltipProvider>
-      <WhatsNewDialog />
+      <ProductionWhatsNewDialog />
     </TooltipProvider>
   );
   const first = render(dialog);

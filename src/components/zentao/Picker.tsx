@@ -2,6 +2,7 @@
  * 两个入口共享同一选择区。列表只查询服务端指定的下一页，筛选与排序限定在已加载记录。
  * @author ahui
  */
+import { NoteField } from "../References";
 import { Checkbox } from "../ui/checkbox";
 import { isPassivePreview } from "../Composer";
 import { BatchPreview } from "./BatchPreview";
@@ -78,7 +79,7 @@ export function Picker({
   copy,
 }: Props) {
   const { kind, setKind, selected, setSelected, session, data: list } = z;
-  const { query, filter, recentOnly } = z.views[kind];
+  const { query, filter } = z.views[kind];
   const {
     sort,
     showSelected: show,
@@ -114,7 +115,7 @@ export function Picker({
   // 切换类型或从浮层展开后按各自的滚动位置复原。搜索和筛选从首条结果开始。
   useLayoutEffect(() => {
     if (viewport.current) viewport.current.scrollTop = z.scrolls.current[kind];
-  }, [kind, term, filter, recentOnly, sort]);
+  }, [kind, term, filter, sort]);
   const rows: Ticket[] = useMemo(
     () =>
       (kind === "task" ? list?.tasks : list?.bugs)?.map((t) => ({
@@ -126,21 +127,18 @@ export function Picker({
   const total = kind === "task" ? list?.task_total : list?.bug_total;
   const value = (t: Ticket, k: keyof typeof labels) =>
     k === "project" ? project(t) : k === "status" ? statusLabel(t) : t[k];
-  const recent = z.recent.filter((t) => t.kind === kind);
-  const found = (recentOnly ? recent : rows)
+  const found = rows
     .filter(
       (t) =>
         ("#" + t.id + " " + t.title).toLowerCase().includes(term) &&
         fields.every((k) => !filter[k] || filter[k] === value(t, k)),
     )
     .sort((a, b) =>
-      recentOnly
-        ? 0
-        : sort === "priority"
-          ? Number(a.priority || 99) - Number(b.priority || 99)
-          : sort === "deadline"
-            ? (a.deadline || "~").localeCompare(b.deadline || "~")
-            : b.id - a.id,
+      sort === "priority"
+        ? Number(a.priority || 99) - Number(b.priority || 99)
+        : sort === "deadline"
+          ? (a.deadline || "~").localeCompare(b.deadline || "~")
+          : b.id - a.id,
     );
   const eligible = found.filter((t) => !t.warning);
   const checked = new Set(selected.map((t) => t.link));
@@ -252,7 +250,7 @@ export function Picker({
             : z.error || "连接禅道后，可选择指派给你的任务和 Bug。"}
         </p>
         <button className="btn primary mx-auto mt-4" onClick={settings}>
-          前往禅道连接
+          前往任务来源
         </button>
       </div>
     );
@@ -261,7 +259,7 @@ export function Picker({
       {pending && (
         <Modal title="移除已填写的选择？" close={() => setPending(undefined)}>
           <p className="muted mb-4">
-            所移除工单的单项说明将一同清除。取消全部时也会清除本批说明，工作台不受影响。
+            所移除工单的本条补充说明将一同清除。取消全部时也会清除本批补充说明，工作台不受影响。
           </p>
           <div className="buttons">
             <button
@@ -372,7 +370,6 @@ export function Picker({
         <Select
           label="排序"
           value={sort}
-          disabled={recentOnly}
           onChange={(v) => {
             z.setSort(v as Sort);
             z.scrolls.current[kind] = 0;
@@ -405,22 +402,11 @@ export function Picker({
           {all ? "取消全选当前显示" : "全选当前显示"} ({eligible.length})
         </label>
         <span>
-          {recentOnly
-            ? "最近使用 " + recent.length + " 条"
-            : "仅筛选已加载 " + rows.length + " / " + (total ?? "—") + " 条"}
+          仅筛选已加载 {rows.length} / {total ?? "—"} 条
         </span>
-        {(!!recent.length || recentOnly) && (
-          <button
-            className="mini accent"
-            aria-pressed={recentOnly}
-            onClick={() => updateView({ recentOnly: !recentOnly })}
-          >
-            {recentOnly ? "返回全部" : "最近使用"}
-          </button>
-        )}
         {(query || Object.values(filter).some(Boolean)) && (
           <button
-            className="mini"
+            className="btn"
             onClick={() => updateView({ query: "", filter: empty })}
           >
             重置筛选
@@ -469,7 +455,7 @@ export function Picker({
                   : "已加载范围内没有匹配项"}
           </div>
         )}
-        {!recentOnly && list && rows.length < (total ?? 0) && (
+        {list && rows.length < (total ?? 0) && (
           <button
             disabled={stale}
             className="btn mx-auto my-2"
@@ -481,14 +467,14 @@ export function Picker({
       </div>
       {!!selected.length && (
         <div className="zen-actions">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <HoverTip
               content={
                 show ? "收起已选工单" : "展开已选工单，调整顺序和单项说明"
               }
             >
               <button
-                className="mini"
+                className="btn"
                 aria-expanded={show}
                 onClick={() => setShow(!show)}
               >
@@ -497,7 +483,7 @@ export function Picker({
               </button>
             </HoverTip>
             <button
-              className="mini"
+              className="btn"
               onClick={() => {
                 change([]);
               }}
@@ -564,19 +550,18 @@ export function Picker({
               </div>
             ))}
             {(show || z.supplement) && (
-              <textarea
-                className="field"
-                rows={2}
+              <NoteField
+                label="本批补充说明"
                 placeholder="本批补充说明（选填）"
                 value={z.supplement}
-                onChange={(e) => z.setSupplement(e.target.value)}
+                change={z.setSupplement}
               />
             )}
           </div>
           <div className="buttons">
             {!show && !z.supplement && (
               <button
-                className="mini mr-auto"
+                className="btn mr-auto"
                 onClick={() => {
                   setShow(true);
                   requestAnimationFrame(() =>
@@ -587,7 +572,7 @@ export function Picker({
                 }}
               >
                 <MessageSquarePlus />
-                补充说明
+                本批补充说明
               </button>
             )}
             <HoverTip content="保留工作台内容，在预览末尾追加编号、标题、链接和单项说明">

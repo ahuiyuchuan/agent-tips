@@ -77,16 +77,24 @@ import {
 } from "lucide-react";
 import { loadLibrary, saveLibrary, resetLibrary } from "./lib/api";
 import { recordCopy } from "./lib/fragmentSearch";
-import { roleOf, flows, flowFor, switchStage, type Flow } from "./lib/workflow";
+import { OrganizationDialog } from "./components/OrganizationDialog";
+import {
+  activeStage,
+  available as enabledItem,
+  stageTarget,
+  type Stage,
+} from "./lib/organization";
+import { roleOf, switchStage } from "./lib/workflow";
 import {
   compose,
-  categories,
+  localCategories,
   notesKey,
   linkKey,
   issueKind,
   normalizeLinks,
   localReferencePaths,
   removePrompt,
+  snapshotDraft,
   setShortcut,
   withCombos,
   starredFirst,
@@ -357,7 +365,9 @@ function Workspace({
   // 类型来自实际工单。删除最后一个 Bug 模板后保留分组，等待显式补选。
   const mixed = !!batch && new Set(batch.items.map((t) => t.kind)).size === 2;
   const ids = mixed && mode === "bug" ? batch!.secondary : mainIds;
-  const [lastFlow, setLastFlow] = useState<Flow>("通用");
+  const [lastFlow, setLastFlow] = useState("通用");
+  const [stageId, setStageId] = useState<string>();
+  const [manager, setManager] = useState<"categories" | "flows">();
   const [searchFocus, setSearchFocus] = useState<number>();
   const [fillFocus, setFillFocus] = useState<number>();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -405,17 +415,65 @@ function Workspace({
     directory.localById.has(id) || !!draft.snapshots?.some((p) => p.id === id);
   const role = (id: string) =>
     roleOf(workspace.prompts.find((p) => p.id === id));
-  const stage = (r: string) =>
-    data.prompts.find((p) => p.id === r) ??
-    data.prompts.find((p) => roleOf(p) === r);
-  const currentFlow = flowFor(role(ids[0]), lastFlow);
   const available = (id: string) => workspace.prompts.some((p) => p.id === id);
-  const starters = (Object.keys(flows) as Flow[]).filter((key) =>
-    flows[key].some(([id]) => id !== "commit" && !!stage(id)),
-  );
-  const flow = starters.includes(currentFlow)
-    ? currentFlow
-    : (starters[0] ?? currentFlow);
+  const config = data.organization;
+  const primaryPrompt = workspace.prompts.find((p) => p.id === ids[0]);
+  const choices = (key: string) =>
+    config.stages.filter(
+      (s) =>
+        s.flowId === key &&
+        enabledItem(s) &&
+        s.promptId &&
+        directory.localById.has(s.promptId),
+    );
+  // 流程管理中的所有启用流程都应能在工作台选择。没有阶段的流程仍可作为
+  // 当前配置入口，用户可以随后进入管理流程补充阶段，不因空关联被静默隐藏。
+  const availableFlows = config.flows.filter(enabledItem);
+  // 空流程沿用工作台原文，草稿仅记录流程 ID。恢复时也不能按旧主提示词跳回其他流程。
+  const emptyFlow =
+    !stageId &&
+    availableFlows.some((f) => f.id === lastFlow) &&
+    !choices(lastFlow).length;
+  const current = emptyFlow
+    ? undefined
+    : activeStage(config, primaryPrompt, lastFlow, stageId);
+  const currentFlow = config.flows.find((f) => f.id === current?.flowId);
+  const flow =
+    currentFlow && enabledItem(currentFlow)
+      ? currentFlow.id
+      : // 删除或迁移后的临时快照没有阶段关联，但仍应保留流程入口，
+        // 让用户可以直接选择现有阶段完成迁移，不必先清空工作台。
+        availableFlows.some((f) => f.id === lastFlow)
+        ? lastFlow
+        : "";
+  const flowStatus = currentFlow?.deleted
+    ? "当前流程已删除"
+    : current?.deleted
+      ? "当前阶段已删除"
+      : currentFlow && !currentFlow.enabled
+        ? "当前流程已停用"
+        : current && !current.enabled
+          ? "当前阶段已停用"
+          : primaryPrompt && !current && !emptyFlow
+            ? stageId
+              ? "未关联阶段"
+              : "自定义提示词"
+            : "";
+  // 显式选择在确认换版后才提交。普通模板只有确切匹配才显示阶段，共用提示词可延续上次选择。
+  const rememberStage = (id: string, selected?: Stage) => {
+    const next =
+      selected ??
+      activeStage(
+        config,
+        workspace.prompts.find((p) => p.id === id),
+        lastFlow,
+      );
+    setStageId(next?.id);
+    setLastFlow(next?.flowId ?? "通用");
+  };
+  const initialCategory = (name: string) =>
+    config.categories.find((c) => c.id === "category:" + name && enabledItem(c))
+      ?.name ?? config.categories.find((c) => c.id === config.fallbackId)!.name;
   // 只在提示词库发生变化时解析快捷条目，避免每次输入都重复解析整组长模板。
   const shortcuts = useMemo(() => {
     const lookup = new Map(data.prompts.map((p) => [p.id, p]));
@@ -524,7 +582,7 @@ function Workspace({
         setEditor({
           id: "",
           name: "",
-          category: detail.shortcut ? "复核" : "规范",
+          category: initialCategory(detail.shortcut ? "复核" : "规范"),
           body: detail.text,
           star: false,
         });
@@ -536,7 +594,7 @@ function Workspace({
     return () => {
       window.removeEventListener("agent-tips:save-selection", saveSelection);
     };
-  }, [data.prompts, editor]);
+  }, [data.prompts, editor, config]);
 
   const hasCurrentDraft = () =>
     !!batch ||
@@ -553,7 +611,8 @@ function Workspace({
     mode,
     include,
     notesOn,
-    lastFlow,
+    lastFlow: current?.flowId ?? lastFlow,
+    stageId: current?.id ?? stageId,
     values,
     override,
     imported: Object.fromEntries(imported.current),
@@ -660,6 +719,7 @@ function Workspace({
     setInclude(!!restoredBatch && draft.include && !impact.missing.size);
     setNotesOn(draft.notesOn);
     setLastFlow(draft.lastFlow);
+    setStageId(draft.stageId);
     setValues(restoredValues);
     setOverride(restoredOverride);
     imported.current = sameAccount
@@ -707,6 +767,7 @@ function Workspace({
     imported.current.clear();
     setOverride(undefined);
     setLastFlow("通用");
+    setStageId(undefined);
     loadedDraft.current = undefined;
     setActiveDraftId(undefined);
     setActiveDraftName("新任务");
@@ -820,7 +881,7 @@ function Workspace({
     }
     return false;
   });
-  // 认证后异步读首屏，未授权、未启用或尚未主动恢复登录时不发请求。
+  // 认证后异步读首屏，未授权或未启用时不发请求；启用记忆时由连接钩子自动恢复。
   useEffect(() => {
     if (zen.session) void zen.load("enter");
   }, [zen.session?.generation]);
@@ -926,7 +987,7 @@ function Workspace({
     !settings,
   );
   const shortcutStatus = useSearchShortcut(
-    data.globalSearch.enabled,
+    true,
     () => !lock.current && !transferLock.current && !transferTools.drag,
     (focus) => {
       setSearchFocus(focus);
@@ -1095,9 +1156,8 @@ function Workspace({
         // 在真正复制时重新核实引用，覆盖编辑期间文件删除或移动的情况。
         if (!acceptedReferences) {
           // 纯文本副本、历史与手改正文不能重新解析路径。生成中的本地输入另行传入，不写入历史。
-          const paths = entry.passive
-            ? (localPaths ?? [])
-            : pathsIn(entry.text);
+          const paths =
+            localPaths ?? (entry.passive ? [] : pathsIn(entry.text));
           if (paths.length) {
             let reason = "";
             try {
@@ -1275,7 +1335,13 @@ function Workspace({
       return;
     }
     if (result.errors.length || result.missing.length) {
-      toast.error(result.errors[0] ?? "请填写" + result.missing.join("、"));
+      toast.error(
+        result.errors[0] ??
+          "请填写" +
+            result.missing
+              .map((k) => (k === linkKey ? "任务链接" : k))
+              .join("、"),
+      );
       const name = result.errors.length ? linkKey : result.missing[0];
       setInvalidField({ ids, name });
       document.getElementById("v-" + name)?.focus();
@@ -1296,7 +1362,7 @@ function Workspace({
                 Object.entries(values).filter(([k]) => used.has(k)),
               ),
             },
-        usedTickets.length ? () => zen.rememberUsed(usedTickets) : undefined,
+        undefined,
         remotePreview,
         undefined,
         // 临时手改没有可靠来源。普通和批量预览按实际输出统计，空片段、隐藏分组不计入。
@@ -1310,7 +1376,7 @@ function Workspace({
               ),
             ],
         !!override || passivePreview,
-        passivePreview && !override
+        !override && result.segments.length
           ? localReferencePaths(result, directory.localById)
           : undefined,
       );
@@ -1335,13 +1401,12 @@ function Workspace({
     else perform();
   };
   // 单条、批量与工作台共用生成器和成功回调。直接复制只用面板本次明确填写的内容。
-  const copyTickets: TicketCopy = (name, text, items, done, passive) =>
+  const copyTickets: TicketCopy = (name, text, _items, done, passive) =>
     copy(
       name,
       text,
       undefined,
       () => {
-        zen.rememberUsed(items);
         done?.();
       },
       true,
@@ -1390,7 +1455,6 @@ function Workspace({
       setPicking(false);
       done?.();
       setPage("快捷组合");
-      zen.rememberUsed(additions);
       toast.success(
         hidden
           ? "已关联，切换至合并预览可查看全部工单"
@@ -1540,9 +1604,8 @@ function Workspace({
       setNotesOn(true);
       setValues(nextValues);
       setIds(primary);
-      setLastFlow(flowFor(role(primary[0]), flow));
+      rememberStage(primary[0]);
       setPage("快捷组合");
-      zen.rememberUsed(incoming.items);
       if (rendered.errors.length || rendered.missing.length) {
         toast.info(
           rendered.errors[0] ?? "请填写" + rendered.missing.join("、"),
@@ -1677,7 +1740,7 @@ function Workspace({
   };
   const connect = () => {
     setPicking(false);
-    setSettings("禅道连接");
+    setSettings("任务来源");
   };
   const picker = (
     <Picker
@@ -1747,8 +1810,8 @@ function Workspace({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const selectIds = (next: string[]) => {
-    setLastFlow(flowFor(role(next[0]), flow));
+  const selectIds = (next: string[], selected?: Stage) => {
+    if (selected || next[0] !== ids[0]) rememberStage(next[0], selected);
     if (next[0] !== ids[0]) {
       const commitStage = role(next[0]) === "commit";
       setInclude(
@@ -1769,7 +1832,7 @@ function Workspace({
     setPage("快捷组合");
   };
   /** 侧栏、统一搜索和工作台使用同一套临时模板去重规则，确认换版前不改变当前选择。 */
-  const useIds = (next: string[], success?: string) => {
+  const useIds = (next: string[], success?: string, selected?: Stage) => {
     const unique = [...new Set(next)];
     const ordered = promptsById(workspace.prompts, unique);
     if (ordered.length !== unique.length)
@@ -1777,7 +1840,7 @@ function Workspace({
     const selection = reconcileSelection(ordered, ids, directory.localById);
     const apply = () => {
       setConfirm(undefined);
-      selectIds(selection.ids);
+      selectIds(selection.ids, selected);
       if (selection.versions) toast.success("已在原位置切换到本地版本");
       else if (selection.skipped) toast.info("已跳过重复的在线片段");
       else if (success) toast.success(success);
@@ -1902,7 +1965,7 @@ function Workspace({
       batch ? "将解除当前工单关联及单项备注，禅道面板勾选保留。" : "",
       override ? "将结束临时编辑，按新组合重新生成预览。" : "",
       retained[linkKey]?.trim()
-        ? "将继续使用手动填写的禅道链接，请核实对应任务。"
+        ? "将继续使用手动填写的任务链接，请核实对应任务。"
         : "",
       retained[notesKey]?.trim() && (!withNotes || !notesOn)
         ? "原说明将保留" +
@@ -1917,7 +1980,7 @@ function Workspace({
       imported.current.clear();
       setValues(retained);
       setOverride(undefined);
-      setLastFlow(flowFor(role(next[0]), flow));
+      rememberStage(next[0]);
       setNotesOn(withNotes);
       setPage("快捷组合");
       toast.success("已使用所选组合");
@@ -1942,7 +2005,6 @@ function Workspace({
       if (!imported.current.has(key))
         imported.current.set(key, values[key] ?? "");
     } else imported.current.delete(key);
-    if (invalidField?.name === key && value.trim()) setInvalidField(undefined);
     setValues((old) => ({ ...old, [key]: value }));
   };
   // 历史文本可原样重拷；继续编辑必须保留所有原引用，不能静默漏掉已删约束。
@@ -1965,13 +2027,7 @@ function Workspace({
           : ["general"];
       setTemporary(draft.snapshots ?? []);
       setIds(draft.ids);
-      setLastFlow(
-        flowFor(
-          roleOf(draft.snapshots?.find((p) => p.id === draft.ids[0])) ??
-            role(draft.ids[0]),
-          "通用",
-        ),
-      );
+      rememberStage(draft.ids[0]);
       setPage("快捷组合");
       setConfirm(undefined);
     };
@@ -2001,8 +2057,10 @@ function Workspace({
       name: "",
       body: "",
       category: shortcut
-        ? "复核"
-        : (categories.find((c) => c === libraryFilter) ?? "需求"),
+        ? initialCategory("复核")
+        : (localCategories(data.prompts, config).find(
+            (c) => c === libraryFilter,
+          ) ?? initialCategory("需求")),
       star: !shortcut && libraryFilter === "收藏",
     });
   };
@@ -2085,6 +2143,12 @@ function Workspace({
         setBatch((old) => old && { ...old, secondary: remap(old.secondary) });
         setTemporary((items) => items.filter((item) => item.id !== p.id));
       }
+      if (
+        page === "提示词库" &&
+        localCategories(data.prompts, config).includes(libraryFilter) &&
+        updated.category !== libraryFilter
+      )
+        setLibraryFilter(updated.category);
       closeEditor();
       const message = duplicate
         ? "已另存为独立提示词"
@@ -2182,7 +2246,13 @@ function Workspace({
       ? "相关项目规则中失效的默认组合将改为「不指定组合」。"
       : "";
   const remove = (p: Prompt) => {
-    const next = removePrompt(data, p.id);
+    const snapshot = {
+      ...p,
+      id: "temp-" + crypto.randomUUID(),
+      role: roleOf(p),
+    };
+    const next = removePrompt(data, p.id, snapshot);
+    const preserve = (id: string) => (id === p.id ? snapshot.id : id);
     const combos = data.combos.filter((c) => c.ids.includes(p.id));
     const primary = combos.filter((c) => c.ids[0] === p.id);
     const drafts = storedDrafts.filter(
@@ -2192,26 +2262,25 @@ function Workspace({
       position.startsWith("项目默认组合"),
     );
     const selectionBefore = [...mainIds];
-    const selectionAfter = mainIds.filter((id) => id !== p.id);
+    const selectionAfter = mainIds.map(preserve);
     const secondaryBefore = [...(batch?.secondary ?? [])];
-    const secondaryAfter = secondaryBefore.filter((id) => id !== p.id);
+    const secondaryAfter = secondaryBefore.map(preserve);
     const ticketLinks = batch?.items
       .map((ticket) => identity(ticket.link))
       .join("\0");
     setConfirm({
       title: "删除「" + p.name + "」？",
       detail: [
-        mainIds.includes(p.id) &&
-          "将从工作台当前组移除" +
-            (mainIds[0] === p.id ? "主提示词。" : "附加片段。"),
-        batch?.secondary.includes(p.id) &&
-          "将从 Bug 分组移除" +
-            (batch.secondary[0] === p.id ? "主提示词。" : "附加片段。"),
+        (mainIds.includes(p.id) || secondaryBefore.includes(p.id)) &&
+          "当前工作台将保留临时快照，仍可继续编辑。",
+        ...config.stages
+          .filter((s) => s.promptId === p.id && !s.deleted)
+          .map((s) => "解除阶段关联 · " + s.name),
         data.shortcutIds.includes(p.id) && "同时移出快捷追问。",
         drafts.length > 0 &&
           "影响 " +
             drafts.length +
-            " 份草稿，仍可恢复其余内容。" +
+            " 份草稿，按原文保留快照。" +
             drafts.map((d) => d.name).join("、"),
         combos.length > 0 &&
           "作为主提示词 " +
@@ -2231,9 +2300,7 @@ function Workspace({
               directory.localById.get(c.ids[1])?.name +
               "」。",
           ),
-        ((mainIds[0] === p.id && mainIds.length > 1) ||
-          (batch?.secondary[0] === p.id && batch.secondary.length > 1)) &&
-          "工作台对应组的首个附加片段将成为主提示词。",
+
         ...rules,
         ruleNotice(next),
         "复制历史原文保持不变。",
@@ -2242,23 +2309,22 @@ function Workspace({
         .join("\n"),
       action: "删除",
       run: () => {
-        const remaining = mainIds.filter((id) => id !== p.id);
         void commit(next, () => {
           setConfirm(undefined);
-          setIds(remaining);
-          if (ids[0] === p.id) {
-            setInclude(false);
-            setNotesOn(true);
+          if (mainIds.includes(p.id) || secondaryBefore.includes(p.id)) {
+            setTemporary((old) => [...old, snapshot]);
+            setIds(selectionAfter);
+            setBatch((old) => old && { ...old, secondary: secondaryAfter });
           }
-          setBatch(
-            (old) =>
-              old && {
-                ...old,
-                secondary: old.secondary.filter((id) => id !== p.id),
-              },
+          setSavedDrafts((list) =>
+            list.map((d) => snapshotDraft(d, p, snapshot)),
           );
+          setCheckpoint((d) => d && snapshotDraft(d, p, snapshot));
           toastWithUndo("已删除提示词「" + p.name + "」", () =>
             restoreLatest("prompt", data, p.id, () => {
+              setTemporary((old) =>
+                old.filter((item) => item.id !== snapshot.id),
+              );
               const current = activeSelection.current;
               if (
                 selectionBefore.includes(p.id) &&
@@ -2392,7 +2458,7 @@ function Workspace({
         setBatch((old) => old && { ...old, secondary: next });
       else setIds(next);
       if (!append || !chosen.length) {
-        setLastFlow(flowFor(roleOf(group[0]), flow));
+        rememberStage(group[0].id);
         if (!append) {
           if (!unchanged) {
             setNotesOn(roleOf(group[0]) !== "commit");
@@ -2940,22 +3006,6 @@ function Workspace({
         zen.setSort("id");
         // resetQueries 同步移除旧配置。重新读取仅访问本机，读取失败由来源管理提供重试。
         void client.resetQueries({ queryKey: settingsKey, exact: true });
-      } else {
-        setIds((old) => old.map(plan.prompt));
-        baseline.current = baseline.current.map(plan.prompt);
-        setBatch(
-          (old) => old && { ...old, secondary: old.secondary.map(plan.prompt) },
-        );
-        setSavedDrafts(plan.drafts);
-        // 关闭持久化时活动保存点只存在当前会话中，也需跟随被保留的模板副本。
-        if (!data.persistDrafts && checkpoint)
-          setCheckpoint(plan.remapDraft(checkpoint));
-        if (loadedDraft.current)
-          loadedDraft.current = plan.remapDraft(loadedDraft.current);
-        zen.setChoices({
-          task: plan.scenario(zen.choices.task),
-          bug: plan.scenario(zen.choices.bug),
-        });
       }
       restored(kind, saved.backupPath, warning);
       return saved.backupPath;
@@ -3111,7 +3161,7 @@ function Workspace({
             <div className="side-heading">
               <span className="mr-auto">常用组合</span>
               <HelpTip side="bottom" title="如何保存和使用常用组合">
-                在工作台点「保存组合」记录提示词和顺序，不包含本次填写的内容。点击组合名称即可套用，通过更多操作可追加或编辑。
+                在工作台点「保存为常用组合」记录提示词和顺序，不包含本次填写的内容。点击组合名称即可套用，通过更多操作可追加或编辑。
               </HelpTip>
               <IconButton
                 title="管理常用组合"
@@ -3359,7 +3409,7 @@ function Workspace({
                       disabled={!ids.length || busy}
                     >
                       <BookmarkPlus />
-                      保存组合
+                      保存为常用组合
                     </button>
                   </HoverTip>
                   <Actions
@@ -3408,7 +3458,7 @@ function Workspace({
                 </button>
               )}
               {page === "我的禅道" && (
-                <button className="btn" onClick={() => setSettings("禅道连接")}>
+                <button className="btn" onClick={() => setSettings("任务来源")}>
                   连接设置
                 </button>
               )}
@@ -3420,45 +3470,63 @@ function Workspace({
               </HoverTip>
             </WindowBar>
             {page === "我的禅道" && picker}
-            {page === "快捷组合" && starters.length > 0 && (
+            {page === "快捷组合" && (
               <div className="workflow">
                 <Select
                   label="任务类型"
                   value={flow}
-                  options={starters.map((key) => [
-                    key,
-                    key === "需求"
-                      ? "禅道需求"
-                      : key === "Bug"
-                        ? "禅道 Bug"
-                        : key === "通用"
-                          ? "通用"
-                          : "说明文档",
-                  ])}
+                  placeholder={flowStatus || "选择流程"}
+                  options={availableFlows.map((f) => [f.id, f.name])}
                   onChange={(value) => {
-                    const target = flows[value as Flow].find(
-                      ([id]) => !!stage(id),
-                    );
-                    if (target) useIds(switchStage(ids, stage(target[0])!.id));
+                    const step = choices(value)[0];
+                    const target = step && stageTarget(step, data.prompts);
+                    if (target) {
+                      useIds(switchStage(ids, target.id), undefined, step);
+                    } else {
+                      setLastFlow(value);
+                      setStageId(undefined);
+                    }
                   }}
                 />
-                <SegmentedControl
-                  label="使用阶段"
-                  value={role(ids[0])}
-                  items={flows[flow]
-                    .filter(([id]) => !!stage(id))
-                    .map(([value, label]) => ({ value, label }))}
-                  onValueChange={(id) =>
-                    useIds(switchStage(ids, stage(id)!.id))
-                  }
-                />
+                {!!flow && choices(flow).length > 0 && (
+                  <SegmentedControl
+                    label="使用阶段"
+                    value={current?.id ?? ""}
+                    items={choices(flow).map((s) => ({
+                      value: s.id,
+                      label: s.name,
+                    }))}
+                    onValueChange={(id) => {
+                      const step = choices(flow).find((s) => s.id === id);
+                      if (step && step.promptId)
+                        useIds(
+                          switchStage(ids, step.promptId),
+                          undefined,
+                          step,
+                        );
+                    }}
+                  />
+                )}
+                {flowStatus && (
+                  <span className="muted text-caption" role="status">
+                    {flowStatus}
+                  </span>
+                )}
                 <HelpTip title="怎样切换使用阶段">
-                  切换阶段只替换主提示词，附加片段和已填写的内容都会保留。开始独立任务时选择「新建草稿」。
+                  切换阶段只替换主提示词，附加片段和已填写的内容都会保留。新流程可在「管理流程」中添加阶段并关联提示词。开始独立任务时选择「新建草稿」。
                 </HelpTip>
+                <button
+                  className="btn ml-auto"
+                  type="button"
+                  onClick={() => setManager("flows")}
+                >
+                  管理流程
+                </button>
               </div>
             )}
             {page === "快捷组合" && (
               <Composer
+                organization={config}
                 key={ids[0]}
                 prompts={data.prompts}
                 history={data.history}
@@ -3581,6 +3649,9 @@ function Workspace({
                 }
               >
                 <LibraryView
+                  organization={config}
+                  create={() => create(libraryFilter === "快捷追问")}
+                  manage={() => setManager("categories")}
                   memory={libraryView}
                   visible={page === "提示词库" && !onlineActive}
                   onlineState={onlineState}
@@ -3790,8 +3861,32 @@ function Workspace({
           </div>
         </Modal>
       )}
+      {manager && (
+        <OrganizationDialog
+          data={data}
+          initial={manager}
+          active={[...mainIds, ...(batch?.secondary ?? [])]}
+          drafts={storedDrafts}
+          busy={busy}
+          close={() => setManager(undefined)}
+          save={(next) =>
+            commit(next, () => {
+              const old = config.categories.find(
+                (c) => !c.deleted && c.name === libraryFilter,
+              );
+              if (old)
+                setLibraryFilter(
+                  next.organization.categories.find(
+                    (c) => c.id === old.id && enabledItem(c),
+                  )?.name ?? "全部",
+                );
+            })
+          }
+        />
+      )}
       {editor && (
         <Editor
+          organization={config}
           allPrompts={data.prompts}
           initial={editor}
           transient={
@@ -3840,7 +3935,7 @@ function Workspace({
             setEditor({
               id: "",
               name: "",
-              category: "规范",
+              category: initialCategory("规范"),
               body,
               star: false,
             });
@@ -3870,6 +3965,7 @@ function Workspace({
                 setActiveDraftId(undefined);
                 setActiveDraftName("新任务");
                 setLastFlow("通用");
+                setStageId(undefined);
                 setInvalidField(undefined);
                 setDetail(undefined);
                 setRecovered(false);
@@ -4089,7 +4185,9 @@ function Workspace({
                 setEditor({
                   id: "",
                   name: "",
-                  category: duplicateSelection.shortcut ? "复核" : "规范",
+                  category: initialCategory(
+                    duplicateSelection.shortcut ? "复核" : "规范",
+                  ),
                   body: duplicateSelection.text,
                   star: false,
                 });

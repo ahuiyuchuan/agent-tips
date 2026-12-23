@@ -39,12 +39,12 @@ export function trayPreference(enabled?: boolean, factory = false) {
   return invoke<boolean>("tray_preference", { enabled, factory });
 }
 
-/** 默认恢复和出厂恢复都清理自启与托盘，只有出厂恢复清理窗口几何。各项独立尝试，部分失败必须报告。 */
+/** 默认恢复和出厂恢复都关闭自启并开启托盘，只有出厂恢复清理窗口几何。各项独立尝试，部分失败必须报告。 */
 export async function resetWindowPreferences(factory: boolean) {
   if (!isTauri()) return;
   const results = await Promise.allSettled([
     autoLaunch(false),
-    trayPreference(false, factory),
+    trayPreference(true, factory),
   ]);
   const failures = results.filter((result) => result.status === "rejected");
   if (failures.length)

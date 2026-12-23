@@ -10,9 +10,9 @@ import {
   type Library,
   type WorkspaceDraft,
 } from "./prompts";
-import { roleOf } from "./workflow";
+import type { ConfigItem } from "./organization";
 
-/** settings 仅恢复偏好，builtins 补齐并还原内置项，只有 factory 重建全部业务数据。 */
+/** settings 仅恢复偏好，builtins 仅补齐缺失的内置项，只有 factory 重建全部业务数据。 */
 export type ResetKind = "settings" | "builtins" | "factory";
 
 /** 用户确认重置或双库恢复时的保护副本另存当前会话，不含账号口令或令牌。即时和定期备份不接收此对象。 */
@@ -39,18 +39,83 @@ export function checkedSession(session: ResetSession) {
   return result.data;
 }
 
-// 避免保留副本与恢复项重名。截断采用与库校验一致的 UTF-16 长度，不能把表情截成半个字符。
-function preserveName(name: string, reserved: Set<string>, used: Set<string>) {
-  if (!reserved.has(name)) return name;
-  let next = name;
-  for (let i = 1; used.has(next); i++) {
-    const suffix = i === 1 ? "（保留）" : "（保留 " + i + "）";
-    next =
-      name.slice(0, 80 - suffix.length).replace(/[\uD800-\uDBFF]$/, "") +
-      suffix;
+/** 补缺前按 ID 比对，在同一作用域避开重名。所有后缀只加在本次补入的内容上。 */
+export function fillMissing(current: Library) {
+  const additions: string[] = [],
+    conflicts: string[] = [];
+  function merge<
+    T extends Pick<ConfigItem, "id" | "name"> & {
+      deleted?: boolean;
+      flowId?: string;
+    },
+  >(list: T[], seeds: T[], limit: number, kind: string) {
+    const rows = [...list];
+    for (const seed of seeds) {
+      const index = rows.findIndex((r) => r.id === seed.id);
+      const old = rows[index];
+      if (old && !old.deleted) continue;
+      const item = { ...(old ?? seed) };
+      delete item.deleted;
+      if (old && "enabled" in item) item.enabled = true;
+      const name = item.name;
+      for (
+        let i = 1;
+        rows.some(
+          (r) =>
+            !r.deleted &&
+            r.flowId === item.flowId &&
+            r.name.toLowerCase() === item.name.toLowerCase(),
+        );
+        i++
+      ) {
+        const suffix = i === 1 ? "（内置）" : "（内置 " + i + "）";
+        item.name =
+          name.slice(0, limit - suffix.length).replace(/[\uD800-\uDBFF]$/, "") +
+          suffix;
+      }
+      if (name !== item.name)
+        conflicts.push(
+          kind + "「" + name + "」同名，补入为「" + item.name + "」",
+        );
+      additions.push(kind + " · " + item.name);
+      if (old) rows[index] = item;
+      else rows.push(item);
+    }
+    return rows;
   }
-  used.add(next);
-  return next;
+  const prompts = merge(current.prompts, defaults.prompts, 80, "提示词");
+  const combos = merge(current.combos, defaults.combos, 80, "组合");
+  const original = current.organization,
+    seed = defaults.organization;
+  const categories = merge(original.categories, seed.categories, 24, "分类");
+  const flows = merge(original.flows, seed.flows, 24, "流程");
+  const stages = merge(original.stages, seed.stages, 24, "阶段").map((s) => {
+    // 仅在原种子模板刚被补齐且用户没有主动改绑时恢复关联。
+    if (
+      !s.promptId &&
+      s.role &&
+      !current.prompts.some((p) => p.id === s.role) &&
+      prompts.some((p) => p.id === s.role)
+    )
+      return { ...s, promptId: s.role };
+    return s;
+  });
+  const shortcuts = defaults.shortcutIds.filter(
+    (id) => !current.shortcutIds.includes(id),
+  );
+  additions.push(
+    ...shortcuts.map(
+      (id) => "快捷追问 · " + prompts.find((p) => p.id === id)!.name,
+    ),
+  );
+  const data = librarySchema.parse({
+    ...current,
+    prompts,
+    combos,
+    shortcutIds: [...current.shortcutIds, ...shortcuts],
+    organization: { ...original, categories, flows, stages },
+  });
+  return { data, additions, conflicts };
 }
 
 /**
@@ -59,7 +124,7 @@ function preserveName(name: string, reserved: Set<string>, used: Set<string>) {
  * @param kind 本次明确确认的恢复范围。
  * @param drafts 当前窗口暂存的草稿。恢复偏好重新开启保存时需要一并接回。
  * @param savedWorkspace 最近一次保存的工作台，默认取本机版本。恢复偏好时也接回仅本次会话的保存点。
- * @returns 完整数据、副本引用映射和暂存草稿。仅在存储成功后应用这些映射。
+ * @returns 完整数据与暂存草稿。已有 ID 和引用不需要重写。
  * @throws 数据结构或组合依赖无效时抛出校验错误，原快照不变。
  */
 export function planReset(
@@ -69,22 +134,7 @@ export function planReset(
   savedWorkspace = current.savedWorkspace,
 ) {
   const base = librarySchema.parse(defaults);
-  const promptIds = new Map<string, string>();
-  const comboIds = new Map<string, string>();
-  const prompt = (id: string) => promptIds.get(id) ?? id;
-  const combo = (id: string) => comboIds.get(id) ?? id;
-  const remapDraft = (d: WorkspaceDraft): WorkspaceDraft => ({
-    ...d,
-    ids: d.ids.map(prompt),
-    batch: d.batch && { ...d.batch, secondary: d.batch.secondary.map(prompt) },
-  });
-  const scenario = (key: string) => {
-    if (key.startsWith("p:")) return "p:" + prompt(key.slice(2));
-    if (key.startsWith("c:")) return "c:" + combo(key.slice(2));
-    return key;
-  };
-  if (kind === "factory")
-    return { data: base, prompt, scenario, remapDraft, drafts: [] };
+  if (kind === "factory") return { data: base, drafts: [] };
   if (kind === "settings") {
     const data = librarySchema.parse({
       ...current,
@@ -96,98 +146,8 @@ export function planReset(
       workspaceDrafts: drafts,
       savedWorkspace,
     });
-    return { data, prompt, scenario, remapDraft, drafts };
+    return { data, drafts };
   }
 
-  const builtinPrompts = new Map(base.prompts.map((p) => [p.id, p]));
-  const promptNames = new Set(base.prompts.map((p) => p.name));
-  const usedPrompts = new Set([
-    ...promptNames,
-    ...current.prompts.map((p) => p.name),
-  ]);
-  for (const item of current.prompts) {
-    const original = builtinPrompts.get(item.id);
-    // 单独变更收藏不生成新内容。正文、用途、来源或安全属性不同，都不能当作原模板覆盖。
-    if (
-      original &&
-      item.name === original.name &&
-      item.category === original.category &&
-      item.body === original.body &&
-      roleOf(item) === roleOf(original) &&
-      !item.online &&
-      !item.source &&
-      !item.passive
-    )
-      continue;
-    if (original) promptIds.set(item.id, crypto.randomUUID());
-    base.prompts.push({
-      ...item,
-      id: prompt(item.id),
-      role: original ? roleOf(item) : item.role,
-      name: preserveName(item.name, promptNames, usedPrompts),
-    });
-  }
-  const builtinCombos = new Map(base.combos.map((c) => [c.id, c]));
-  const comboNames = new Set(base.combos.map((c) => c.name));
-  const usedCombos = new Set([
-    ...comboNames,
-    ...current.combos.map((c) => c.name),
-  ]);
-  for (const item of current.combos) {
-    const original = builtinCombos.get(item.id);
-    const ids = item.ids.map(prompt);
-    // 组合自身未编辑但某个依赖变成保留副本时，原业务组合也必须可以继续使用。
-    if (
-      original &&
-      !item.source &&
-      !item.online &&
-      item.name === original.name &&
-      ids.length === original.ids.length &&
-      ids.every((id, i) => id === original.ids[i])
-    )
-      continue;
-    if (original) comboIds.set(item.id, crypto.randomUUID());
-    base.combos.push({
-      ...item,
-      id: combo(item.id),
-      ids,
-      name: preserveName(item.name, comboNames, usedCombos),
-    });
-  }
-  const data = librarySchema.parse({
-    ...current,
-    prompts: base.prompts,
-    combos: base.combos,
-    shortcutIds: [...base.shortcutIds, ...current.shortcutIds.map(prompt)],
-    previousPrompts: current.previousPrompts.map((entry) =>
-      promptIds.has(entry.prompt.id)
-        ? {
-            ...entry,
-            prompt: {
-              ...entry.prompt,
-              id: prompt(entry.prompt.id),
-              role: roleOf(entry.prompt),
-            },
-          }
-        : entry,
-    ),
-    savedWorkspace:
-      current.savedWorkspace && remapDraft(current.savedWorkspace),
-    workspaceDrafts: current.workspaceDrafts.map(remapDraft),
-    history: current.history.map((h) => ({
-      ...h,
-      sourceId: h.sourceId && prompt(h.sourceId),
-      promptIds: h.promptIds?.map(prompt),
-      draft: h.draft && { ...h.draft, ids: h.draft.ids.map(prompt) },
-    })),
-    integration: {
-      ...current.integration,
-      rules: current.integration.rules.map((r) => ({
-        ...r,
-        task: combo(r.task),
-        bug: combo(r.bug),
-      })),
-    },
-  });
-  return { data, prompt, scenario, remapDraft, drafts: drafts.map(remapDraft) };
+  return { data: fillMissing(current).data, drafts };
 }

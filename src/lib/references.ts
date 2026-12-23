@@ -21,6 +21,11 @@ export interface Reference {
   outerStart: number;
   outerEnd: number;
 }
+export type MaterialKind = "file" | "folder";
+export interface MaterialSelection {
+  path: string;
+  kind: MaterialKind;
+}
 export const descriptions: Record<FileState, string> = {
   file: "打开所在文件夹",
   folder: "打开文件夹",
@@ -106,8 +111,17 @@ export async function inspect(paths: string[]) {
     paths.map((path, i) => [path, states[i] ?? "unknown"] as const),
   );
 }
-/** 系统取消返回空数组；调用方保持编辑区的文字与选区不变。 */
-export function chooseFiles(multiple: boolean) {
-  if (!isTauri()) return Promise.reject("请在桌面端使用系统文件选择器");
-  return invoke<string[]>("choose_references", { multiple });
+// 原生窗口归属于整个工作台，跨字段和重新关联也只能有一个待处理请求。
+let choosing = false;
+/** 普通资料和正文共用同一系统窗口。仅正文允许多选文件，专用字段直接限制可选类型。 */
+export function chooseMaterials(multiple = false, kind?: MaterialKind) {
+  if (!isTauri()) return Promise.reject("请在桌面端使用系统资料选择器");
+  if (choosing) return Promise.resolve<MaterialSelection[]>([]);
+  choosing = true;
+  return invoke<MaterialSelection[]>("choose_materials", {
+    multiple,
+    kind,
+  }).finally(() => {
+    choosing = false;
+  });
 }

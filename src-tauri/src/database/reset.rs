@@ -144,10 +144,13 @@ fn draft_id(draft: &Value) -> Result<&str, String> {
             .as_array()
             .is_some_and(|list| list.len() <= 2000 && list.iter().all(Value::is_string))
         || !matches!(draft["mode"].as_str(), Some("all" | "task" | "bug"))
-        || !matches!(
-            draft["lastFlow"].as_str(),
-            Some("通用" | "需求" | "Bug" | "文档")
-        )
+        || !draft["lastFlow"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 120)
+        || draft.get("stageId").is_some_and(|v| {
+            !v.as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 120)
+        })
         || !draft["include"].is_boolean()
         || !draft["notesOn"].is_boolean()
         || draft.get("values").is_some_and(|v| !v.is_object())
@@ -232,7 +235,8 @@ impl Request {
                     "shortcutIds",
                     "history",
                     "previousPrompts",
-                ]) && integration(&["server", "remember", "rules"])
+                    "organization",
+                ]) && integration(&["server", "remember", "binding", "rules"])
             }
             ResetKind::Builtins => {
                 keep(&[
@@ -241,7 +245,7 @@ impl Request {
                     "theme",
                     "persistDrafts",
                     "dismissStar",
-                ]) && integration(&["enabled", "cache", "server", "remember"])
+                ]) && integration(&["enabled", "cache", "server", "remember", "binding"])
             }
             ResetKind::Factory => {
                 after["integration"]["server"] == ""

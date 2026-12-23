@@ -2,6 +2,7 @@
  * 面板暂选与工作台关联只共用行操作，不共享可写数组。每次编辑仅通知传入的持有者。
  * @author ahui
  */
+import { NoteField } from "../References";
 import { Copy, ExternalLink, X } from "lucide-react";
 import { HoverTip, IconButton } from "../ui/HoverTip";
 import { names, statusLabel, type Ticket } from "../../lib/zentao";
@@ -100,10 +101,10 @@ export function TicketList({
                 <HoverTip content={label + " · " + t.title + "\n打开禅道详情"}>
                   <button
                     type="button"
-                    className="mini flex-1 min-w-0"
+                    className="mini min-w-0 mr-auto"
                     onClick={() => openTicket(t, generation)}
                   >
-                    <span className="truncate mr-auto">
+                    <span className="truncate">
                       {label} {t.title}
                     </span>
                     <ExternalLink />
@@ -131,13 +132,14 @@ export function TicketList({
                   )}
                 </div>
               )}
-              <textarea
-                rows={1}
-                className="field"
+              <NoteField
+                label="单项说明"
                 placeholder="单项说明"
-                aria-label={label + " 单项说明"}
+                accessibleName={label + " 单项说明"}
+                rows={1}
                 value={t.note ?? ""}
-                onChange={(e) => patch({ note: e.target.value })}
+                disabled={disabled}
+                change={(note) => patch({ note })}
               />
             </div>
           );

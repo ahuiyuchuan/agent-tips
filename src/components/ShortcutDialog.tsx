@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { compose, linkKey, notesKey, type Prompt } from "../lib/prompts";
 import { FieldLabel, Modal } from "./ui";
 import { PromptFields } from "./PromptFields";
-import { InsertFiles, ReferenceList } from "./References";
+import { MaterialButton, ReferenceList } from "./References";
 import { Preview } from "./Composer";
 
 /** 只由外层在复制成功后关闭，文件复核和剪贴板错误均可退回继续填写。 */
@@ -36,7 +36,6 @@ export function ShortcutDialog({
   const notes = useRef<HTMLTextAreaElement>(null);
   const [quoted, setQuoted] = useState<typeof list>();
   const setField = (key: string, value: string, fromSource = false) => {
-    if (key === invalidField && value.trim()) setInvalidField(undefined);
     if (key === linkKey) {
       if (fromSource && items.length) setQuoted(list);
       else if (!value.trim()) setQuoted(undefined);
@@ -116,17 +115,17 @@ export function ShortcutDialog({
         {result.usesNotes && (
           <div className="group-field">
             <div className="label field-heading">
-              <FieldLabel htmlFor="notes-for-shortcut">补充需求</FieldLabel>
+              <FieldLabel htmlFor="notes-for-shortcut">任务说明</FieldLabel>
               <div className="field-actions">
                 {context[notesKey]?.trim() && !values[notesKey] && (
                   <button
-                    className="mini accent"
+                    className="btn"
                     onClick={() => setField(notesKey, context[notesKey])}
                   >
                     引用工作台说明
                   </button>
                 )}
-                <InsertFiles
+                <MaterialButton
                   area={notes}
                   change={(v) => setField(notesKey, v)}
                 />

@@ -197,6 +197,7 @@ export function ImportPanel({
   const [text, setText] = useState(transfer.raw ?? "");
   const [raw, setRaw] = useState(transfer.raw ?? "");
   const [error, setError] = useState("");
+  const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, Decision>>({});
   const [pin, setPin] = useState(true);
   const [confirm, setConfirm] = useState(false);
@@ -239,8 +240,11 @@ export function ImportPanel({
     [data, parsed.restored, drafts],
   );
   const plan = useMemo(
-    () => (share ? importPlan(data, share, choices, pin, active) : undefined),
-    [share, data, choices, pin, active],
+    () =>
+      share
+        ? importPlan(data, share, choices, pin, active, undefined, assignments)
+        : undefined,
+    [share, data, choices, pin, active, assignments],
   );
   const conflicts =
     plan?.rows.filter((r) => r.conflict && r.decision !== "blocked") ?? [];
@@ -261,6 +265,7 @@ export function ImportPanel({
     }
     if (value !== text) {
       setChoices({});
+      setAssignments({});
       setPin(true);
       setOnly(false);
     }
@@ -324,7 +329,8 @@ export function ImportPanel({
               " · 覆盖 " +
               plan!.overwritten +
               " · 追加追问 " +
-              plan!.shortcutCount;
+              plan!.shortcutCount +
+              (plan!.notices.length ? " · " + plan!.notices.join("，") : "");
           // 结果与后续操作同处对话框，避免再发一份相同通知。
           setDone({
             ids: typeof ids === "string" ? [ids] : ids,
@@ -435,13 +441,14 @@ export function ImportPanel({
                   setRaw("");
                   setText(e.target.value);
                   setChoices({});
+                  setAssignments({});
                   setError("");
                 }}
               />
             )}
             {previous.map((key, i) => (
               <button
-                className="mini"
+                className="btn"
                 key={key}
                 disabled={busy}
                 onClick={() =>
@@ -510,6 +517,25 @@ export function ImportPanel({
               {plan.rows.filter((r) => r.decision === "keep").length} · 冲突{" "}
               {conflicts.length} · 覆盖 {plan.overwritten} · 跳过 {skipped}
             </p>
+            {plan.reports.map((row) => (
+              <div key={row.key} className="organization-row">
+                <strong>{row.label}</strong>
+                <Select
+                  label={row.label}
+                  value={row.value}
+                  disabled={busy}
+                  options={row.options}
+                  onChange={(value) =>
+                    setAssignments({ ...assignments, [row.key]: value })
+                  }
+                />
+              </div>
+            ))}
+            {plan.notices.length > 0 && (
+              <p className="muted text-caption break-words">
+                {plan.notices.join("，")}
+              </p>
+            )}
             {(review.risks.length > 0 || review.files.length > 0) && (
               <p className="transfer-warning">
                 {review.risks.length > 0 &&
@@ -536,7 +562,7 @@ export function ImportPanel({
               </p>
             )}
             {!!conflicts.length && (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <label className="mr-auto">
                   <Checkbox
                     checked={only}
@@ -545,21 +571,21 @@ export function ImportPanel({
                   只看差异
                 </label>
                 <button
-                  className="mini"
+                  className="btn"
                   disabled={busy}
                   onClick={() => setAll("both")}
                 >
                   冲突全部另存
                 </button>
                 <button
-                  className="mini"
+                  className="btn"
                   disabled={busy}
                   onClick={() => setAll("keep")}
                 >
                   冲突使用本地
                 </button>
                 <button
-                  className="mini"
+                  className="btn"
                   disabled={busy}
                   onClick={() => setAll("skip")}
                 >

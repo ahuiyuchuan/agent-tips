@@ -37,8 +37,14 @@ function queue() {
 }
 
 /** 同一组路径上的普通输入不重启防抖。最后一个使用者离开时释放事件和计时器，忽略迟到的结果。 */
-export function useReferences(text: string) {
-  const key = useMemo(() => JSON.stringify(pathsIn(text)), [text]);
+export function useReferences(text: string | string[]) {
+  const key = useMemo(
+    () =>
+      JSON.stringify(
+        typeof text === "string" ? pathsIn(text) : [...new Set(text)],
+      ),
+    [text],
+  );
   const paths = useMemo<string[]>(() => JSON.parse(key), [key]);
   const [states, setStates] = useState<Map<string, FileState>>(new Map());
   useEffect(() => {

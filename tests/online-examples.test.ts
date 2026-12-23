@@ -89,7 +89,7 @@ it("网页投稿示例与配套源文件逐项一致，特殊变量的示例可�
   });
   expect(filled.errors).toEqual([]);
   expect(filled.text).toBe(
-    "说明：仅分析\n关联工单：https://tickets.example/task-view-42.html\n依据：docs/design.md",
+    "任务说明：\n仅分析\n关联工单：https://tickets.example/task-view-42.html\n依据：docs/design.md",
   );
 });
 

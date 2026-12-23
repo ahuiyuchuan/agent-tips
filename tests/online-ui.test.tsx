@@ -597,7 +597,7 @@ it("无关条目刷新或仅变更目录 revision 不打断试填，切换新版
   base.prompts[0].body = "范围 {{检查范围}}，{{补充说明?}}\n{{补充需求}}";
   const { box, action, field, reload } = trial(base);
   input(field("检查范围"), "订单模块");
-  input(field("补充需求"), "约束说明");
+  input(field("任务说明"), "约束说明");
   const next = structuredClone(base);
   next.revision = "next";
   next.prompts[1].body = "其他更新";
@@ -613,7 +613,7 @@ it("无关条目刷新或仅变更目录 revision 不打断试填，切换新版
   expect(box.queryByLabelText("交付范围")).toBeNull();
   click(action("查看新版"));
   expect(field("检查范围").value).toBe("订单模块");
-  expect(field("补充需求").value).toBe("约束说明");
+  expect(field("任务说明").value).toBe("约束说明");
   expect(field("检查范围").getAttribute("aria-required")).toBe("false");
   expect(field("补充说明").getAttribute("aria-required")).toBe("true");
   expect(field("交付范围").getAttribute("aria-required")).toBe("true");
@@ -635,18 +635,18 @@ it("切换新版保留链接、路径和特殊补充需求，重新校验无效�
   base.prompts[0].body =
     "原版 {{禅道链接}}，参考 {{说明文档路径}}。\n{{补充需求}}";
   const { action, field, reload } = trial(base);
-  input(field("禅道链接"), "invalid");
+  input(field("任务链接"), "invalid");
   input(field("说明文档路径"), "docs/guide.md");
-  input(field("补充需求"), "附加内容");
+  input(field("任务说明"), "附加内容");
   const next = structuredClone(base);
   next.prompts[0].body = "新版 {{禅道链接}}\n{{说明文档路径?}}\n{{补充需求?}}";
   reload(next);
   click(action("查看新版"));
-  expect(field("禅道链接").value).toBe("invalid");
+  expect(field("任务链接").value).toBe("invalid");
   expect(field("说明文档路径").value).toBe("docs/guide.md");
-  expect(field("补充需求").value).toBe("附加内容");
+  expect(field("任务说明").value).toBe("附加内容");
   expect(action("复制结果").hasAttribute("disabled")).toBe(true);
-  input(field("禅道链接"), "https://issues.example/bug-7.html");
+  input(field("任务链接"), "https://issues.example/bug-7.html");
   click(action("复制结果"));
   const result = work.copy.mock.calls[0][1];
   expect(result).toContain("https://issues.example/bug-7.html");
@@ -657,19 +657,19 @@ it("切换新版保留链接、路径和特殊补充需求，重新校验无效�
 it("删除有值变量必须确认，取消保留原填写，确认后使用只带入仍有效的字段", async () => {
   const { box, action, field, reload } = trial();
   input(field("检查范围"), "保留字段");
-  input(field("补充需求"), "不应进入新版");
+  input(field("任务说明"), "不应进入新版");
   const next = structuredClone(catalog);
   next.prompts[0].body = "版本二 {{检查范围}}";
   reload(next);
   click(action("查看新版"));
   expect(document.activeElement).toBe(button("保留当前内容"));
   click(button("保留当前内容"));
-  await waitFor(() => expect(field("补充需求").value).toBe("不应进入新版"));
+  await waitFor(() => expect(field("任务说明").value).toBe("不应进入新版"));
   click(action("查看新版"));
   reload(next);
   expect(button("切换到新版")).toBeTruthy();
   click(button("切换到新版"));
-  expect(box.queryByLabelText("补充需求")).toBeNull();
+  expect(box.queryByLabelText("任务说明")).toBeNull();
   expect(field("检查范围").value).toBe("保留字段");
   click(action("使用"));
   expect(work.useItems.mock.calls[0][2]).toEqual({ 检查范围: "保留字段" });
@@ -941,7 +941,7 @@ it("试填值独立，复制保留特殊字符及用户选择", () => {
   const filled = detail.getByRole("button", { name: "复制结果" });
   expect(filled.hasAttribute("disabled")).toBe(true);
   input(detail.getByLabelText("检查范围"), "<address>临时输入$&");
-  input(detail.getByLabelText("补充需求"), "追加项");
+  input(detail.getByLabelText("任务说明"), "追加项");
   expect(filled.hasAttribute("disabled")).toBe(false);
   click(filled);
   expect(work.copy.mock.calls[0][1]).toContain("<address>临时输入$&");

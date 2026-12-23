@@ -23,10 +23,23 @@ import type {
 // 复用分享模块的不透明指纹，只作变化提示，不用于授权、身份认证或决定是否覆盖。
 const fingerprint = (value: unknown) => sourceOf({ id: JSON.stringify(value) });
 const definition = (p: Prompt | OnlinePrompt) =>
-  fingerprint([p.name, p.category, p.body, roleOf(p)]);
+  fingerprint([
+    p.name,
+    p.category,
+    // 本地快照使用 constraint，在线目录使用 dependencyOnly。两者表示同一
+    // 依赖型提示词语义，必须统一参与指纹，否则同内容组合会被误报为同名冲突。
+    !!("constraint" in p
+      ? p.constraint
+      : "dependencyOnly" in p && p.dependencyOnly),
+    p.body,
+    roleOf(p),
+  ]);
 const identity = (link: OnlineLink) => JSON.stringify([link.origin, link.id]);
 const same = (a: Prompt, b: Prompt) =>
-  a.body === b.body && a.category === b.category && roleOf(a) === roleOf(b);
+  a.body === b.body &&
+  a.category === b.category &&
+  a.constraint === b.constraint &&
+  roleOf(a) === roleOf(b);
 
 /**
  * @param p 来自已校验目录的单条内容。
@@ -39,6 +52,7 @@ export function snapshot(p: OnlinePrompt, origin: string): Prompt {
     id: "temp-" + crypto.randomUUID(),
     name: p.name,
     category: p.category,
+    constraint: !!p.dependencyOnly,
     body: p.body,
     role: p.role,
     star: false,
@@ -287,6 +301,7 @@ export function planOnline(
       name: p.name,
       body: p.body,
       category: p.category,
+      constraint: p.constraint,
       role: roleOf(p),
     });
   }

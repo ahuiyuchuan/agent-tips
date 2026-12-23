@@ -156,6 +156,61 @@ it("安全副本在项目规则被替换后仍可还原资料，普通导出默�
   expect(restored.history).toEqual(data.history);
 });
 
+it("工作台的流程管理入口使用标准按钮样式", async () => {
+  start();
+  const manage = await screen.findByRole("button", { name: "管理流程" });
+  expect(manage.classList.contains("btn")).toBe(true);
+  expect(manage.classList.contains("mini")).toBe(false);
+});
+
+it("新建空流程后可立即选择，暂存再打开保留原文与选择", async () => {
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "保留任务输入" } });
+  fireEvent.click(button("管理流程"));
+  fireEvent.click(button("新增流程"));
+  fireEvent.change(screen.getByLabelText("流程名称"), {
+    target: { value: "发布验收" },
+  });
+  fireEvent.click(button("保存"));
+  await screen.findByRole("group", { name: "发布验收" });
+  fireEvent.keyDown(document, { key: "Escape" });
+  const trigger = await screen.findByRole("combobox", { name: "任务类型" });
+  // jsdom 无布局，只替代 Radix 键盘选项定位所需的滚动。
+  const previous = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    value: vi.fn(),
+    configurable: true,
+  });
+  try {
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const option = await screen.findByRole("option", { name: "发布验收" });
+    option.focus();
+    fireEvent.keyDown(option, { key: "Enter" });
+  } finally {
+    if (previous)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+  expect(trigger.textContent).toContain("发布验收");
+  fireEvent.click(button(/草稿 · 当前草稿/));
+  fireEvent.change(screen.getByLabelText("暂存名称"), {
+    target: { value: "待发布" },
+  });
+  fireEvent.click(button("暂存当前并新建空白草稿"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const { data } = await loadLibrary();
+  expect(data.workspaceDrafts[0].stageId).toBeUndefined();
+  fireEvent.click(button(/草稿 · 新任务/));
+  fireEvent.click(button(/^待发布/));
+  await screen.findByDisplayValue("保留任务输入");
+  expect(trigger.textContent).toContain("发布验收");
+}, 15000);
+
 it("恢复确认期间库版本变化时中止操作，不生成副本也不覆盖新版本", async () => {
   const save = vi.fn();
   const raw = JSON.stringify(buildBackup(defaults));
@@ -228,7 +283,7 @@ it("断网与未配置禅道时可以自由输入、复制、切换页面、保�
   const app = start();
   await screen.findByText("主提示词");
   fireEvent.click(button("移除"));
-  const input = screen.getByLabelText("需求 / 问题描述");
+  const input = screen.getByLabelText("任务说明");
   const text = "  两行\n    $& {{链接}}";
   fireEvent.change(input, { target: { value: text } });
   fireEvent.click(button(/复制提示词 Ctrl/));
@@ -238,7 +293,7 @@ it("断网与未配置禅道时可以自由输入、复制、切换页面、保�
   });
   fireEvent.click(button("问题修复"));
   fireEvent.click(button(/禁止循环查询 SQL 或 API 规范/));
-  fireEvent.click(button("保存组合"));
+  fireEvent.click(button("保存为常用组合"));
   fireEvent.change(screen.getByPlaceholderText("组合名称"), {
     target: { value: "离线回归" },
   });
@@ -256,9 +311,9 @@ it("断网与未配置禅道时可以自由输入、复制、切换页面、保�
   ).toBe("临时内容");
   fireEvent.click(button("新建草稿"));
   fireEvent.click(button("放弃并新建"));
-  expect(
-    (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
-  ).toBe("");
+  expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
+    "",
+  );
   app.unmount();
   start();
   await screen.findByText("离线回归");
@@ -377,7 +432,7 @@ it("在线条目可直接使用、追加、离线恢复，保存常用组合时�
   expect((screen.getByLabelText("检查范围") as HTMLTextAreaElement).value).toBe(
     "订单",
   );
-  fireEvent.click(button("保存组合"));
+  fireEvent.click(button("保存为常用组合"));
   fireEvent.change(screen.getByPlaceholderText("组合名称"), {
     target: { value: "订单交付" },
   });
@@ -401,7 +456,7 @@ it("在线条目可直接使用、追加、离线恢复，保存常用组合时�
 // 通过实际页面切换进入目录。检查本地筛选时先在本地页签设置，再走同一条在线路径。
 async function openOnlineRow(name: string, filter = false) {
   start();
-  fireEvent.change(await screen.findByLabelText("需求 / 问题描述"), {
+  fireEvent.change(await screen.findByLabelText("任务说明"), {
     target: { value: "保留测试工作台" },
   });
   fireEvent.click(button("提示词库"));
@@ -797,7 +852,7 @@ it("本机草稿保存失败时保留工作台和暂存对话框", async () => {
   try {
     start();
     const notes = (await screen.findByLabelText(
-      "需求 / 问题描述",
+      "任务说明",
     )) as HTMLTextAreaElement;
     fireEvent.change(notes, { target: { value: "不可丢失的草稿内容" } });
     fireEvent.click(button(/草稿 · 当前草稿/));
@@ -837,7 +892,7 @@ it("草稿已满时仍能切换到现有草稿并暂存当前填写", async () =
   );
   start();
   const notes = (await screen.findByLabelText(
-    "需求 / 问题描述",
+    "任务说明",
   )) as HTMLTextAreaElement;
   fireEvent.change(notes, { target: { value: "切换前的工作台内容" } });
   fireEvent.click(button(/草稿 · 当前草稿/));
@@ -899,13 +954,72 @@ it("跨账号恢复草稿时清除工单关联和手改的旧账号预览", asyn
     JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
   );
   start();
-  await screen.findByLabelText("需求 / 问题描述");
+  await screen.findByLabelText("任务说明");
   fireEvent.click(button(/草稿 · 当前草稿/));
   fireEvent.click(screen.getAllByRole("button", { name: /其他账号的草稿/ })[0]);
   await screen.findByText(/临时预览包含未核实的工单内容，已清除/);
   expect(screen.queryByLabelText("临时编辑预览")).toBeNull();
   expect(screen.queryByText("旧账号内部任务标题")).toBeNull();
   expect(screen.getByDisplayValue("仍可保留的手动说明")).toBeTruthy();
+}, 15000);
+
+it("空库从列表新建提示词沿用改名后的需求分类", async () => {
+  const data = structuredClone(defaults);
+  data.prompts = [];
+  data.combos = [];
+  data.shortcutIds = [];
+  data.organization.categories.find((c) => c.id === "category:需求")!.name =
+    "产品设计";
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
+  );
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: /^提示词库/ }));
+  const empty = await screen.findByText("还没有提示词");
+  fireEvent.click(within(empty).getByRole("button", { name: "新建提示词" }));
+  expect(screen.getByRole("combobox", { name: "分类" }).textContent).toContain(
+    "产品设计",
+  );
+  fireEvent.click(button("取消"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(within(empty).getByRole("button", { name: "新建提示词" }));
+  fireEvent.click(button("自定义"));
+  fireEvent.change(screen.getByLabelText("自定义分类"), {
+    target: { value: "功能测试" },
+  });
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("继续编辑"));
+  expect(screen.getByLabelText("自定义分类")).toHaveProperty(
+    "value",
+    "功能测试",
+  );
+});
+
+it("创建自定义分类后可筛选、复用并从该分类新建提示词", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button(/^提示词库/));
+  fireEvent.click(button("新建提示词"));
+  fireEvent.change(screen.getByPlaceholderText("为提示词起个名字"), {
+    target: { value: "调优记录" },
+  });
+  fireEvent.change(screen.getByLabelText("提示词正文"), {
+    target: { value: "调优测试" },
+  });
+  fireEvent.click(button("自定义"));
+  const field = screen.getByLabelText("自定义分类");
+  fireEvent.change(field, { target: { value: "全部" } });
+  expect(button("保存提示词")).toHaveProperty("disabled", true);
+  fireEvent.change(field, { target: { value: "  性能调优  " } });
+  fireEvent.click(button("保存提示词"));
+  await screen.findByText("调优记录");
+  fireEvent.click(button("性能调优"));
+  expect((await loadLibrary()).data.prompts[0].category).toBe("性能调优");
+  fireEvent.click(button("新建提示词"));
+  expect(screen.getByRole("combobox", { name: "分类" }).textContent).toContain(
+    "性能调优",
+  );
 }, 15000);
 
 it("未连接网络时新建、搜索、收藏、编辑、删除与剪贴板失败处理", async () => {
@@ -958,7 +1072,7 @@ const auth = {
 };
 const config = { ...defaults.integration, server: "https://example.invalid" };
 
-it("未配置服务器时即使选择记住登录也不会尝试连接示例地址", () => {
+it("未配置服务器时即使选择记住账号和密码也不会尝试连接示例地址", () => {
   vi.mocked(isTauri).mockReturnValue(true);
   renderHook(() =>
     useZentao({ ...defaults.integration, remember: true }, vi.fn()),
@@ -966,7 +1080,7 @@ it("未配置服务器时即使选择记住登录也不会尝试连接示例地�
   expect(ipc).not.toHaveBeenCalled();
 });
 const page = { tasks: [], bugs: [], task_total: 0, bug_total: 0 };
-it("账号切换会忽略旧请求，页面复用不会重复查询，过期后主动清除", async () => {
+it("账号切换会忽略旧请求，页面复用不会重复查询，过期时保留可恢复会话和列表", async () => {
   vi.mocked(isTauri).mockReturnValue(true);
   const { result } = renderHook(() => useZentao(config, vi.fn()));
   ipc.mockResolvedValueOnce({ generation: 1, account: "a" });
@@ -1000,8 +1114,12 @@ it("账号切换会忽略旧请求，页面复用不会重复查询，过期后�
   expect(result.current.error).toContain("超时");
   ipc.mockRejectedValueOnce("禅道登录已过期，请重新登录");
   await act(() => result.current.load("refresh"));
-  expect(result.current.data).toBeUndefined();
-  expect(result.current.session).toBeUndefined();
+  // 结果页现在带有分页和缓存时间元数据，列表内容仍应完整保留。
+  expect(result.current.data).toMatchObject(page);
+  expect(result.current.data?.page).toBeGreaterThanOrEqual(1);
+  expect(result.current.data?.time).toEqual(expect.any(Number));
+  expect(result.current.session?.account).toBe("b");
+  expect(result.current.expired).toBe(true);
   ipc.mockRejectedValueOnce("登录失败");
   await expect(result.current.login(auth)).rejects.toBe("登录失败");
   ipc.mockResolvedValueOnce({ generation: 4, account: "a" });
@@ -1010,7 +1128,7 @@ it("账号切换会忽略旧请求，页面复用不会重复查询，过期后�
   expect(result.current.session).toBeUndefined();
 });
 
-it("记住登录时启动自动校验已保存令牌，覆盖 HTTPS 与已授权的 HTTP 站点", async () => {
+it("记住账号和密码时启动自动校验已保存令牌，覆盖 HTTPS 与已授权的 HTTP 站点", async () => {
   vi.mocked(isTauri).mockReturnValue(true);
   ipc.mockResolvedValueOnce({ generation: 3, account: "demo" });
   const https = {
@@ -1117,7 +1235,7 @@ it("桌面 IPC 隔离样例验证同号混选、两处入口、跨类型复制�
   start();
   await screen.findByText("主提示词");
   fireEvent.click(button("我的禅道"));
-  fireEvent.click(button("前往禅道连接"));
+  fireEvent.click(button("前往任务来源"));
   fireEvent.change(screen.getByLabelText("登录账号"), {
     target: { value: "demo" },
   });
@@ -1171,9 +1289,9 @@ it("桌面 IPC 隔离样例验证同号混选、两处入口、跨类型复制�
   expect(writeText.mock.calls[1][0]).not.toContain(issue.link);
   expect(ipc.mock.calls.filter(([cmd]) => cmd === "zen_list")).toHaveLength(1);
   fireEvent.click(button("设置"));
-  fireEvent.click(button("禅道连接"));
+  fireEvent.click(button("任务来源"));
   fireEvent.click(button("退出登录"));
-  await screen.findByText(/已退出并清除/);
+  await screen.findByText(/已退出并关闭账号和密码记忆/);
   fireEvent.click(button("返回"));
   expect(document.body.textContent).not.toContain("缺陷样例");
 }, 15000);
@@ -1211,10 +1329,10 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
     throw Error("意外调用");
   });
   start();
-  const description = await screen.findByLabelText("需求 / 问题描述");
+  const description = await screen.findByLabelText("任务说明");
   fireEvent.change(description, { target: { value: "保留原始需求" } });
   fireEvent.click(button("我的禅道"));
-  fireEvent.click(button("前往禅道连接"));
+  fireEvent.click(button("前往任务来源"));
   fireEvent.change(screen.getByLabelText("登录账号"), {
     target: { value: "demo" },
   });
@@ -1227,9 +1345,9 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
   fireEvent.click(await screen.findByRole("button", { name: /任务 · 1/ }));
   fireEvent.click(await screen.findByLabelText("选择 #63379"));
   fireEvent.click(button("仅关联工单"));
-  expect(
-    (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
-  ).toBe("保留原始需求");
+  expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
+    "保留原始需求",
+  );
   expect(screen.getByText(/关联工单 · 1/)).toBeTruthy();
   expect(document.body.textContent).toContain("1. 【#63379】样例任务标题");
   expect(document.body.textContent).toContain(issue.link);
@@ -1241,6 +1359,9 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
   const base = compose(
     defaults.prompts.filter((p) => p.id === "general"),
     { 补充需求: "保留原始需求" },
+    undefined,
+    undefined,
+    true,
   ).text;
   expect(writeText.mock.calls[0][0]).toBe(base + "\n\n" + suffix);
   expect(document.querySelector(".preview-tickets-block")?.textContent).toBe(
@@ -1300,7 +1421,7 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
 
 it("主目录和设置共用折叠偏好，连续切换不清草稿，编辑与弹窗中快捷键不抢焦点", async () => {
   const app = start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "临时描述" } });
   notes.focus();
   fireEvent.keyDown(notes, { ctrlKey: true, key: "\\" });
@@ -1312,9 +1433,9 @@ it("主目录和设置共用折叠偏好，连续切换不清草稿，编辑与�
   fireEvent.click(button("展开侧栏"));
   fireEvent.click(button("收起侧栏"));
   fireEvent.click(button("返回"));
-  expect(
-    (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
-  ).toBe("临时描述");
+  expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
+    "临时描述",
+  );
   app.unmount();
   start();
   await screen.findByRole("button", { name: "展开侧栏" });
@@ -1352,14 +1473,14 @@ it("侧栏加号从空组合开始，支持排序和取消确认，工作台保�
     "scope",
     "generalFix",
   ]);
-  fireEvent.click(button("保存组合"));
+  fireEvent.click(button("保存为常用组合"));
   expect(screen.getByText("已选 1 项")).toBeTruthy();
   expect(within(screen.getByRole("dialog")).getByText("主项")).toBeTruthy();
 }, 15000);
 
 it("分段控件复用同一滑块，左右键切换阶段，重复激活不清空编辑区", async () => {
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "仅切换场景" } });
   const group = screen.getByRole("group", { name: "使用阶段" });
   const thumb = group.firstElementChild;
@@ -1370,9 +1491,9 @@ it("分段控件复用同一滑块，左右键切换阶段，重复激活不清�
   fireEvent.click(button("需求开发"));
   expect(button("需求开发").getAttribute("aria-pressed")).toBe("true");
   expect(group.firstElementChild).toBe(thumb);
-  expect(
-    (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
-  ).toBe("仅切换场景");
+  expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
+    "仅切换场景",
+  );
 });
 
 it("插入本地引用只批量检查一次，点击定位，文件删除后复制前需确认且保留路径", async () => {
@@ -1388,8 +1509,8 @@ it("插入本地引用只批量检查一次，点击定位，文件删除后复�
         };
       case "check_references":
         return [exists ? "file" : "missing"];
-      case "choose_references":
-        return [path];
+      case "choose_materials":
+        return [{ path, kind: "file" }];
       case "open_reference":
         return;
       default:
@@ -1399,8 +1520,24 @@ it("插入本地引用只批量检查一次，点击定位，文件删除后复�
   start();
   await screen.findByText("主提示词");
   fireEvent.click(button("移除"));
-  fireEvent.click(button("插入文件或图片"));
-  const file = await screen.findByRole("button", { name: "需求 $&.png" });
+  const picker = button("选择本地资料");
+  expect(picker.closest(".field-heading")?.textContent).toContain("任务说明");
+  expect(picker.querySelector("svg")).toBeNull();
+  fireEvent.click(picker);
+  expect(ipc).toHaveBeenCalledWith("choose_materials", {
+    multiple: true,
+    kind: undefined,
+  });
+  // 初始按钮还带“尚未核实”。等待实际批量检查完成，再在引用区验证状态和定位操作。
+  await waitFor(
+    () =>
+      expect(ipc).toHaveBeenCalledWith("check_references", { paths: [path] }),
+    { timeout: 4000 },
+  );
+  const list = screen
+    .getByText("本地引用 · 1")
+    .closest(".file-list") as HTMLElement;
+  const file = await within(list).findByRole("button", { name: "需求 $&.png" });
   expect(ipc.mock.calls.filter(([cmd]) => cmd === "check_references")).toEqual([
     ["check_references", { paths: [path] }],
   ]);
@@ -1422,7 +1559,7 @@ it("插入本地引用只批量检查一次，点击定位，文件删除后复�
 it("原生菜单被抑制，输入框菜单按选区粘贴，弹层 Esc 先清除筛选", async () => {
   start();
   const input = (await screen.findByLabelText(
-    "需求 / 问题描述",
+    "任务说明",
   )) as HTMLTextAreaElement;
   expect(fireEvent.contextMenu(screen.getByText("主提示词"))).toBe(false);
   expect(screen.queryByRole("menu")).toBeNull();
@@ -1476,7 +1613,7 @@ function doubleShiftSearch(target: Window | HTMLElement, start = 1000) {
 
 it("双击 Shift 打开统一搜索，单条快捷复制记录来源且不修改工作台", async () => {
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "当前任务说明" } });
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   expect(screen.queryByRole("dialog", { name: "统一搜索" })).toBeNull();
@@ -1514,7 +1651,7 @@ it("双击 Shift 打开统一搜索，单条快捷复制记录来源且不修改
 
 it("统一搜索按 Esc 先清空关键词，再关闭搜索浮层", async () => {
   start();
-  await screen.findByLabelText("需求 / 问题描述");
+  await screen.findByLabelText("任务说明");
   doubleShiftSearch(window);
   const dialog = within(
     await screen.findByRole("dialog", { name: "统一搜索" }),
@@ -1546,7 +1683,7 @@ it("关闭桌面监听仍可双击 Shift，但不打断中文组词、连接页�
     }),
   );
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   const search = () => screen.queryByRole("dialog", { name: "统一搜索" });
   notes.focus();
   fireEvent.compositionStart(notes);
@@ -1554,7 +1691,7 @@ it("关闭桌面监听仍可双击 Shift，但不打断中文组词、连接页�
   expect(search()).toBeNull();
   fireEvent.compositionEnd(notes);
   fireEvent.click(button("设置"));
-  fireEvent.click(button("禅道连接"));
+  fireEvent.click(button("任务来源"));
   doubleShiftSearch(window, 2000);
   expect(search()).toBeNull();
   fireEvent.click(button("项目规则"));
@@ -1581,7 +1718,7 @@ it("关闭桌面监听仍可双击 Shift，但不打断中文组词、连接页�
 it("追加组合约束保留主提示词和输入，按 ID 去重", async () => {
   seedV010();
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "保留这段工作台描述" } });
   doubleShiftSearch(window);
   const search = within(
@@ -1595,9 +1732,9 @@ it("追加组合约束保留主提示词和输入，按 ID 去重", async () => 
   fireEvent.click(result.getByRole("button", { name: "追加" }));
   expect(button("通用需求开发")).toBeTruthy();
   expect(screen.getByText("已选 3")).toBeTruthy();
-  expect(
-    (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
-  ).toBe("保留这段工作台描述");
+  expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
+    "保留这段工作台描述",
+  );
   expect(screen.getAllByText("平台与流程引擎规范")).toHaveLength(1);
   expect(
     within(screen.getByRole("group", { name: "待选片段" })).queryByText(
@@ -1630,7 +1767,7 @@ it("追加组合约束保留主提示词和输入，按 ID 去重", async () => 
 it("一键清空附加片段仅移除约束并保留工作台输入", async () => {
   seedV010();
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "保留的说明和文件路径" } });
   await chooseAction("项目开发约束的更多操作", "追加到当前组合");
   expect(screen.getByText("已选 3")).toBeTruthy();
@@ -1650,18 +1787,24 @@ it("一键清空附加片段仅移除约束并保留工作台输入", async () =
 it("将说明选项和片段搜索、清空动作按功能分组，并稳定处理空选与搜索状态", async () => {
   seedV010();
   start();
-  await screen.findByLabelText("需求 / 问题描述");
+  await screen.findByLabelText("任务说明");
   fireEvent.click(button("Git 收尾"));
   const referenceLabel = screen.getByText("本次引用说明").closest("label");
   expect(referenceLabel).toBeTruthy();
   expect(referenceLabel?.querySelector("input[type=checkbox]")).toBeTruthy();
   expect(
+    screen.queryByText("收尾时默认省略原说明，勾选后可继续编辑。"),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "任务说明会添加到哪里" }),
+  ).toBeTruthy();
+  expect(
     referenceLabel?.querySelector("input")?.getAttribute("aria-describedby"),
-  ).toBe("notes-use-hint");
+  ).toBeNull();
   fireEvent.click(
     referenceLabel!.querySelector("input[type=checkbox]") as HTMLInputElement,
   );
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
 
   const actions = screen.getByRole("group", { name: "附加片段操作" });
   const filter = screen.getByPlaceholderText(
@@ -1766,7 +1909,7 @@ it("工作台输入时双击 Shift 可追加单条，重复项禁用，普通复
   seedV010();
   start();
   const notes = (await screen.findByLabelText(
-    "需求 / 问题描述",
+    "任务说明",
   )) as HTMLTextAreaElement;
   fireEvent.change(notes, { target: { value: "不应覆盖" } });
   const open = async (start: number) => {
@@ -1826,7 +1969,7 @@ it("撤销提示词删除时只恢复未被用户另行更改的工作台引用"
     fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
   };
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "保留的工作台输入" } });
   fireEvent.click(button("提示词库"));
   await chooseAction("通用需求开发的更多操作", "删除提示词");
@@ -1842,16 +1985,16 @@ it("撤销提示词删除时只恢复未被用户另行更改的工作台引用"
   );
   fireEvent.click(button("快捷组合"));
   expect(button("通用需求开发")).toBeTruthy();
-  expect(
-    (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
-  ).toBe("保留的工作台输入");
+  expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
+    "保留的工作台输入",
+  );
 
   fireEvent.click(button("提示词库"));
   await chooseAction("通用需求开发的更多操作", "删除提示词");
   fireEvent.click(button("删除"));
   await screen.findByText(deleteMessage);
   fireEvent.click(button("快捷组合"));
-  fireEvent.click(button("问题修复"));
+  fireEvent.click(await screen.findByRole("button", { name: "问题修复" }));
   expect(button("通用问题修复")).toBeTruthy();
   clickLatestUndo();
   await screen.findByText("已撤销删除并恢复提示词引用");
@@ -1919,7 +2062,7 @@ it("编辑时右键另存选区不能替换当前草稿或跳过引用确认", a
 it("快捷追问可以新建、修改、直接复制、移出和从库里重新添加，重启后保持设置", async () => {
   seedV010();
   const app = start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "保持工作台不变" } });
   fireEvent.click(button("新建快捷追问"));
   const edit = within(screen.getByRole("dialog"));
@@ -2046,7 +2189,7 @@ it("追问填写、预览、取消与重试只操作独立草稿，不把工作�
   );
   start();
   const notes = (await screen.findByLabelText(
-    "需求 / 问题描述",
+    "任务说明",
   )) as HTMLTextAreaElement;
   fireEvent.change(notes, { target: { value: "原有需求" } });
   fireEvent.click(button("编辑预览"));
@@ -2068,7 +2211,7 @@ it("追问填写、预览、取消与重试只操作独立草稿，不把工作�
   fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
   await screen.findByText("复制失败，请手动选择正文");
   expect((await loadLibrary()).data.history).toHaveLength(0);
-  const text = "核实 {{说明}} $&\n补充需求：\n新的附加要求";
+  const text = "核实 {{说明}} $&\n任务说明：\n新的附加要求";
   expect(writeText).toHaveBeenCalledWith(text);
   fireEvent.click(button("复制"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -2097,7 +2240,7 @@ it("站点和规则跨设置页保留，退出时确认放弃且不写入草稿�
   start();
   await screen.findByText("主提示词");
   fireEvent.click(button("设置"));
-  fireEvent.click(button("禅道连接"));
+  fireEvent.click(button("任务来源"));
   expect(
     screen
       .getByRole("switch", { name: "启用禅道集成" })
@@ -2128,7 +2271,7 @@ it("站点和规则跨设置页保留，退出时确认放弃且不写入草稿�
 
 it("历史复制重试保留可编辑字段，关闭记录后追问不写历史，清空后重启不恢复", async () => {
   const app = start();
-  const input = await screen.findByLabelText("需求 / 问题描述");
+  const input = await screen.findByLabelText("任务说明");
   fireEvent.change(input, { target: { value: "原描述" } });
   writeText.mockRejectedValueOnce(Error("denied"));
   fireEvent.click(button(/复制提示词 Ctrl/));
@@ -2270,10 +2413,10 @@ it("顶部总数独立于已加载和搜索，跨页选择、单条复制、追�
     throw Error("意外调用");
   });
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "仅原草稿" } });
   fireEvent.click(button(/任务待处理 未知/));
-  fireEvent.click(button("前往禅道连接"));
+  fireEvent.click(button("前往任务来源"));
   fireEvent.change(screen.getByLabelText("登录账号"), {
     target: { value: "demo" },
   });
@@ -2331,7 +2474,7 @@ it("顶部总数独立于已加载和搜索，跨页选择、单条复制、追�
   expect(button("关联工单 · 2")).toBeTruthy();
   fireEvent.click(button("追问工单"));
   const ticketFollowup = within(screen.getByRole("dialog"));
-  expect(ticketFollowup.getByLabelText("禅道链接")).toHaveProperty("value", "");
+  expect(ticketFollowup.getByLabelText("任务链接")).toHaveProperty("value", "");
   fireEvent.click(button("引用当前工单"));
   fireEvent.click(button(/复制追问/));
   expect(writeText).toHaveBeenCalledTimes(2);
@@ -2359,7 +2502,7 @@ it("顶部总数独立于已加载和搜索，跨页选择、单条复制、追�
   fireEvent.click(button("新建草稿"));
   fireEvent.click(button("放弃并新建"));
   expect(screen.queryByText(/关联工单 ·/)).toBeNull();
-  expect(screen.getByLabelText("需求 / 问题描述")).toHaveProperty("value", "");
+  expect(screen.getByLabelText("任务说明")).toHaveProperty("value", "");
   expect(lists).toEqual([1, 2]);
 }, 30000);
 
@@ -2437,8 +2580,12 @@ it("跨页刷新合并请求，保留选择和备注，账号过期后清除会�
       window.dispatchEvent(new Event("focus"));
     });
     await act(async () => vi.advanceTimersByTimeAsync(120001));
-    expect(result.current.session).toBeUndefined();
-    expect(result.current.selected).toEqual([]);
+    expect(result.current.session?.account).toBe("demo");
+    expect(result.current.selected[0]).toMatchObject({
+      note: "保留单项说明",
+      warning: undefined,
+    });
+    expect(result.current.expired).toBe(true);
     expect(result.current.error).toContain("登录已过期");
   } finally {
     vi.useRealTimers();
@@ -2502,7 +2649,7 @@ it("缓存到期自动重验且请求失败只提示一次，保留可用旧列�
 it("工作台单条及临时组合分享经导入还原当前拖拽顺序，排除输入、临时编辑和历史", async () => {
   seedV010();
   start();
-  const notes = await screen.findByLabelText("需求 / 问题描述");
+  const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "仅本机保留的信息" } });
   await chooseAction("分享", "复制工作台分享内容");
   await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
@@ -2555,7 +2702,7 @@ it("工作台单条及临时组合分享经导入还原当前拖拽顺序，排�
 it("未改动的组合直接切换，新增片段取消后保留，恢复原状和成功保存后再次直接切换", async () => {
   seedV010();
   start();
-  await screen.findByLabelText("需求 / 问题描述");
+  await screen.findByLabelText("任务说明");
   for (const name of [
     "项目开发约束",
     "需求复核与提交消息",
@@ -2582,7 +2729,7 @@ it("未改动的组合直接切换，新增片段取消后保留，恢复原状�
   fireEvent.click(button("使用 Codex 内置浏览器 规范"));
   // Git 收尾默认收起说明，勾选后使用重新挂载的输入框验证快捷键。
   fireEvent.click(screen.getByRole("checkbox", { name: "本次引用说明" }));
-  const notes = screen.getByLabelText("需求 / 问题描述");
+  const notes = screen.getByLabelText("任务说明");
   fireEvent.keyDown(notes, { ctrlKey: true, key: "s", repeat: true });
   fireEvent.keyDown(notes, { ctrlKey: true, key: "s", isComposing: true });
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -2655,7 +2802,7 @@ it.each(["草稿", "历史"])(
     fireEvent.click(button("项目开发约束"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
-      (screen.getByLabelText("需求 / 问题描述") as HTMLTextAreaElement).value,
+      (screen.getByLabelText("任务说明") as HTMLTextAreaElement).value,
     ).toBe(draft.values.补充需求);
   },
 );
@@ -2691,7 +2838,7 @@ it("来源区块按模板归属分组，主模板变量不变成附加片段且�
     [...blocks].map((block) => (block as HTMLElement).dataset.promptId),
   ).toEqual(["extra", "variable-only"]);
   expect(blocks[0].textContent).toBe(
-    "片段 相同变量内容\n说明：片段中的说明\n结束",
+    "片段 相同变量内容\n任务说明：\n片段中的说明\n结束",
   );
   expect(blocks[1].textContent).toBe("相同变量内容");
   // 标签和底色仅来自展示属性，加入分组容器后正文仍须逐字符保持生成结果。
@@ -2765,8 +2912,7 @@ it("独立说明与追加工单按完整来源分块，连续编号与左侧顺�
   expect(handles.every((h) => !h.hasAttribute("disabled"))).toBe(true);
   const preview = document.querySelector<HTMLElement>(".preview-text")!;
   expect(
-    within(preview).getByRole("group", { name: "需求 / 问题描述预览" })
-      .textContent,
+    within(preview).getByRole("group", { name: "任务说明预览" }).textContent,
   ).toBe(input.text);
   expect(preview.querySelector(".preview-input-block")?.textContent).toBe(
     input.text,
@@ -2895,7 +3041,7 @@ it("主窗口关闭权限完整，持续输入只注册一次监听，取消关�
   } as unknown as windowApi.Window);
   try {
     const app = start();
-    const notes = await screen.findByLabelText("需求 / 问题描述");
+    const notes = await screen.findByLabelText("任务说明");
     const request = async () => {
       const event = new windowApi.CloseRequestedEvent({
         event: "tauri://close-requested",
@@ -2910,6 +3056,17 @@ it("主窗口关闭权限完整，持续输入只注册一次监听，取消关�
     expect(await request()).toBe(false);
     for (const value of ["输", "输入", "输入补充内容"])
       fireEvent.change(notes, { target: { value } });
+    // 托盘退出时管理窗口可能仍然打开。只显示一次草稿确认，取消后返回原窗口。
+    fireEvent.click(button("管理流程"));
+    expect(await request()).toBe(true);
+    expect(ipc).toHaveBeenCalledWith("desktop_reveal_close");
+    expect(await request()).toBe(true);
+    expect(screen.getAllByText("工作台草稿尚未保存")).toHaveLength(1);
+    expect(document.activeElement).toBe(button("取消关闭"));
+    fireEvent.click(button("取消关闭"));
+    expect(button("新增流程")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(button(/草稿 · 当前草稿/));
     fireEvent.change(screen.getByLabelText("暂存名称"), {
       target: { value: "未提交名称" },
@@ -2936,14 +3093,9 @@ it("主窗口关闭权限完整，持续输入只注册一次监听，取消关�
   }
 });
 
-it("全局按住 Ctrl 再双击 Shift 快速关开会先停止旧监听，启用失败时仍可在应用内搜索", async () => {
+it("只保留应用内双击 Shift，不再安装桌面全局快捷键", async () => {
   vi.mocked(isTauri).mockReturnValue(true);
-  const unlisten = vi.fn();
-  vi.mocked(listenDesktop).mockResolvedValue(unlisten);
-  const calls: boolean[] = [];
-  let finish!: () => void;
-  let revision = 1;
-  ipc.mockImplementation(async (cmd, args) => {
+  ipc.mockImplementation(async (cmd) => {
     if (cmd === "online_settings")
       return {
         enabled: false,
@@ -2951,146 +3103,23 @@ it("全局按住 Ctrl 再双击 Shift 快速关开会先停止旧监听，启用
         autoRefresh: false,
         sources: [],
       };
-    if (cmd === "load_library")
-      return {
-        revision,
-        content: JSON.stringify({
-          ...defaults,
-          globalSearch: { enabled: true },
-        }),
-      };
-    if (cmd === "save_library") return ++revision;
-    if (cmd === "set_double_shift") {
-      calls.push((args as { enabled: boolean }).enabled);
-      if (calls.length === 1)
-        return new Promise<void>((resolve) => {
-          finish = resolve;
-        });
-      if (calls.at(-1)) throw Error("监听启动失败");
-    }
-  });
-  start();
-  await screen.findByText("主提示词");
-  fireEvent.click(button("设置"));
-  const toggle = screen.getByRole("switch", { name: "启用桌面全局搜索" });
-  await screen.findByText("正在启用桌面全局搜索…");
-  await waitFor(() => expect(calls).toEqual([true]));
-  fireEvent.click(toggle);
-  await waitFor(() =>
-    expect(toggle.getAttribute("aria-checked")).toBe("false"),
-  );
-  fireEvent.click(toggle);
-  await screen.findByText("正在启用桌面全局搜索…");
-  expect(calls).toEqual([true]);
-  expect(unlisten).not.toHaveBeenCalled();
-  finish();
-  const status = await screen.findByText(/桌面全局搜索启用失败/, {
-    selector: 'p[role="status"]',
-  });
-  expect(status.classList.contains("danger")).toBe(true);
-  expect(calls).toEqual([true, false, true]);
-  expect(unlisten).toHaveBeenCalledTimes(1);
-  expect(unlisten.mock.invocationCallOrder[0]).toBeLessThan(
-    vi.mocked(listenDesktop).mock.invocationCallOrder[1],
-  );
-  expect(screen.queryByText(/桌面全局搜索已启用/)).toBeNull();
-  fireEvent.click(button("返回"));
-  doubleShiftSearch(window);
-  expect(await screen.findByRole("dialog", { name: "统一搜索" })).toBeTruthy();
-});
-
-it("后台按住 Ctrl 再双击 Shift 唤起一次，快捷复制成功后归还原窗口，卸载后忽略旧事件", async () => {
-  vi.mocked(isTauri).mockReturnValue(true);
-  const unlisten = vi.fn();
-  vi.mocked(listenDesktop).mockResolvedValue(unlisten);
-  const unminimize = vi.fn().mockResolvedValue(undefined);
-  const show = vi.fn().mockResolvedValue(undefined);
-  const setFocus = vi.fn().mockResolvedValue(undefined);
-  const getWindow = vi.mocked(windowApi.getCurrentWindow).mockReturnValue({
-    unminimize,
-    show,
-    setFocus,
-    onCloseRequested: vi.fn().mockResolvedValue(vi.fn()),
-  } as unknown as windowApi.Window);
-  ipc.mockImplementation(async (cmd) => {
     if (cmd === "load_library")
       return {
         revision: 1,
         content: JSON.stringify({
           ...defaults,
-          globalSearch: { enabled: true },
+          globalSearch: { enabled: false },
         }),
       };
-    if (cmd === "online_settings")
-      return {
-        enabled: false,
-        current: "official",
-        autoRefresh: false,
-        sources: [],
-      };
     if (cmd === "save_library") return 2;
-    if (cmd === "capture_search_focus") return 42;
-    if (cmd === "restore_search_focus") return true;
   });
-  try {
-    const app = start();
-    const input = await screen.findByLabelText("需求 / 问题描述");
-    input.focus();
-    await waitFor(() =>
-      expect(ipc).toHaveBeenCalledWith("set_double_shift", { enabled: true }),
-    );
-    const event = "agent-tips:double-shift";
-    const notify = vi
-      .mocked(listenDesktop)
-      .mock.calls.find(([key]) => key === event)![1];
-    const signal = () => notify({ event, id: 1, payload: null });
-    // 一次前置窗口操作仍在进行时收到重复通知，不能重新捕获或覆盖要归还的窗口。
-    await act(async () => {
-      signal();
-      signal();
-    });
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "统一搜索" }),
-    );
-    expect(unminimize).toHaveBeenCalledTimes(1);
-    expect(show).toHaveBeenCalledTimes(1);
-    expect(setFocus).toHaveBeenCalledTimes(1);
-    expect(unminimize.mock.invocationCallOrder[0]).toBeLessThan(
-      show.mock.invocationCallOrder[0],
-    );
-    expect(show.mock.invocationCallOrder[0]).toBeLessThan(
-      setFocus.mock.invocationCallOrder[0],
-    );
-    fireEvent.change(dialog.getByRole("textbox"), {
-      target: { value: "列出本轮改动" },
-    });
-    fireEvent.click(
-      dialog.getByRole("button", { name: "复制「列出本轮改动」" }),
-    );
-    await waitFor(() =>
-      expect(ipc).toHaveBeenCalledWith("restore_search_focus", {
-        generation: 42,
-      }),
-    );
-    const restored = ipc.mock.calls.findIndex(
-      ([cmd]) => cmd === "restore_search_focus",
-    );
-    expect(writeText.mock.invocationCallOrder[0]).toBeLessThan(
-      ipc.mock.invocationCallOrder[restored],
-    );
-    app.unmount();
-    await waitFor(() => expect(unlisten).toHaveBeenCalledTimes(1));
-    expect(ipc).toHaveBeenCalledWith("set_double_shift", { enabled: false });
-    signal();
-    expect(
-      ipc.mock.calls.filter(([cmd]) => cmd === "capture_search_focus"),
-    ).toHaveLength(1);
-  } finally {
-    getWindow.mockRestore();
-  }
+  start();
+  await screen.findByLabelText("任务说明");
+  expect(ipc).not.toHaveBeenCalledWith("set_double_shift", expect.anything());
+  doubleShiftSearch(window);
+  expect(await screen.findByRole("dialog", { name: "统一搜索" })).toBeTruthy();
 });
-
-it("HTTP 首次登录需要风险授权，记住后启动自动恢复且不重复请求", async () => {
+it("HTTP 首次登录需要风险授权，记忆账号密码后不会因表单操作重复登录", async () => {
   vi.mocked(isTauri).mockReturnValue(true);
   const data = {
     ...defaults,
@@ -3098,7 +3127,7 @@ it("HTTP 首次登录需要风险授权，记住后启动自动恢复且不重�
       ...defaults.integration,
       enabled: true,
       server: "http://example.invalid",
-      remember: true,
+      remember: false,
     },
   };
   ipc.mockImplementation(async (cmd) => {
@@ -3111,16 +3140,22 @@ it("HTTP 首次登录需要风险授权，记住后启动自动恢复且不重�
       };
     if (cmd === "load_library")
       return { revision: 1, content: JSON.stringify(data) };
+    if (cmd === "save_library") return 2;
     if (cmd === "zen_login") throw "认证失败样例";
   });
   start();
   await screen.findByText("主提示词");
+  const attempts = () => ipc.mock.calls.filter(([cmd]) => cmd === "zen_login");
   fireEvent.click(button("设置"));
-  fireEvent.click(button("禅道连接"));
+  fireEvent.click(button("任务来源"));
   const risk = screen.getByRole("checkbox", {
     name: /我了解 HTTP/,
   }) as HTMLInputElement;
+  expect(risk.closest("label")?.textContent).toContain(
+    "若同时启用账号和密码记忆",
+  );
   expect(risk.checked).toBe(false);
+  fireEvent.click(screen.getByRole("switch", { name: "记住账号和密码" }));
   fireEvent.change(screen.getByLabelText("登录账号"), {
     target: { value: "demo" },
   });
@@ -3128,15 +3163,24 @@ it("HTTP 首次登录需要风险授权，记住后启动自动恢复且不重�
     target: { value: "样例" },
   });
   fireEvent.click(button("登录"));
-  const attempts = () => ipc.mock.calls.filter(([cmd]) => cmd === "zen_login");
-  await waitFor(() => expect(attempts()).toHaveLength(1));
-  expect(attempts()[0][1]).toMatchObject({
-    input: { allow_http: false, restore: true },
-  });
+  expect(attempts()).toHaveLength(0);
   fireEvent.click(risk);
   fireEvent.click(button("登录"));
-  await waitFor(() => expect(attempts()).toHaveLength(2));
-  expect(risk.checked).toBe(false);
+  await waitFor(() => expect(attempts()).toHaveLength(1));
+  expect(risk.checked).toBe(true);
+  expect(attempts()[0][1]).toMatchObject({
+    input: {
+      allow_http: true,
+      allow_http_restore: true,
+      restore: false,
+      remember: true,
+    },
+  });
+  fireEvent.change(screen.getByLabelText("登录账号"), {
+    target: { value: "another" },
+  });
+  // 账号输入不会擅自清除用户已确认的 HTTP 风险，提交登录时仍按当前账号绑定授权。
+  expect(risk.checked).toBe(true);
   await waitFor(() =>
     expect(
       screen.getByLabelText("登录账号").closest("fieldset")?.disabled,
@@ -3146,7 +3190,32 @@ it("HTTP 首次登录需要风险授权，记住后启动自动恢复且不重�
     target: { value: "https://example.invalid" },
   });
   expect(screen.queryByRole("checkbox", { name: /我了解 HTTP/ })).toBeNull();
-  expect(attempts()).toHaveLength(2);
+  const cache = screen.getByRole("switch", { name: "复用待办列表" });
+  expect(cache.matches(":disabled")).toBe(false);
+  fireEvent.click(cache);
+  await waitFor(() => expect(cache.getAttribute("aria-checked")).toBe("false"));
+  const saved = ipc.mock.calls.find(([cmd]) => cmd === "save_library");
+  expect(
+    JSON.parse((saved?.[1] as { content: string }).content).integration,
+  ).toMatchObject({ server: data.integration.server, cache: false });
+  expect(screen.getByDisplayValue("https://example.invalid")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("服务器地址"), {
+    target: { value: "http://other.invalid" },
+  });
+  const next = screen.getByRole("checkbox", {
+    name: /我了解 HTTP/,
+  }) as HTMLInputElement;
+  expect(next.checked).toBe(false);
+  expect(
+    cache.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  fireEvent.click(next);
+  fireEvent.click(screen.getByRole("switch", { name: "记住账号和密码" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("登录账号").matches(":disabled")).toBe(false),
+  );
+  expect(next.checked).toBe(true);
+  expect(attempts()).toHaveLength(1);
 }, 15000);
 
 // jsdom 校验组件实际使用的 CSS 级联和伸缩约束。像素边界与长文本裁切另由生产页面复核。
@@ -3285,14 +3354,20 @@ it("附加片段以独立分组底色呈现，默认偏好开启且项目资料�
     fireEvent.click(button("设置"));
     fireEvent.click(button("项目规则"));
     const pickersBefore = screen.queryAllByRole("button", {
-      name: "选择本地文件",
+      name: "选择本地资料",
     }).length;
     addDemoMaterial();
     const pickersAfter = screen.getAllByRole("button", {
-      name: "选择本地文件",
+      name: "选择本地资料",
     });
     expect(pickersAfter).toHaveLength(pickersBefore + 1);
-    expect(pickersAfter.at(-1)?.classList.contains("icon")).toBe(true);
+    const pick = pickersAfter.at(-1)!;
+    expect(pick.classList.contains("btn")).toBe(true);
+    expect(pick.classList.contains("mini")).toBe(false);
+    expect(pick.closest(".field-heading")?.textContent).toContain(
+      "资料路径或链接",
+    );
+    expect(pick.querySelector("svg")).toBeNull();
   } finally {
     sheet.remove();
   }
@@ -3301,8 +3376,25 @@ it("附加片段以独立分组底色呈现，默认偏好开启且项目资料�
 it("未填写时标记必填但不标错，点击复制后聚焦，修正字段后立即解除", async () => {
   start();
   await screen.findByText("主提示词");
+  expect(screen.queryByText(/待填写 ·/)).toBeNull();
   fireEvent.click(button("按说明文档开发 文档"));
   const path = screen.getByLabelText("说明文档路径");
+  const field = within(path.closest<HTMLElement>(".group-field")!);
+  expect(
+    field
+      .getByRole("button", { name: "选择本地资料" })
+      .classList.contains("mini"),
+  ).toBe(true);
+  // 关闭时只保留读屏说明，用户打开问号后才显示正文。
+  expect(
+    field.getByText("此字段只接受文件").classList.contains("sr-only"),
+  ).toBe(true);
+  const help = field.getByRole("button", { name: "说明文档路径可填写什么" });
+  fireEvent.click(help);
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    "此字段只接受文件",
+  );
+  fireEvent.click(help);
   expect(path.getAttribute("aria-required")).toBe("true");
   expect(path.getAttribute("aria-invalid")).toBe("false");
   expect(
@@ -3323,7 +3415,7 @@ it("未填写时标记必填但不标错，点击复制后聚焦，修正字段�
 it("重新生成和清空输入可以撤销，编辑之后的旧通知不能覆盖新内容", async () => {
   start();
   const notes = (await screen.findByLabelText(
-    "需求 / 问题描述",
+    "任务说明",
   )) as HTMLTextAreaElement;
   const undo = async (message: string) => {
     const notice = (await screen.findByText(message)).closest("li")!;
@@ -3384,7 +3476,7 @@ it.each([true, false])(
       }),
     );
     const app = start();
-    const notes = await screen.findByLabelText("需求 / 问题描述");
+    const notes = await screen.findByLabelText("任务说明");
     let id;
     for (const value of ["第一版", "最后保存"]) {
       fireEvent.change(notes, { target: { value } });
@@ -3410,7 +3502,7 @@ it.each([true, false])(
     fireEvent.change(notes, { target: { value: "未保存输入" } });
     app.unmount();
     start();
-    const next = await screen.findByLabelText("需求 / 问题描述");
+    const next = await screen.findByLabelText("任务说明");
     fireEvent.click(button(/草稿 · 当前草稿/));
     if (!persistDrafts) {
       expect(screen.queryByText("我的任务")).toBeNull();
@@ -3645,7 +3737,7 @@ it("原生复制返回前离开当前页面，失效操作不通过 Web API 重�
   const finish = pauseNativeCopy();
   start();
   await screen.findByText("主提示词");
-  fireEvent.change(screen.getByLabelText("需求 / 问题描述"), {
+  fireEvent.change(screen.getByLabelText("任务说明"), {
     target: { value: "仅供本次测试的内容" },
   });
   fireEvent.click(button(/复制提示词 Ctrl/));

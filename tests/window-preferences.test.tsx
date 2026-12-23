@@ -122,12 +122,12 @@ it("恢复默认设置和出厂设置都移除启动项，部分失败需报告"
   ipc.mockRejectedValueOnce("无法清理启动项").mockResolvedValue(false);
   await expect(resetWindowPreferences(false)).rejects.toThrow("无法清理启动项");
   expect(ipc).toHaveBeenCalledWith("tray_preference", {
-    enabled: false,
+    enabled: true,
     factory: false,
   });
   await resetWindowPreferences(true);
   expect(ipc).toHaveBeenCalledWith("tray_preference", {
-    enabled: false,
+    enabled: true,
     factory: true,
   });
   expect(
@@ -166,16 +166,19 @@ it("关闭到托盘时保留表单，真正退出经过保护，重复关闭和�
   done(true);
   expect(await first).toBe(true);
   expect(guard).not.toHaveBeenCalled();
+  expect(ipc).not.toHaveBeenCalledWith("desktop_reveal_close");
   ipc.mockRejectedValueOnce("托盘不可用").mockResolvedValue(false);
   expect(await close()).toBe(true);
   expect(guard).not.toHaveBeenCalled();
   expect(await close()).toBe(true);
   expect(guard).toHaveBeenCalledTimes(1);
+  expect(ipc).toHaveBeenLastCalledWith("desktop_reveal_close");
   allow.current = true;
   expect(await close()).toBe(false);
   expect(allow.current).toBe(false);
   guard.mockReturnValue(false);
   expect(await close()).toBe(false);
+  expect(ipc).toHaveBeenLastCalledWith("desktop_close");
 });
 
 it("关闭全局按键监听后仍可主动从托盘打开搜索，弹窗独占焦点", async () => {
@@ -206,44 +209,15 @@ it("关闭全局按键监听后仍可主动从托盘打开搜索，弹窗独占�
   expect(ipc).not.toHaveBeenCalled();
 });
 
-it("从托盘唤回受保护的编辑流程只显示窗口，卸载后的唤起不再抢焦点", async () => {
-  const listen = vi.mocked(listenGlobal).mockResolvedValue(vi.fn());
-  const unminimize = vi.fn().mockResolvedValue(undefined);
-  const show = vi.fn().mockResolvedValue(undefined);
-  const setFocus = vi.fn().mockResolvedValue(undefined);
-  target.mockReturnValue({
-    unminimize,
-    show,
-    setFocus,
-  } as unknown as DesktopWindow);
+it("取消桌面全局快捷键监听，应用内双击 Shift 仍保持启用状态", async () => {
+  const listen = vi.mocked(listenGlobal);
   const open = vi.fn();
-  const { result, unmount } = renderHook(() =>
-    useSearchShortcut(true, () => false, open),
+  const { result } = renderHook(() =>
+    useSearchShortcut(true, () => true, open),
   );
   await waitFor(() => expect(result.current).toBe("active"));
-  const activate = () =>
-    listen.mock.calls[0][1]({
-      event: "agent-tips:double-shift",
-      id: 1,
-      payload: null,
-    });
-  await act(async () => {
-    activate();
-    activate();
-  });
-  expect(show).toHaveBeenCalledTimes(1);
-  expect(setFocus).toHaveBeenCalledTimes(1);
-  expect(open).not.toHaveBeenCalled();
-  expect(ipc).not.toHaveBeenCalledWith("capture_search_focus");
-  let complete!: () => void;
-  unminimize.mockReturnValueOnce(
-    new Promise<void>((resolve) => {
-      complete = resolve;
-    }),
+  expect(listen).not.toHaveBeenCalledWith(
+    "agent-tips:double-shift",
+    expect.any(Function),
   );
-  activate();
-  unmount();
-  await act(async () => complete());
-  expect(show).toHaveBeenCalledTimes(1);
-  expect(setFocus).toHaveBeenCalledTimes(1);
 });

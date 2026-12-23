@@ -39,6 +39,9 @@
   overflow: hidden;
   background: var(--bg-card);
 }
+.about-card > * {
+  padding: 16px 20px;
+}
 .settings-card > * {
   min-width: 0;
   padding: var(--panel-inset) 16px;
@@ -81,6 +84,9 @@
 .setting-row img {
   border-radius: 8px;
   margin-right: 4px;
+}
+.about-identity {
+  align-items: center;
 }
 .setting-row.links {
   gap: 8px;
@@ -251,19 +257,6 @@
 .material-row > .icon {
   margin-bottom: 2px;
 }
-.material-value-control {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.material-value-control .field {
-  min-width: 0;
-  flex: 1;
-}
-.material-value-control .icon {
-  flex: none;
-}
 .setting-stack .field-name {
   font-size: 12px;
   line-height: 18px;
@@ -289,17 +282,14 @@
   align-items: center;
   min-height: var(--control-sm);
 }
-.settings-reset .setting-row,
-.search-preference {
+.settings-reset .setting-row {
   flex-wrap: wrap;
   gap: 8px 16px;
 }
-.settings-reset .setting-row > .grow,
-.search-preference > .grow {
+.settings-reset .setting-row > .grow {
   flex: 1 1 260px;
 }
-.settings-reset .setting-row > .btn,
-.search-preference > :last-child {
+.settings-reset .setting-row > .btn {
   margin-left: auto;
 }
 .search-preference label {

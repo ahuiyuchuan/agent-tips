@@ -29,6 +29,41 @@ const item = (id: string): Prompt => previous.prompts.find((p) => p.id === id)!;
 const task = "https://example.invalid/index.php?m=task&f=view&taskID=10";
 const bug = "https://example.invalid/bug-view-12.html";
 describe("工单输入", () => {
+  it("任务说明标签和间距不依赖任务链接在模板中的出现顺序", () => {
+    const before = {
+      ...item("scope"),
+      body: "{{补充需求}}\n{{禅道链接}}",
+    };
+    const after = {
+      ...item("scope"),
+      body: "{{禅道链接}}\n补充说明：{{补充需求}}",
+    };
+    for (const prompt of [before, after]) {
+      const result = compose([prompt], {
+        补充需求: "补充内容",
+        禅道链接: task,
+      });
+      expect(
+        result.segments.some((segment) => segment.label === "任务说明"),
+      ).toBe(true);
+    }
+    expect(
+      compose([after], { 补充需求: "补充内容", 禅道链接: task }).text,
+    ).toBe(task + "\n\n任务说明：\n补充内容");
+  });
+  it("只在同一模板的相邻工单和任务说明之间补空行，保留自定义段落", () => {
+    const link = { ...item("scope"), body: "{{禅道链接}}" };
+    const notes = { ...link, id: "notes", body: "{{补充需求}}" };
+    const values = { 禅道链接: task, 补充需求: "复核", 模块: "订单" };
+    const label = "任务说明：\n复核";
+    expect(compose([link, notes], values).text).toBe(task + "\n\n" + label);
+    const render = (middle: string) =>
+      compose([{ ...link, body: link.body + middle + notes.body }], values)
+        .text;
+    expect(render("\n{{模块}}\n")).toBe(task + "\n订单\n" + label);
+    expect(render("\r\n")).toBe(task + "\r\n\r\n" + label);
+    expect(render("\n\n\n")).toBe(task + "\n\n\n" + label);
+  });
   it("按首次出现顺序去重，兼容聊天 Markdown 与 Windows 换行", () => {
     expect(
       normalizeLinks("  " + task + "\r\n[任务](" + task + ")\n\n" + bug + "\\"),
@@ -43,7 +78,7 @@ describe("工单输入", () => {
     expect(issueType(task + "\n" + bug)).toBeUndefined();
     expect(issueType("https://example.invalid")).toBeUndefined();
   });
-  it("禁止复制空白必填项，不输出空补充说明", () => {
+  it("禁止复制空白必填项，不输出空任务说明", () => {
     const empty = compose([item("develop")], { 禅道链接: " " });
     expect(empty.missing).toEqual(["禅道链接"]);
     const done = compose([item("develop")], { 禅道链接: task });
@@ -124,6 +159,12 @@ describe("多轮使用", () => {
     // 桌面开关沿用原值，只有已停用的自定义组合键不再进入新快照。
     expect(previous).toEqual({
       ...initialSnapshot,
+      organization: expect.objectContaining({ fallbackId: "unassigned" }),
+      prompts: initialSnapshot.prompts.map((p) => ({
+        ...p,
+        categoryId: "category:" + p.category,
+        constraint: p.category === "规范",
+      })),
       globalSearch: { enabled: initialSnapshot.globalSearch.enabled },
     });
     expect(previous.prompts).toHaveLength(34);
@@ -157,7 +198,11 @@ describe("多轮使用", () => {
     };
     const updated = removePrompt(removePrompt(data, "commit"), "scope");
     expect(updated.combos.some((c) => c.id === "git")).toBe(false);
-    expect(updated.history).toEqual(data.history);
+    expect(updated.history[0].text).toBe(data.history[0].text);
+    expect(updated.history[0].draft?.ids).not.toContain("commit");
+    expect(updated.history[0].draft?.snapshots?.[0].body).toBe(
+      item("commit").body,
+    );
     expect(previous.combos).toHaveLength(4);
     expect(librarySchema.safeParse(updated).success).toBe(true);
     expect(

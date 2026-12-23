@@ -4,6 +4,7 @@
  * @author ahui
  */
 import { defaultShortcutIds } from "../lib/workflow";
+import { librarySchema } from "../lib/prompts";
 import type { Library, Prompt } from "../lib/prompts";
 // 明确列出随软件交付的正文。在线目录由独立构建发布，绝不按目录通配打包。
 const texts = import.meta.glob<string>(
@@ -98,9 +99,9 @@ const items: [string, string, Prompt["category"], string?][] = [
     "请根据与本次任务有关的待提交业务代码，参考各仓库以往提交的风格、写法和规范，分别提供 Git 提交消息。覆盖本次全部业务改动，突出关键细节、边界和交互，详细但不赘述。排除测试、文档、已提交及无关改动。没有业务改动的仓库请明确说明。仅提供消息，不执行提交或推送。",
   ],
 ];
-export const defaults: Library = {
+export const defaults: Library = librarySchema.parse({
   version: 1,
-  catalogVersion: 2,
+  catalogVersion: 3,
   dismissStar: false,
   integration,
   theme: "system",
@@ -121,4 +122,4 @@ export const defaults: Library = {
     body: body ?? texts["./" + id + ".txt"].trim(),
   })),
   combos: [{ id: "git", name: "提交前检查", ids: ["commit", "scope"] }],
-};
+});

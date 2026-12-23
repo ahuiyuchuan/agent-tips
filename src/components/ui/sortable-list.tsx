@@ -5,6 +5,7 @@
 import {
   DndContext,
   type CollisionDetection,
+  type Modifier,
   PointerSensor,
   KeyboardSensor,
   closestCenter,
@@ -58,6 +59,11 @@ const withinGroup: CollisionDetection = (args) => {
   }
   return closestCenter(args);
 };
+/** 组织配置、提示词库和工单列表均为垂直排序，拖动时禁止横向位移以避免容器出现横向滚动条。 */
+const restrictToVerticalAxis: Modifier = ({ transform }) => ({
+  ...transform,
+  x: 0,
+});
 /** 分组各自拥有碰撞范围。拖出分组时取消移动，键盘上下键也只能到达本组条目。 */
 export function SortableList<T extends Item>({
   items,
@@ -111,6 +117,7 @@ export function SortableList<T extends Item>({
             key={key}
             sensors={sensors}
             collisionDetection={withinGroup}
+            modifiers={[restrictToVerticalAxis]}
             accessibility={{
               // 工单以原链接作为稳定 ID，读屏应使用与手柄相同的短名称，不朗读内部地址。
               announcements: {

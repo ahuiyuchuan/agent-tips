@@ -28,7 +28,6 @@ import {
   Sun,
   Trash2,
   Plus,
-  FolderOpen,
 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -49,11 +48,11 @@ import { issueKind } from "../../lib/prompts";
 import { desktop, type Zen } from "../../hooks/useZentao";
 import { historyLimit, validUrl, type Library } from "../../lib/prompts";
 import type { WorkspaceDraft } from "../../lib/prompts";
-import { chooseFiles } from "../../lib/references";
+import { MaterialButton } from "../References";
 import type { TransferMode } from "../../lib/packages";
 const tabs = {
   通用: SlidersHorizontal,
-  禅道连接: Network,
+  任务来源: Network,
   项目规则: Workflow,
   数据: Database,
   关于: Info,
@@ -66,7 +65,7 @@ export type LeaveSettings = (target: {
 }) => void;
 interface Base {
   data: Library;
-  save: (next: Library, done?: () => void) => void;
+  save: (next: Library, done?: () => void) => Promise<boolean> | boolean | void;
   zen: Zen;
   busy: boolean;
 }
@@ -87,16 +86,7 @@ interface Props extends Base {
   reset?: (kind: ResetKind) => Promise<string>;
 }
 
-// 偏好写入与桌面监听是两个步骤，只展示当前监听状态，注册失败时仍可从应用内搜索。
-const searchStatus: Record<Props["shortcutStatus"], string> = {
-  off: "桌面全局搜索已关闭，仅在应用内生效。",
-  registering: "正在启用桌面全局搜索…",
-  active: "桌面全局搜索已启用，可在其他应用中唤起。",
-  failed: "桌面全局搜索启用失败，仍可在应用内搜索。",
-  unavailable: "当前环境不支持桌面全局搜索，仍可在应用内搜索。",
-};
-
-/** 连接测试不发送账号。修改地址后先保存再登录，防止把原站点口令意外发送至其他服务器。 */
+/** 连接测试不发送账号。登录始终使用当前输入的服务器地址。 */
 function Connection({
   data,
   save,
@@ -118,14 +108,63 @@ function Connection({
   }) {
   const config = data.integration;
   const [account, setAccount] = useState(zen.session?.account ?? "");
-  const [password, setPassword] = useState("");
-  // 父级只知是否有输入，不接收口令。离开后仍随表单销毁，避免秘密随页面驻留。
+  // 已记住的口令只在原站点和原账号下使用。编辑目标后暂不展示，改回时仍可使用。
+  // 用户主动清空用空字符串表示，不能在清空后又自动填入已保存的值。
+  const [savedLogin, setSavedLogin] = useState<{
+    server: string;
+    account: string;
+    password: string;
+  }>();
+  const [passwordDraft, setPasswordDraft] = useState<string>();
+  const savedPassword =
+    savedLogin?.server === server.trim() &&
+    savedLogin.account === account.trim()
+      ? savedLogin.password
+      : "";
+  const password = passwordDraft ?? savedPassword;
   useEffect(() => {
-    markSecret(!!password);
+    // 未提交保护只针对新输入。自动回填、成功认证及改回原口令都可直接离开。
+    markSecret(!!passwordDraft && passwordDraft !== savedPassword);
     return () => markSecret(false);
-  }, [!!password, markSecret]);
+  }, [passwordDraft, savedPassword, markSecret]);
+  // 开启只修改本次表单意图，直到用户认证成功才落库，避免误恢复上一个账号的凭据。
+  const [rememberOverride, setRememberOverride] = useState<boolean>();
+  const remember = rememberOverride ?? config.remember;
+  const credentialEdited = useRef(false);
+  useEffect(() => {
+    if (
+      !config.enabled ||
+      !config.remember ||
+      !remember ||
+      !isTauri() ||
+      server.trim() !== config.server
+    )
+      return;
+    let current = true;
+    void desktop<{ account: string; password: string } | null>(
+      "zen_remembered_credentials",
+      { server: config.server, binding: config.binding },
+    )
+      .then((saved) => {
+        if (!current || !saved || credentialEdited.current) return;
+        setAccount(saved.account);
+        setSavedLogin({ ...saved, server: config.server });
+      })
+      .catch(() => {
+        // 凭据不可用时保留表单原状，登录服务会返回可读的恢复结果。
+      });
+    return () => {
+      current = false;
+    };
+  }, [
+    config.enabled,
+    config.remember,
+    remember,
+    config.server,
+    config.binding,
+    server,
+  ]);
   const [allow, setAllow] = useState(false);
-  const [notice, setNotice] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const lock = useRef(false);
   const changed = server.trim() !== config.server;
@@ -133,16 +172,20 @@ function Connection({
   // 测试和保存使用同一站点约束。输入中不报错，保存失败后错误留在字段旁。
   const validServer = validUrl(server.trim()) && !/[?#]/.test(server);
   const invalidServer = submitted && changed && !validServer;
-  const run = async (action: () => Promise<void>, success: string) => {
+  const run = async (action: () => Promise<string | void>, success: string) => {
     if (lock.current) return;
     lock.current = true;
     setPending(true);
-    setNotice("");
     try {
-      await action();
-      setNotice(success);
+      const result = (await action()) || success;
+      if (result) {
+        if (/已登录，但/.test(result)) toast.warning(result);
+        else if (/失败|无法|不能|未能|请检查|异常/.test(result))
+          toast.error(result);
+        else toast.success(result);
+      }
     } catch (e) {
-      setNotice(typeof e === "string" ? e : "连接失败，请重试");
+      toast.error(typeof e === "string" ? e : "连接失败，请重试");
     } finally {
       lock.current = false;
       setPending(false);
@@ -150,45 +193,98 @@ function Connection({
   };
   const update = (patch: Partial<Library["integration"]>, reset = false) => {
     const persist = () =>
-      save({ ...data, integration: { ...config, ...patch } }, () => {
-        if (patch.enabled === false) setServer(config.server);
-        setNotice("设置已保存");
-      });
+      save(
+        {
+          ...data,
+          integration: {
+            ...config,
+            ...patch,
+          },
+        },
+        () => {
+          if (patch.enabled === false) setServer(config.server);
+          toast.success("设置已保存");
+        },
+      );
     if (reset) {
-      setPassword("");
+      setPasswordDraft(undefined);
+      credentialEdited.current = false;
       setAllow(false);
-      setAccount("");
+      if (!config.remember) {
+        setSavedLogin(undefined);
+        setAccount("");
+      }
+      setRememberOverride(undefined);
       void run(async () => {
-        await zen.logout();
+        await zen.logout(config.remember);
         persist();
       }, "");
     } else persist();
   };
-  const login = (restore: boolean) => {
-    // 即使通过键盘或快速连击进入，也只能向已保存站点提交一次明确授权。
+  const login = () => {
+    setSubmitted(true);
     if (
       !isTauri() ||
       lock.current ||
       busy ||
       pending ||
-      changed ||
-      (insecure && !allow && !restore) ||
-      (restore ? !config.remember : !account.trim() || !password)
+      !validServer ||
+      (insecure && !allow) ||
+      !account.trim() ||
+      !password
     )
       return;
     const input = {
       account: account.trim(),
-      password: restore ? "" : password,
-      restore,
-      allow_http: allow,
+      password,
+      restore: false,
+      allow_http: insecure && allow,
+      remember,
+      allow_http_restore: insecure && allow && remember,
+      binding: remember ? crypto.randomUUID() : undefined,
+      server: server.trim(),
     };
-    setPassword("");
-    setAllow(false);
-    void run(() => zen.login(input), "登录成功，可以打开我的禅道");
+    void run(async () => {
+      const session = await zen.login(input);
+      // 认证通过后即结束编辑。即使绑定未变化、系统没有再次回填，也保留同一目标的掩码。
+      setSavedLogin(
+        remember
+          ? { server: input.server, account: input.account, password }
+          : undefined,
+      );
+      setPasswordDraft(undefined);
+      // 本次认证已确定账号与口令，迟到的旧凭据读取结果不能覆盖当前表单。
+      credentialEdited.current = true;
+      setAllow(false);
+      if (
+        server.trim() !== config.server ||
+        config.remember !== remember ||
+        config.binding !== session.binding
+      ) {
+        const stored = await save({
+          ...data,
+          integration: {
+            ...config,
+            server: server.trim(),
+            remember,
+            binding: session.binding,
+          },
+        });
+        setRememberOverride(remember);
+        if (session.warning)
+          return stored === false
+            ? "已登录，但系统凭据与本机连接设置均未保存，请重新认证"
+            : session.warning;
+        return stored === false
+          ? "已登录，但本机地址或记忆偏好未保存，请重试保存设置"
+          : "登录成功，连接设置已保存";
+      }
+      return session.warning || "登录成功，可以打开我的禅道";
+    }, "登录成功，可以打开我的禅道");
   };
-  const disabled = pending || busy;
+  const disabled = pending || busy || zen.connecting;
   return (
-    <section className="settings-card">
+    <section className="settings-card" aria-busy={pending || zen.connecting}>
       <div className="setting-row">
         <div className="grow">
           <label htmlFor="pref-integration">
@@ -196,7 +292,7 @@ function Connection({
           </label>
           <p className="muted">
             {config.enabled && (zen.session || config.remember)
-              ? "关闭集成或记住登录会退出账号并清除保存的禅道凭据。"
+              ? "关闭集成或退出登录会结束当前会话。关闭账号和密码记忆会删除已保存的凭据。"
               : "连接后可在工作台选择指派给你的任务和 Bug。"}
           </p>
         </div>
@@ -231,8 +327,6 @@ function Connection({
                   setServer(e.target.value);
                   setSubmitted(false);
                   setAllow(false);
-                  setPassword("");
-                  setNotice("");
                 }}
               />
             </div>
@@ -258,23 +352,6 @@ function Connection({
                 测试连接
               </button>
             </HoverTip>
-            {changed && (
-              <button
-                className="btn self-end"
-                onClick={() => {
-                  if (!validServer) {
-                    setSubmitted(true);
-                    document.getElementById("zen-server")?.focus();
-                    return;
-                  }
-                  update({ server: server.trim() }, true);
-                }}
-              >
-                {zen.session || config.remember
-                  ? "保存并退出原账号"
-                  : "保存地址"}
-              </button>
-            )}
             {invalidServer && (
               <p
                 id="zen-server-error"
@@ -287,49 +364,79 @@ function Connection({
             )}
             {changed && (
               <p className="muted w-full">
-                请先保存新地址再登录。
-                {(zen.session || config.remember) &&
-                  "保存后会退出原账号并清除已保存的禅道凭据。"}
+                登录成功后会自动保存当前服务器地址。
               </p>
             )}
           </fieldset>
           <div className="setting-row">
-            <strong className="grow">
+            <strong className="grow" role="status">
               {zen.session
                 ? "已登录 · " +
                   zen.session.name +
                   "（" +
                   zen.session.account +
                   "）"
-                : "未连接 · 账号密码认证"}
+                : zen.connecting
+                  ? "正在认证，请稍候…"
+                  : "未连接 · 账号密码认证"}
             </strong>
             {zen.session && (
-              <button
-                disabled={disabled || changed}
-                className="btn"
-                onClick={open}
-              >
+              <span className="muted text-caption">
+                当前会话 · {zen.session.server} · {zen.session.account}
+              </span>
+            )}
+            {zen.session && (
+              <button disabled={disabled} className="btn" onClick={open}>
                 我的禅道
               </button>
             )}
-            {(zen.session || config.remember) && (
+            {zen.session && (
               <button
                 disabled={disabled}
                 className="btn"
                 onClick={() =>
                   run(async () => {
-                    await zen.logout();
-                    setPassword("");
+                    let removal = "";
+                    try {
+                      await zen.logout(config.remember);
+                    } catch (e) {
+                      removal = typeof e === "string" ? e : "凭据删除失败";
+                    }
+                    // 已关闭记忆时没有待清除的偏好，不额外写入主库，避免退出
+                    // 账号时产生无意义的 IPC 请求。仍清除残留绑定标识，兼容旧库。
+                    const stored =
+                      !config.remember && config.binding
+                        ? await save({
+                            ...data,
+                            integration: {
+                              ...config,
+                              remember: false,
+                              binding: undefined,
+                            },
+                          })
+                        : true;
                     setAllow(false);
-                    setAccount("");
-                  }, "已退出并清除保存的凭据")
+                    if (!config.remember) {
+                      setPasswordDraft(undefined);
+                      setSavedLogin(undefined);
+                      setAccount("");
+                      setRememberOverride(false);
+                    }
+                    return removal
+                      ? "已退出，自动恢复已关闭，但" + removal
+                      : stored === false
+                        ? "已退出，连接设置保存失败。请保持记忆开关关闭并重新保存"
+                        : config.remember
+                          ? "已退出登录，账号和密码仍保存在 Windows 凭据管理器"
+                          : "已退出并关闭账号和密码记忆";
+                  }, "")
                 }
               >
                 退出登录
               </button>
             )}
           </div>
-          <fieldset disabled={disabled || changed} className="setting-stack">
+          <fieldset disabled={disabled} className="setting-stack">
             {!isTauri() && (
               <p className="muted">
                 浏览器预览不发送认证信息，请在桌面端测试连接或登录。
@@ -355,9 +462,7 @@ function Connection({
                   value={account}
                   onChange={(e) => {
                     setAccount(e.target.value);
-                    setPassword("");
-                    setAllow(false);
-                    setNotice("");
+                    credentialEdited.current = true;
                   }}
                 />
               </div>
@@ -379,39 +484,65 @@ function Connection({
                   disabled={!isTauri()}
                   type="password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPasswordDraft(e.target.value);
+                    credentialEdited.current = true;
+                  }}
                 />
               </div>
             </div>
-            {insecure && (
-              <label className="notice">
-                <Checkbox
-                  checked={allow}
-                  aria-required="true"
-                  onChange={(e) => setAllow(e.target.checked)}
-                />{" "}
-                <span>
-                  我了解 HTTP
-                  会明文传输账号、密码和令牌的风险，允许本次登录。若记住登录，之后会自动通过
-                  HTTP 恢复令牌，直至禅道判定登录过期。建议使用 HTTPS。
-                </span>
-              </label>
-            )}
             <div className="flex items-center gap-2">
               <label htmlFor="pref-remember">
-                <strong>记住登录</strong>
+                <strong>记住账号和密码</strong>
               </label>
               <HelpTip title="登录信息保存在哪里">
-                启用后，登录令牌由 Windows
-                凭据管理器保存。下次启动时自动验证并恢复有效登录，无需保存密码。
+                启用后账号和密码保存在 Windows
+                凭据管理器。启动时先验证登录状态。禅道确认登录失效后，应用会用已保存的密码自动登录一次。使用
+                HTTP 时，还需在登录时确认当前站点和账号的风险并开启记忆。
               </HelpTip>
               <div className="grow" />
               <Switch
                 id="pref-remember"
-                label="记住登录"
-                checked={config.remember}
-                disabled={disabled || changed}
-                onChange={(remember) => update({ remember }, !remember)}
+                label="记住账号和密码"
+                checked={remember}
+                disabled={disabled}
+                onChange={(next) => {
+                  setRememberOverride(next);
+                  if (!next) {
+                    // 关闭持久记忆只删除系统凭据，保留当前表单内容，避免用户重新输入。
+                    // 先把可能来自系统凭据的密码转入本次表单状态，再清除其持久化来源。
+                    setPasswordDraft(password);
+                    setSavedLogin(undefined);
+                    credentialEdited.current = true;
+                  }
+                  if (next && zen.session) {
+                    toast.info("请填写密码并重新认证一次，成功后将自动记住");
+                    document.getElementById("login-password")?.focus();
+                  }
+                  if (!next && config.remember)
+                    void run(async () => {
+                      const saved = await save({
+                        ...data,
+                        integration: {
+                          ...config,
+                          remember: false,
+                          binding: undefined,
+                        },
+                      });
+                      let deletion = "";
+                      try {
+                        if (isTauri()) await desktop("zen_forget_credentials");
+                      } catch (e) {
+                        deletion =
+                          typeof e === "string" ? e : "系统凭据删除失败";
+                      }
+                      return deletion
+                        ? "记忆开关已关闭，但" + deletion
+                        : saved === false
+                          ? "记忆开关保存失败，凭据已尝试清理"
+                          : "已关闭账号和密码记忆";
+                    }, "");
+                }}
               />
             </div>
             <div className="flex items-center gap-2">
@@ -426,35 +557,45 @@ function Connection({
                 id="pref-cache"
                 label="复用待办列表"
                 checked={config.cache}
-                disabled={disabled || changed}
+                disabled={disabled}
                 onChange={(cache) => update({ cache })}
               />
             </div>
+            {insecure && (
+              <label className="notice">
+                <Checkbox
+                  checked={allow}
+                  aria-required="true"
+                  onChange={(e) => setAllow(e.target.checked)}
+                />{" "}
+                <span>
+                  我了解 HTTP
+                  会明文传输账号、密码和令牌。确认后允许本次登录；若同时启用账号和密码记忆，令牌明确失效时可向该站点和账号自动发送一次已保存密码。授权仅绑定当前站点和账号。建议使用
+                  HTTPS。
+                </span>
+              </label>
+            )}
             <div className="buttons">
-              {config.remember && (
-                <button
-                  className="btn"
-                  disabled={!isTauri()}
-                  onClick={() => login(true)}
-                >
-                  恢复登录
-                </button>
-              )}
               <HoverTip
                 content={
-                  !account.trim() || !password
-                    ? "请先填写账号和密码"
-                    : insecure && !allow
-                      ? "请先确认本次 HTTP 登录风险"
-                      : ""
+                  !validServer
+                    ? "请填写有效的服务器地址"
+                    : !account.trim() || !password
+                      ? "请先填写账号和密码"
+                      : insecure && !allow
+                        ? "请先确认本次 HTTP 登录风险"
+                        : ""
                 }
               >
                 <button
                   className="btn primary"
                   disabled={
-                    !account.trim() || !password || (insecure && !allow)
+                    !validServer ||
+                    !account.trim() ||
+                    !password ||
+                    (insecure && !allow)
                   }
-                  onClick={() => login(false)}
+                  onClick={() => login()}
                 >
                   {zen.session ? "重新认证" : "登录"}
                 </button>
@@ -462,11 +603,6 @@ function Connection({
             </div>
           </fieldset>
         </>
-      )}
-      {(pending || notice || zen.error) && (
-        <div className="setting-row" role="status">
-          {pending ? "正在连接…" : notice || zen.error}
-        </div>
       )}
     </section>
   );
@@ -540,31 +676,6 @@ function Rules({
       current.current = undefined;
     };
   }, [rules]);
-  /** 规则资料只保存用户明确选择的路径，不读取文件内容，也不改变模板正文。 */
-  const chooseMaterial = async (ruleIndex: number, materialId: string) => {
-    try {
-      const [path] = await chooseFiles(false);
-      if (!path || !current.current) return;
-      if (rules !== current.current) {
-        toast.info("项目规则已变化，请重新选择文件");
-        return;
-      }
-      setRules(
-        rules.map((rule, index) =>
-          index === ruleIndex
-            ? {
-                ...rule,
-                materials: rule.materials.map((item) =>
-                  item.id === materialId ? { ...item, value: path } : item,
-                ),
-              }
-            : rule,
-        ),
-      );
-    } catch (error) {
-      toast.error(typeof error === "string" ? error : "无法打开文件选择器");
-    }
-  };
   return (
     <section className="settings-card rules">
       <div className="setting-row">
@@ -794,40 +905,51 @@ function Rules({
                     />
                   </div>
                   <div>
-                    <FieldLabel
-                      className="field-name field-label-block"
-                      htmlFor={"material-value-" + material.id}
-                      required
-                    >
-                      资料路径或链接
-                    </FieldLabel>
-                    <div className="material-value-control">
-                      <input
-                        {...field("material-value-" + material.id)}
-                        aria-required="true"
-                        className="field"
-                        aria-label="资料路径或链接"
-                        placeholder="本地路径或链接"
-                        value={material.value}
-                        maxLength={4096}
-                        onChange={(event) =>
-                          patch({
-                            materials: r.materials.map((item) =>
-                              item.id === material.id
-                                ? { ...item, value: event.target.value }
-                                : item,
-                            ),
-                          })
-                        }
-                      />
-                      <IconButton
-                        className="icon"
-                        title="选择本地文件"
-                        onClick={() => void chooseMaterial(i, material.id)}
+                    <div className="label field-heading">
+                      <FieldLabel
+                        htmlFor={"material-value-" + material.id}
+                        required
                       >
-                        <FolderOpen />
-                      </IconButton>
+                        资料路径或链接
+                      </FieldLabel>
+                      <div className="field-actions">
+                        <MaterialButton
+                          value={material.value}
+                          change={(value) => {
+                            if (rules !== current.current) return;
+                            if (value.length > 4096)
+                              return toast.error(
+                                "资料路径不能超过 4096 个字符",
+                              );
+                            patch({
+                              materials: r.materials.map((item) =>
+                                item.id === material.id
+                                  ? { ...item, value }
+                                  : item,
+                              ),
+                            });
+                          }}
+                        />
+                      </div>
                     </div>
+                    <input
+                      {...field("material-value-" + material.id)}
+                      aria-required="true"
+                      className="field"
+                      aria-label="资料路径或链接"
+                      placeholder="本地路径或链接"
+                      value={material.value}
+                      maxLength={4096}
+                      onChange={(event) =>
+                        patch({
+                          materials: r.materials.map((item) =>
+                            item.id === material.id
+                              ? { ...item, value: event.target.value }
+                              : item,
+                          ),
+                        })
+                      }
+                    />
                   </div>
                   <IconButton
                     title="移除项目资料"
@@ -929,7 +1051,7 @@ export function Settings(props: Props) {
     <div
       className="shell settings"
       data-search-blocked={
-        dirtyRules || dirtyServer || pending || tab === "禅道连接"
+        dirtyRules || dirtyServer || pending || tab === "任务来源"
       }
     >
       <Sidebar
@@ -992,7 +1114,7 @@ export function Settings(props: Props) {
               className="btn"
               data-initial-focus
               onClick={() => {
-                change(secret || dirtyServer ? "禅道连接" : "项目规则");
+                change(secret || dirtyServer ? "任务来源" : "项目规则");
                 setLeaving(undefined);
               }}
             >
@@ -1071,7 +1193,7 @@ export function Settings(props: Props) {
                   当前页面搜索<kbd className="ml-auto">Ctrl + F</kbd>
                 </div>
                 <div className="setting-row">
-                  通用设置 / 返回<kbd className="ml-auto">Ctrl + , / Esc</kbd>
+                  通用设置<kbd className="ml-auto">Ctrl + ,</kbd>
                 </div>
                 <div className="setting-row">
                   放大、缩小、恢复
@@ -1081,38 +1203,11 @@ export function Settings(props: Props) {
                   展开或收起侧栏 <kbd className="ml-auto">Ctrl + \</kbd>
                 </div>
                 <div className="setting-row">
-                  保存组合 <kbd className="ml-auto">Ctrl + S</kbd>
+                  保存为常用组合 <kbd className="ml-auto">Ctrl + S</kbd>
                 </div>
-                <div className="setting-row search-preference">
-                  <div className="grow">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <strong>统一搜索</strong>
-                      <kbd>应用内双击 Shift</kbd>
-                      <kbd>全局按住 Ctrl 再双击 Shift</kbd>
-                    </div>
-                    <p
-                      role="status"
-                      className={
-                        props.shortcutStatus === "failed"
-                          ? "danger text-caption mt-0.5"
-                          : "muted"
-                      }
-                    >
-                      {searchStatus[props.shortcutStatus]}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <label htmlFor="pref-global">桌面全局搜索</label>
-                    <Switch
-                      id="pref-global"
-                      label="启用桌面全局搜索"
-                      checked={data.globalSearch.enabled}
-                      disabled={busy}
-                      onChange={(enabled) =>
-                        save({ ...data, globalSearch: { enabled } })
-                      }
-                    />
-                  </div>
+                <div className="setting-row">
+                  <span>统一搜索</span>
+                  <kbd className="ml-auto">双击 Shift</kbd>
                 </div>
                 <div className="setting-row">
                   复制工作台预览 <kbd className="ml-auto">Ctrl + Enter</kbd>
@@ -1283,6 +1378,7 @@ export function Settings(props: Props) {
             )}
             {tab === "数据" && (
               <ResetSection
+                data={data}
                 reset={props.reset}
                 dirtySettings={dirtyRules || dirtyServer}
                 dirtyRules={dirtyRules}
@@ -1293,7 +1389,7 @@ export function Settings(props: Props) {
                 setPending={setPending}
               />
             )}
-            {tab === "禅道连接" && (
+            {tab === "任务来源" && (
               <Connection
                 markSecret={markSecret}
                 {...props}

@@ -2,7 +2,7 @@
 //! @author ahui
 use crate::services::{
     shell, updates,
-    zentao::{self, Connection, Login, Page, Session},
+    zentao::{self, Connection, Login, Page, RememberedCredentials, Session},
 };
 use tauri::State;
 
@@ -34,6 +34,25 @@ pub async fn zen_login(state: State<'_, Connection>, input: Login) -> Result<Ses
 #[tauri::command]
 pub fn zen_logout(state: State<'_, Connection>) -> Result<(), String> {
     state.logout()
+}
+/// 退出当前禅道会话但保留用户已启用的 Windows 凭据记忆。
+#[tauri::command]
+pub fn zen_sign_out(state: State<'_, Connection>) -> Result<(), String> {
+    state.sign_out()
+}
+/// 仅在记忆开关启用时由设置表单调用，按精确站点和绑定读取 Windows 凭据。
+#[tauri::command]
+pub fn zen_remembered_credentials(
+    state: State<'_, Connection>,
+    server: String,
+    binding: Option<String>,
+) -> Result<Option<RememberedCredentials>, String> {
+    state.remembered_credentials(&server, binding.as_deref())
+}
+/// 关闭禅道凭据记忆但保留当前已认证会话。
+#[tauri::command]
+pub fn zen_forget_credentials(state: State<'_, Connection>) -> Result<(), String> {
+    state.forget_credentials()
 }
 /// 页码从 1 开始，generation 必须匹配当前会话，避免旧窗口读取新账号数据。
 #[tauri::command]

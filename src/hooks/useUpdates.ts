@@ -1,5 +1,5 @@
 /**
- * 主窗口共享一次更新检查。只有本地数据可用且读取过当前设备偏好才安排启动检查，
+ * 主窗口共享一次更新检查。只有本地数据可用才安排启动检查，
  * 不因路由、焦点或来源改变而重新访问 GitHub。
  * @author ahui
  */
@@ -14,27 +14,13 @@ interface Release {
   notes: string;
   published: string;
 }
-const autoKey = "agent-tips.update.on-start";
-const muteKey = "agent-tips.update.muted";
 const warningId = "startup-update-failed";
-
-/** 没有配置时采用产品默认值；无法读取或配置损坏时不擅自发出后台请求。 */
-function flag(key: string, fallback: boolean) {
-  try {
-    const value = localStorage.getItem(key);
-    return value === null ? fallback : value === "true";
-  } catch {
-    return false;
-  }
-}
 
 /** @param ready 仅由主窗口在本机库初始化完成后置为真，单独打开设置不会触发检查。 */
 export function useUpdates(ready = false) {
   const [release, setRelease] = useState<Release | null>();
   const [mode, setMode] = useState<"auto" | "manual">();
   const [error, setError] = useState("");
-  const [auto, setAuto] = useState(() => flag(autoKey, true));
-  const [muted, setMuted] = useState(() => flag(muteKey, false));
   const mounted = useRef(true);
   const attempted = useRef(false);
   const generation = useRef(0);
@@ -44,32 +30,12 @@ export function useUpdates(ready = false) {
     notify: boolean;
     epoch: number;
   }>();
-  const setPreference = (key: string, value: boolean) => {
-    try {
-      localStorage.setItem(key, String(value));
-    } catch {
-      toast.error("无法保存更新偏好，请检查本机存储");
-      return false;
-    }
-    if (key === autoKey) {
-      setAuto(value);
-      if (!value) {
-        attempted.current = true;
-        if (!flight.current?.manual) {
-          generation.current++;
-          setMode(undefined);
-        }
-      }
-    } else setMuted(value);
-    toast.dismiss(warningId);
-    return true;
-  };
-  // 共享进行中的传输；手动操作可接管已启动的检查，关闭后台检查不会取消用户主动请求。
+  // 共享进行中的传输；手动操作可接管已启动的检查。
   const check = (manual = true, notify = false): Promise<void> => {
     attempted.current = true;
     if (flight.current) {
       if (manual) {
-        // 关闭自动检查或重置前的请求已经失效。等占用的连接释放再开始新的主动检查，
+        // 重置前的请求已经失效。等占用的连接释放再开始新的主动检查，
         // 绝不能把旧响应重新标记为当前结果。多次点击仍复用同一笔新请求。
         setMode("manual");
         if (flight.current.epoch !== generation.current) {
@@ -120,18 +86,12 @@ export function useUpdates(ready = false) {
             : "检查更新失败，请稍后重试";
         setError(reason);
         if (task.notify) toast.error(reason);
-        else if (!task.manual && !flag(muteKey, false))
+        else if (!task.manual)
           toast.warning("启动时未能从 GitHub 检查新版", {
             id: warningId,
             description: reason + "。可在设置的关于页重试。",
             duration: 20000,
             closeButton: true,
-            action: {
-              label: "关闭此类提醒",
-              onClick: () => {
-                if (active()) setPreference(muteKey, true);
-              },
-            },
           });
       } finally {
         if (flight.current === task) {
@@ -151,30 +111,34 @@ export function useUpdates(ready = false) {
     };
   }, []);
   useEffect(() => {
-    if (!ready || !auto || attempted.current || !isTauri()) return;
+    if (!ready || attempted.current || !isTauri()) return;
     const timer = window.setTimeout(() => {
-      if (!attempted.current && flag(autoKey, true)) void check(false);
+      if (!attempted.current) void check(false);
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [ready, auto]);
+  }, [ready]);
 
   return {
     release,
     busy: mode !== undefined,
     manual: mode === "manual",
     error,
-    auto,
-    muted,
-    setAuto: (value: boolean) => setPreference(autoKey, value),
-    setMuted: (value: boolean) => setPreference(muteKey, value),
+    auto: true,
+    muted: false,
     reset: () => {
       generation.current++;
       attempted.current = true;
       setMode(undefined);
       setError("");
       setRelease(undefined);
-      const ok = setPreference(autoKey, true);
-      return setPreference(muteKey, false) && ok;
+      try {
+        localStorage.removeItem("agent-tips.update.on-start");
+        localStorage.removeItem("agent-tips.update.muted");
+      } catch {
+        return false;
+      }
+      toast.dismiss(warningId);
+      return true;
     },
     check: () => check(),
     checkWithFeedback: () => void check(true, true),

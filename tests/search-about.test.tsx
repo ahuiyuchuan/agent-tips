@@ -19,6 +19,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { version } from "../package.json";
 import { GlobalSearch } from "../src/components/GlobalSearch";
 import { About } from "../src/components/settings/About";
+import { since } from "../src/components/WhatsNewDialog";
 import { defaults } from "../src/data/defaults";
 import { useUpdates } from "../src/hooks/useUpdates";
 import type { Prompt } from "../src/lib/prompts";
@@ -53,12 +54,15 @@ function AboutPage() {
   );
 }
 
-it("打开关于和关闭 Star 都不请求更新，主页只有一个，外链只传固定目标", () => {
+it("关于页采用统一结构，保留项目主页和问题反馈入口且不主动请求更新", () => {
   render(<AboutPage />);
-  expect(screen.getByText("版本 v" + version)).toBeTruthy();
+  const testLabel =
+    import.meta.env.VITE_TEST_PACKAGE === "true" ? "（测试包）" : "";
+  expect(screen.getByText("版本 v" + version + testLabel)).toBeTruthy();
+  expect(button("检查更新").className).toBe("btn");
   expect(screen.queryByText("近期更新")).toBeNull();
   expect(button("项目主页")).toBeTruthy();
-  fireEvent.click(button("关闭提示"));
+  expect(screen.queryByRole("button", { name: "关闭提示" })).toBeNull();
   expect(screen.queryByText(/点个 Star/)).toBeNull();
   expect(desktop).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
@@ -69,6 +73,20 @@ it("打开关于和关闭 Star 都不请求更新，主页只有一个，外链�
     ["open_link", { target: "releases" }],
     ["open_link", { target: "issues" }],
   ]);
+});
+
+it("测试构建只显示先前正式发布的摘要且不推进已读版本", () => {
+  const preview = since("1.0.0", version, true);
+  expect(preview.mark).toBeNull();
+  expect(preview.entries.map((entry) => entry.version)).toEqual([]);
+
+  const firstPreview = since("0.0.0", version, true);
+  expect(firstPreview.mark).toBeNull();
+  expect(firstPreview.entries.map((entry) => entry.version)).toEqual(["1.0.0"]);
+
+  const release = since("1.0.0", version);
+  expect(release.mark).toBe(version);
+  expect(release.entries.map((entry) => entry.version)).toEqual(["1.1.0"]);
 });
 
 const release = {
@@ -104,55 +122,55 @@ it("未发布、失败重试和空白说明不显示近期更新或下载，检�
   expect(desktop.mock.calls).toEqual(Array(3).fill(["check_update"]));
 });
 
-it("正式更新说明保留段落与校验值，折叠仓库长链接且不创建可执行内容", async () => {
+it("近期正式版摘要保持纯文本，更新日志入口直接打开完整发布页", async () => {
   const hash = "a".repeat(64);
   desktop.mockResolvedValueOnce({
     ...release,
     notes:
-      "## 下载\n[说明](https://github.com/ahuiyuchuan/agent-tips/blob/main/CHANGELOG.md)\n" +
-      hash +
-      "\n<script>demo</script>",
+      "- [说明](https://github.com/ahuiyuchuan/agent-tips/blob/main/CHANGELOG.md)\n" +
+      "- <script>demo</script>\n- " +
+      hash,
   });
   render(<AboutPage />);
   fireEvent.click(button("检查更新"));
-  fireEvent.click(await screen.findByRole("button", { name: "近期更新" }));
-  const dialog = screen.getByRole("dialog");
-  expect(dialog.textContent).toContain(
-    "下载\n说明\n" + hash + "\n<script>demo</script>",
-  );
-  expect(dialog.querySelector("script,a")).toBeNull();
+  await screen.findByText("检测到新版本：1.2.3");
+  expect(screen.queryByRole("button", { name: "近期更新" })).toBeNull();
+  expect(screen.getByText("- <script>demo</script>")).toBeTruthy();
+  expect(screen.getByText("- 说明")).toBeTruthy();
+  expect(screen.getByText("- " + hash)).toBeTruthy();
+  expect(
+    screen.getByText("- <script>demo</script>").querySelector("script"),
+  ).toBeNull();
+  fireEvent.click(button("更新日志"));
+  expect(desktop).toHaveBeenLastCalledWith("open_link", {
+    target: "releases",
+  });
 });
 
-it("新版下载与完整发布仅在点击后打开，近期更新复用已获取的纯文本", async () => {
+it("新版下载与更新日志仅在点击后打开，关于页不提供重复更新入口", async () => {
   desktop.mockResolvedValueOnce(release);
   render(<AboutPage />);
   fireEvent.click(button("检查更新"));
-  const notes = await screen.findByRole("button", { name: "近期更新" });
+  await screen.findByText("检测到新版本：1.2.3");
   expect(button("重新检查")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "近期更新" })).toBeNull();
   fireEvent.click(button("下载 v1.2.3"));
-  notes.focus();
-  fireEvent.click(notes);
-  const dialog = screen.getByRole("dialog", { name: "近期更新 · v1.2.3" });
-  expect(within(dialog).getByText(release.notes)).toBeTruthy();
-  expect(within(dialog).getByText("2026-01-02")).toBeTruthy();
   expect(desktop.mock.calls).toEqual([
     ["check_update"],
     ["open_link", { target: "release", tag: "v1.2.3" }],
   ]);
   expect(fetch).not.toHaveBeenCalled();
-  fireEvent.click(button("查看完整发布"));
+  fireEvent.click(button("更新日志"));
   expect(desktop).toHaveBeenCalledTimes(3);
   expect(desktop).toHaveBeenLastCalledWith("open_link", {
-    target: "release",
-    tag: "v1.2.3",
+    target: "releases",
   });
-  fireEvent.keyDown(dialog, { key: "Escape" });
-  await waitFor(() => expect(document.activeElement).toBe(notes));
   desktop.mockResolvedValueOnce(null);
   fireEvent.click(button("重新检查"));
-  expect(notes).toHaveProperty("disabled", true);
+  expect(button("重新检查")).toHaveProperty("disabled", true);
   await screen.findByText("暂未发布正式版本");
-  expect(screen.queryByText("近期更新")).toBeNull();
+  expect(button("检查更新")).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("button", { name: "近期更新" })).toBeNull();
 });
 
 // 让可直接复制的提示词、组合、带必填项的快捷追问出现在同一屏，检验跨行操作。

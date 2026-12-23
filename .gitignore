@@ -20,3 +20,4 @@ release/
 *.pdb
 .idea/
 .vscode/
+/docs/Agent Tips 当前产品全面优化分析方案.md

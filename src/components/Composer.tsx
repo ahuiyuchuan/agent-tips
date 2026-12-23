@@ -3,7 +3,7 @@
  * @author ahui
  */
 import { Checkbox } from "./ui/checkbox";
-import { InsertFiles, ReferenceList, ReferenceLink } from "./References";
+import { MaterialButton, ReferenceList, ReferenceLink } from "./References";
 import { references } from "../lib/references";
 import { roleOf } from "../lib/workflow";
 import { FragmentPicker } from "./FragmentPicker";
@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import {
   compose,
+  validUrl,
   linkKey,
   notesKey,
   matches,
@@ -59,6 +60,7 @@ interface Props {
   ticketTail: { text: string; segments: PreviewSourceSegment[] };
   stale: boolean;
   updatePreview: (text?: string) => void;
+  organization?: Library["organization"];
   prompts: Prompt[];
   history: Library["history"];
   star: (prompt: Prompt) => void;
@@ -118,13 +120,31 @@ export function Preview({
   segments?: PreviewSourceSegment[];
   highlightedIds?: ReadonlySet<string>;
 }) {
-  const files = useReferences(passive ? "" : text);
+  // 模板可能把路径紧贴在“资料：”后。逐段识别可保留变量的完整边界，
+  // 也不会把远端前后缀拼入路径。受保护的正文只着色，绝不加入本地检查队列。
+  const paths = segments.length
+    ? segments.flatMap((segment) => {
+        if (
+          !["variable", "input", "ticket-note", "prompt", "extra"].includes(
+            segment.kind,
+          )
+        )
+          return [];
+        return references(text.slice(segment.start, segment.end)).map(
+          ({ path, start, end }) => ({
+            path,
+            start: start + segment.start,
+            end: end + segment.start,
+          }),
+        );
+      })
+    : references(text);
+  const files = useReferences(passive ? "" : paths.map((file) => file.path));
   const invalid = files.paths.filter((path) =>
     ["missing", "denied", "unsupported"].includes(files.states.get(path) ?? ""),
   );
   // 两个有序区间流依次消费。保留所有原始字符（包括空行和缩进），不向正文插入标签或占位空格。
   // 文件名可含花括号，按实际路径区间一次渲染为可定位链接，不在中途拆断路径。
-  const paths = passive ? [] : references(text);
   let fileIndex = 0,
     sourceIndex = 0,
     offset = 0;
@@ -238,7 +258,9 @@ export function Preview({
     if (file?.start === start) {
       fileIndex++;
       offset = file.end;
-      node = (
+      node = passive ? (
+        <span className="preview-link">{file.path}</span>
+      ) : (
         <ReferenceLink
           inline
           path={file.path}
@@ -267,7 +289,17 @@ export function Preview({
     // 来源装饰仅保留语义属性和悬停说明，颜色统一由所属来源组的整块容器承载。
     const chunk = (
       <span
-        className={"preview-source source-" + source.kind}
+        className={
+          "preview-source source-" +
+          source.kind +
+          (file?.start === start
+            ? " source-path"
+            : source.kind === "ticket-link" ||
+                (source.kind === "variable" &&
+                  validUrl(text.slice(start, offset)))
+              ? " preview-link"
+              : "")
+        }
         data-prompt-id={source.promptId}
         data-source-label={
           (source.promptIndex ?? 0) > 0 || source.kind === "variable"
@@ -301,7 +333,7 @@ export function Preview({
           有 {invalid.length} 处本地引用不可用，请检查标红路径。
           <button
             type="button"
-            className="mini ml-2 inline-flex"
+            className="btn ml-2 inline-flex"
             onClick={files.refresh}
           >
             重新检查
@@ -329,6 +361,7 @@ export function Preview({
 /** 同一提示词既可作为主提示词，也可以在其他场景中作为附加段落。 */
 export function Composer({
   prompts,
+  organization,
   history,
   star,
   chosen,
@@ -359,6 +392,7 @@ export function Composer({
   clearExtras,
 }: Props) {
   const [primary, ...extras] = chosen;
+  const editArea = useRef<HTMLTextAreaElement>(null);
   const passivePreview =
     passive ??
     (isPassivePreview(result.segments, prompts) ||
@@ -462,7 +496,7 @@ export function Composer({
           <div className="field-title">
             <span>主提示词</span>
             <HelpTip title="怎样组合多条提示词">
-              第一条是主提示词，附加片段按所选顺序拼接，可拖动排序。点击已选片段的名称可定位预览。保存组合只记录提示词和顺序，不包含本次填写的内容。
+              第一条是主提示词，附加片段按所选顺序拼接，可拖动排序。点击已选片段的名称可定位预览。保存为常用组合只记录提示词和顺序，不包含本次填写的内容。
             </HelpTip>
           </div>
           {primary && (
@@ -502,6 +536,7 @@ export function Composer({
         </button>
         {context && <TaskContext {...context} />}
         <PromptFields
+          workbench
           prefix="v-"
           result={result}
           values={values}
@@ -519,28 +554,23 @@ export function Composer({
               className="mini accent"
               onClick={() => select([fallback, ...ids.slice(1)])}
             >
-              没有禅道链接？切换到通用模板
+              没有任务链接？切换到通用模板
             </button>
           )}
         <div className="group-field">
           <div className="label field-heading">
             <div className="field-title">
-              <label htmlFor={notesOn ? "notes" : undefined}>
-                {hasLinks ? "补充说明" : "需求 / 问题描述"}
-              </label>
-              {notesOn && (
-                <HelpTip title="补充需求会添加到哪里">
-                  {
-                    "本栏选填。模板里有 {{补充需求}} 时，内容填在第一次出现的位置。没有这个变量时，内容放在主提示词之后。"
-                  }
-                </HelpTip>
-              )}
+              <label htmlFor={notesOn ? "notes" : undefined}>任务说明</label>
+              <HelpTip title="任务说明会添加到哪里">
+                {
+                  "本栏选填。收尾阶段默认不引用，勾选“本次引用说明”后纳入预览。模板里有 {{补充需求}} 时，内容填在第一次出现的位置。没有这个变量时，内容放在主提示词之后。"
+                }
+              </HelpTip>
               {toggleNotes && (
                 <label className="field-choice text-caption muted">
                   <Checkbox
                     checked={notesOn}
                     onChange={(e) => toggleNotes(e.target.checked)}
-                    aria-describedby={notesOn ? undefined : "notes-use-hint"}
                   />
                   本次引用说明
                 </label>
@@ -557,39 +587,37 @@ export function Composer({
                   清空输入
                 </button>
               </HoverTip>
+              {notesOn && (
+                <MaterialButton
+                  workbench
+                  area={notes}
+                  change={(v) => setField(notesKey, v)}
+                />
+              )}
             </div>
           </div>
           {notesOn ? (
-            <textarea
-              id="notes"
-              ref={notes}
-              className="field"
-              rows={hasLinks ? 4 : 6}
-              value={values[notesKey] ?? ""}
-              onChange={(e) => setField(notesKey, e.target.value)}
-              placeholder={
-                hasLinks
-                  ? "补充业务背景、改动范围或验收要求…"
-                  : "输入需求、问题、日志、链接或文档路径…"
-              }
-            />
-          ) : (
-            <p id="notes-use-hint" className="text-caption muted">
-              收尾时默认省略原说明，勾选后可继续编辑。
-            </p>
-          )}
+            <>
+              <textarea
+                id="notes"
+                ref={notes}
+                className="field"
+                rows={hasLinks ? 4 : 6}
+                value={values[notesKey] ?? ""}
+                onChange={(e) => setField(notesKey, e.target.value)}
+                placeholder={
+                  hasLinks
+                    ? "补充业务背景、改动范围或验收要求…"
+                    : "输入需求、问题、日志、链接或文档路径…"
+                }
+              />
+              <ReferenceList
+                text={values[notesKey] ?? ""}
+                change={(v) => setField(notesKey, v)}
+              />
+            </>
+          ) : null}
         </div>
-        {notesOn && (
-          <>
-            <div className="flex items-center mt-1">
-              <InsertFiles area={notes} change={(v) => setField(notesKey, v)} />
-            </div>
-            <ReferenceList
-              text={values[notesKey] ?? ""}
-              change={(v) => setField(notesKey, v)}
-            />
-          </>
-        )}
         <div className="label field-heading mt-5">
           <span className="field-title">
             <Layers3 />
@@ -660,6 +688,7 @@ export function Composer({
           </div>
         )}
         <FragmentPicker
+          organization={organization}
           prompts={prompts}
           history={history}
           chosen={chosen}
@@ -685,7 +714,7 @@ export function Composer({
             }
           >
             <button
-              className="mini"
+              className="btn"
               disabled={
                 !editing &&
                 (result.missing.length > 0 || result.errors.length > 0)
@@ -696,6 +725,13 @@ export function Composer({
             </button>
           </HoverTip>
           <span className="ml-auto">{summary}</span>
+          {editing && (
+            <MaterialButton
+              area={editArea}
+              value={editableText}
+              change={updatePreview}
+            />
+          )}
           <IconButton
             className="icon"
             title="展开预览"
@@ -722,18 +758,19 @@ export function Composer({
         {(stale || result.conflict || result.errors.length > 0) && (
           <div className={"p-3 " + (result.errors.length ? "danger" : "muted")}>
             {stale
-              ? "输入已变化，保留临时预览。点击重新生成可同步。"
+              ? "临时预览未同步。重新生成会替换手动编辑内容。"
               : (result.errors[0] ?? "同时选择了仅分析和修改要求，请核实")}
           </div>
         )}
         {editing ? (
           <>
             <p className="preview-edit-note text-caption muted" role="status">
-              正文为纯文本，片段定位暂不可用。重新生成前会保留你的手动修改。
+              正文为纯文本，片段定位暂不可用。重新生成会替换当前手动编辑内容。需要保留时，请先复制当前正文。
               {ticketTail.text && "关联工单随正文复制，可在左侧调整。"}
             </p>
             <textarea
               className="preview-text grow outline-none resize-none"
+              ref={editArea}
               aria-label="临时编辑预览"
               value={editableText}
               onChange={(e) => updatePreview(e.target.value)}

@@ -19,7 +19,7 @@ use tauri::{
 const TRAY: &str = "agent-tips-main";
 const NO_TRAY: &str = "系统托盘暂不可用，已保留主窗口。请重试或在通用设置中关闭托盘选项。";
 
-/// 设备偏好和单次退出意图不随个人备份迁移。标记文件仅以存在表示启用，没有布尔值的第二份缓存。
+/// 设备偏好和单次退出意图不随个人备份迁移。默认开启，空标记仅记录用户明确关闭，没有布尔值的第二份缓存。
 pub struct Desktop {
     marker: PathBuf,
     ready: AtomicBool,
@@ -29,8 +29,8 @@ pub struct Desktop {
 impl Desktop {
     fn enabled(&self) -> Result<bool, String> {
         match fs::symlink_metadata(&self.marker) {
-            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
             _ => Err("无法核实关闭到托盘的偏好，请检查数据目录权限。".into()),
         }
     }
@@ -86,7 +86,8 @@ pub fn initialize(app: &AppHandle, dir: &Path) {
     }
     app.manage(memory);
     app.manage(Desktop {
-        marker: dir.join("close-to-tray"),
+        // 旧版只有启用标记，缺失时无法区分未设置和主动关闭。新旧偏好分开，便于回退。
+        marker: dir.join("close-to-tray-disabled"),
         ready: AtomicBool::new(false),
         exiting: AtomicBool::new(false),
     });
@@ -195,11 +196,10 @@ pub fn menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
             if desktop.exiting.swap(true, Ordering::AcqRel) {
                 return;
             }
-            if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
-                reveal(&window);
-            }
+            // 先由工作台判断是否需要用户处理，允许直接退出时避免隐藏窗口闪现。
             if window.close().is_err() {
                 desktop.exiting.store(false, Ordering::Release);
+                desktop_reveal_close(window.clone());
                 let _ = window.emit("agent-tips:window-warning", "无法退出，请重试。");
             }
         }
@@ -207,7 +207,7 @@ pub fn menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
-/// 只有用户主动启用才写标记。创建图标失败或偏好写入失败时保持原有状态。
+/// 只有用户主动关闭才写标记。创建图标失败或偏好写入失败时保持原有状态。
 #[tauri::command]
 pub fn tray_preference(
     window: WebviewWindow,
@@ -227,7 +227,7 @@ pub fn tray_preference(
             }
             return Err(e);
         }
-        if !before && fs::File::create_new(&state.marker).is_err() {
+        if !before && fs::remove_file(&state.marker).is_err() {
             app.remove_tray_by_id(TRAY);
             return Err("无法保存托盘设置，请检查数据目录权限。".into());
         }
@@ -239,12 +239,14 @@ pub fn tray_preference(
             }
         }
         if before {
-            fs::remove_file(&state.marker).map_err(|_| "无法关闭托盘设置，请检查数据目录权限。")?;
+            fs::File::create_new(&state.marker)
+                .map_err(|_| "无法关闭托盘设置，请检查数据目录权限。")?;
         }
         app.remove_tray_by_id(TRAY);
-        if factory == Some(true) {
-            window.state::<Memory>().clear()?;
-        }
+    }
+    // 恢复窗口几何与托盘开关相互独立，出厂恢复启用托盘后也要清理位置。
+    if factory == Some(true) {
+        window.state::<Memory>().clear()?;
     }
     state.enabled()
 }
@@ -255,7 +257,7 @@ pub fn try_hide(window: &WebviewWindow) -> Result<bool, String> {
         Ok(true) => {}
         Ok(false) => return Ok(false),
         Err(message) => {
-            // 偏好损坏不能造成无法关闭的窗口。按默认关闭流程继续检查所有未保存内容。
+            // 偏好损坏不能造成无法关闭的窗口。按退出流程继续检查所有未保存内容。
             let _ = window.emit("agent-tips:window-warning", message);
             return Ok(false);
         }
@@ -345,6 +347,15 @@ mod display_events {
     }
 }
 
+/// 退出受阻时显示原窗口及其最上层确认框。可见窗口也可能被遮挡，系统拒绝前置时请求任务栏提醒。
+#[tauri::command]
+pub fn desktop_reveal_close(window: WebviewWindow) {
+    reveal(&window);
+    if !window.is_focused().unwrap_or(false) {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+}
+
 /// 返回 true 时前端必须阻止销毁。托盘异常也不能静默销毁编辑内容。
 #[tauri::command]
 pub fn desktop_close(window: WebviewWindow) -> Result<bool, String> {
@@ -403,4 +414,21 @@ pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
         }
         _ => {}
     }
+}
+
+/// 只用独立临时标记验证初始、显式关闭、重新开启以及格式异常。
+#[test]
+fn tray_default_and_explicit_opt_out() {
+    let state = Desktop {
+        marker: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+        ready: AtomicBool::new(false),
+        exiting: AtomicBool::new(false),
+    };
+    assert!(state.enabled().unwrap());
+    fs::File::create_new(&state.marker).unwrap();
+    assert!(!state.enabled().unwrap());
+    fs::write(&state.marker, b"invalid").unwrap();
+    assert!(state.enabled().is_err());
+    fs::remove_file(&state.marker).unwrap();
+    assert!(state.enabled().unwrap());
 }

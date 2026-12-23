@@ -59,14 +59,14 @@ pub(crate) fn storage_error(err: rusqlite::Error) -> String {
 /// 详细字段和引用仍由 librarySchema 检查，识别到未来版本时不要触碰原文。
 fn check_format(value: &serde_json::Value) -> Result<(), String> {
     if value["version"].as_u64().is_some_and(|v| v > 1)
-        || value["catalogVersion"].as_u64().is_some_and(|v| v > 2)
+        || value["catalogVersion"].as_u64().is_some_and(|v| v > 3)
     {
         return Err("提示词库数据版本过新，请下载兼容的新版本。原文件已保留".into());
     }
     if value["version"] != 1
         || value
             .get("catalogVersion")
-            .is_some_and(|v| v != 1 && v != 2)
+            .is_some_and(|v| v != 1 && v != 2 && v != 3)
     {
         return Err("提示词库内容格式异常，请保留原文件并检查可用备份".into());
     }

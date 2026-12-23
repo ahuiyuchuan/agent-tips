@@ -4,7 +4,14 @@
  * @author ahui
  */
 import { z } from "zod";
-import { categories } from "../prompts";
+/** 在线协议独立于每台设备的分类名称和启用状态。 */
+export const onlineCategories = [
+  "需求",
+  "Bug",
+  "文档",
+  "复核",
+  "规范",
+] as const;
 import { roles } from "../workflow";
 
 const label = (max: number) =>
@@ -23,7 +30,7 @@ const common = z.object({
   id: uuid,
   version: z.number().int().positive().safe(),
   name: label(80),
-  category: z.enum(categories),
+  category: z.enum(onlineCategories),
   description: label(300),
   tags: z.array(label(32)).max(12).default([]),
   author: label(80),

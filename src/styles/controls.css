@@ -229,6 +229,10 @@ input.field,
     opacity: 0;
   }
 }
+/* 右对齐时，sr-only 的负尾边距会把读屏入口推出表单 1px，短窗口因此出现横向滚动条。 */
+.buttons > .disabled-tip {
+  margin-inline-end: 0;
+}
 /* 禁用原因的键盘阅读入口不参与布局，焦点框画在被解释的按钮上。 */
 button:disabled:has(+ .disabled-tip:focus-visible) {
   outline: 2px solid var(--ring);
@@ -544,9 +548,6 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   text-decoration-color: var(--border-strong);
   text-underline-offset: 3px;
 }
-.inline-reference:not(.danger) {
-  color: var(--action-text);
-}
 .inline-reference.danger {
   text-decoration: underline wavy var(--danger);
 }
@@ -853,8 +854,9 @@ label[for]:has(+ .ui-switch:enabled) {
   box-shadow: var(--shadow-md);
 }
 
+/* 组合与追问卡片上下留白不对称，手柄跟随记录的实际外边距和界面密度。 */
 .sort-row:has(> .record) .sort-handle {
-  margin-bottom: 8px;
+  margin-block: 1px var(--panel-gap);
 }
 .transfer-line small,
 .file-link small {

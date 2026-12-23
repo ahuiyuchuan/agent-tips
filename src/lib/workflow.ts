@@ -1,5 +1,5 @@
 /**
- * 内置流程只关联提示词 ID。用户编辑正文后立即生效，删除模板则隐藏相应步骤。
+ * 内置流程仅供首次迁移与手动补齐。日常操作以本机配置和显式关联为准。
  * 环境登录状态和仓库归属不随阶段推断，统一由用户显式选择或补充。
  * @author ahui
  */
@@ -26,19 +26,19 @@ export const flows = {
   ],
   文档: [
     ["generalDoc", "编写说明"],
-    ["analysis", "禅道分析"],
+    ["analysis", "任务分析"],
     ["docReview", "复核文档"],
     ["docDev", "按文档开发"],
     ["docCheck", "验收"],
     ["commit", "Git 收尾"],
   ],
 } as const;
-export type Flow = keyof typeof flows;
+export type Flow = string;
 /** 只用于初始化新库，后续顺序完全由用户维护。 */
 export const defaultShortcutIds = ["changes", "files", "message"];
 
 /**
- * 用主模板判断当前流程，通用收尾和自定义模板保留上一流程。
+ * 用主模板判断当前流程，仅通用收尾保留上一流程。自定义关联由主库配置决定。
  * @param id 主模板 ID，空库时可缺省。
  * @param previous 最近使用的流程。
  * @returns 与主模板对应的流程名称。
@@ -48,9 +48,9 @@ export function flowFor(id: string | undefined, previous: Flow): Flow {
   if (id === "taskReview") return "需求";
   if (id === "commit") return previous;
   return (
-    (Object.keys(flows) as Flow[]).find((key) =>
+    (Object.keys(flows) as (keyof typeof flows)[]).find((key) =>
       flows[key].some(([p]) => p === id),
-    ) ?? previous
+    ) ?? ""
   );
 }
 

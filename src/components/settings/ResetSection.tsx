@@ -4,11 +4,13 @@
  * @author ahui
  */
 import { useRef, useState } from "react";
-import { defaults } from "../../data/defaults";
+import type { Library } from "../../lib/prompts";
+import { fillMissing } from "../../lib/reset";
 import type { ResetKind } from "../../lib/reset";
 import { Modal } from "../ui";
 
 interface Props {
+  data: Library;
   /** 成功后由调用方展示备份位置，失败抛出可直接展示的本机错误。 */
   reset?: (kind: ResetKind) => Promise<string>;
   /** 未保存的站点和项目规则仅存在于设置页内存，完全重置前需要单独提醒。 */
@@ -28,17 +30,16 @@ const actions = [
     kind: "settings",
     name: "恢复默认设置",
     label: "通用和数据偏好",
-    summary: "重置外观、侧栏、禅道视图、桌面全局搜索及历史和草稿保存偏好。",
+    summary: "重置外观、侧栏、禅道视图及历史和草稿保存偏好。",
     detail:
-      "将重置密度、缩放和启动页，关闭自启、托盘及定期备份，启用启动检查更新、桌面全局搜索、复制历史、草稿保存、在线提示词库和自动刷新。保留提示词、组合、快捷追问、复制历史和草稿。自定义来源、禅道连接和项目规则保持不变。",
+      "将重置密度、缩放和启动页，启用「关闭到系统托盘」，关闭自启及定期备份，启用复制历史、草稿保存、在线提示词库和自动刷新。保留提示词、组合、快捷追问、复制历史和草稿。自定义来源、任务来源和项目规则保持不变。",
   },
   {
     kind: "builtins",
     name: "恢复内置提示词库",
     label: "内置内容",
-    summary: `恢复 ${defaults.prompts.length} 条内置提示词、${defaults.combos.length} 套组合和 ${defaults.shortcutIds.length} 条默认快捷追问。`,
-    detail:
-      "已修改的内置内容会保留副本，原有引用随副本更新。自定义内容和旧版迁出项仍可用，与内置项同名时会加上「保留」后缀。",
+    summary: "补齐缺失的内置分类、流程、阶段、提示词、组合和快捷追问。",
+    detail: "保留已有正文、名称、排序和关联。重名时只为补入项添加后缀。",
   },
   {
     kind: "factory",
@@ -47,7 +48,7 @@ const actions = [
     summary:
       "清空自定义内容、历史和草稿，移除本机禅道配置、项目规则和在线来源缓存。",
     detail:
-      "恢复初装内容和默认设置，重置窗口偏好，启用启动检查更新，关闭自启、托盘及定期备份，移除自定义来源并切回官方精选。仅清除本机工单数据，不修改禅道上的工单。保留 Windows 凭据和自动备份。",
+      "恢复初装内容和默认设置，重置窗口偏好，启用启动检查更新，启用「关闭到系统托盘」，关闭自启及定期备份，移除自定义来源并切回官方精选。仅清除本机工单数据，不修改禅道上的工单。保留 Windows 凭据和自动备份。",
   },
 ] as const;
 type Action = (typeof actions)[number];
@@ -58,6 +59,7 @@ type Action = (typeof actions)[number];
  * @returns 数据页末尾的独立恢复分组和按需挂载的确认框。
  */
 export function ResetSection({
+  data,
   reset,
   dirtySettings,
   dirtyRules,
@@ -71,6 +73,7 @@ export function ResetSection({
   const [error, setError] = useState("");
   const lock = useRef(false);
   const blocked = busy || pending || !reset;
+  const preview = selected?.kind === "builtins" ? fillMissing(data) : undefined;
   const affectsRules = selected?.kind === "builtins" && dirtyRules;
 
   const close = () => {
@@ -144,6 +147,18 @@ export function ResetSection({
           <div className="scroll reset-impact" aria-busy={pending}>
             <p>{selected.summary}</p>
             <p>{selected.detail}</p>
+            {preview && (
+              <>
+                <p className="break-words">
+                  {preview.additions.length
+                    ? "将补齐 " + preview.additions.join("、")
+                    : "内置内容已齐全"}
+                </p>
+                {preview.conflicts.map((c) => (
+                  <p key={c}>{c}</p>
+                ))}
+              </>
+            )}
             {affectsRules && (
               <p className="danger">
                 项目规则尚未保存。请返回项目规则保存修改，或放弃本次修改并恢复内置内容。

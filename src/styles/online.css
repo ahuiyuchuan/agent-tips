@@ -146,7 +146,7 @@
   padding-left: 4px;
 }
 .library-records .sort-row:has(> .record) .sort-handle {
-  margin-bottom: 0;
+  margin-block: 0;
 }
 .library-records .sort-row > .record {
   box-shadow: none;

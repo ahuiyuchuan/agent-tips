@@ -278,6 +278,9 @@ pub(super) fn inspect(root: &Path, id: &str) -> Result<(Inspection, Option<Setti
     // 不因旧快照自动登录禅道。规则、站点地址和本地内容均保留，系统凭据不读取、不删除。
     if let Some(integration) = data.get_mut("integration") {
         integration["remember"] = Value::Bool(false);
+        if let Some(fields) = integration.as_object_mut() {
+            fields.remove("binding");
+        }
     }
     let settings = Online::inspect_backup(&read_db(&path.join(PARTS[1]))?)?;
     let content = serde_json::to_string(&data).map_err(|_| INVALID)?;
