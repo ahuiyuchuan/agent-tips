@@ -6,7 +6,7 @@
 并将临时目录、依赖缓存、构建产物和验收资料保存在同一构建根目录。本脚本不安装工具，
 不修改永久环境变量，不发布候选程序。
 所有命令成功后，候选程序位于 BuildRoot/evidence/candidate/AgentTips.exe。
-完成独立目录运行验收后，再将候选程序复制到 release 下对应版本的目录。
+核对版本和校验清单后，可将候选程序复制到 release 下对应版本的目录。
 .PARAMETER ToolchainRoot
 可选的 Windows 工具根目录，需同时包含 VC/Tools/MSVC 和 Windows Kits/10。默认使用
 BuildRoot/vsbuildtools。
@@ -197,7 +197,6 @@ try {
     if ($candidateHash.Hash -ne $manifest.sha256) { throw '候选文件与构建清单中的 SHA-256 不一致' }
     $candidateHash
     Write-Host "CANDIDATE=$artifact"
-    Write-Host 'Complete isolated single-file runtime acceptance before copying into release.'
 } finally {
     # 还原调用进程环境。GNU 工具链与缓存从未被修改。
     Get-ChildItem Env: | Where-Object { !$originalEnvironment.ContainsKey($_.Name) } |

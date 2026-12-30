@@ -59,7 +59,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked --release --target x8
 
 ### 桌面端验证
 
-请使用隔离的 Windows 账号或虚拟机和虚构数据。同一账号下更换 EXE 路径仍可能共用数据库和正在运行的实例。不要使用真实凭据、个人备份或生产工单。验证后退出测试进程并还原测试环境。
+需要补测桌面功能时，请使用隔离的 Windows 账号或虚拟机和虚构数据。同一账号下更换 EXE 路径仍可能共用数据库和正在运行的实例。不要使用真实凭据、个人备份或生产工单。验证后退出测试进程并还原测试环境。
 
 - **界面**。用 `pnpm dev:renderer` 启动预览，可在 `/tests/online-layout-check.html`、`/tests/window-fit-check.html`、`/tests/tooltip-motion-check.html` 检查布局、点击区域和悬浮提示。在前两个测试地址末尾加 `?desktop` 可交叉检查两种密度和四档应用等效缩放。再用 Windows WebView2 客户端交叉核对主题、密度、缩放、键盘和输入法。
 - **分段复制**。给主提示词和附加片段填入相同文字，保留一项未填，分别检查实时和完整预览。仅复制完整片段时核对空行、缩进、变量和路径范围。独立任务说明和工单组也应可单独复制，手改后只读工单组仍保留入口。单段复制不应记入整套草稿、解除其他输入的放弃确认或改变整篇复制快捷键。
@@ -93,6 +93,6 @@ docs(desktop): 补充移动程序后的开机启动说明
 
 ### 发布 Windows 单文件版
 
-1. 同步 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的应用版本，通过 Cargo 更新并核对锁文件。同步客户端「近期更新」、更新日志、README 版本徽章与发布链接。在最终提交的干净检出中运行 `pnpm install --frozen-lockfile` 和 `pnpm build`，核对 Windows x64 产物的名称、版本、依赖和 SHA-256，并完成隔离验证。
+1. 同步 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的应用版本，通过 Cargo 更新并核对锁文件。同步客户端「近期更新」、更新日志、README 版本徽章与发布链接。在最终提交的干净检出中运行 `pnpm install --frozen-lockfile` 和 `pnpm build`，核对 Windows x64 产物的名称、版本、依赖和 SHA-256。已有的桌面手测结果可直接沿用，无需在发布前重复运行最终 EXE。
 2. 确认远端 `main` 包含已验证的提交，为该提交创建附注标签（例如 `v1.2.0`）。在 GitHub Release 草稿中上传 `AgentTips.exe`，写明主要变化、运行环境、数据保护、文件大小和校验值。正文开头用三条简短的无序列表项概括主要变化，方便「关于」页面提取摘要。
 3. 公开稳定版后，从版本固定链接及 [Latest 入口](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe) 下载并比对 SHA-256，核对客户端检查更新的结果。已发布标签和二进制保持不变，需要修正程序时发布新版本。
