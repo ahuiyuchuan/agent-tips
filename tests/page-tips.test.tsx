@@ -28,6 +28,7 @@ import { Picker } from "../src/components/zentao/Picker";
 import { QuickAccess } from "../src/components/zentao/QuickAccess";
 import { TicketList } from "../src/components/zentao/TicketList";
 import { useZentao } from "../src/hooks/useZentao";
+import { Modal } from "../src/components/ui";
 import { NoticeHost } from "../src/components/ui/NoticeHost";
 import { useUpdates } from "../src/hooks/useUpdates";
 import * as exportApi from "../src/hooks/useImportExport";
@@ -918,7 +919,7 @@ it.each(["补充需求", "任务链接", "禅道链接"])(
 it("历史滚动时首帧只撤下普通成功提示，保留撤销和失败", async () => {
   render(
     <>
-      <NoticeHost dark={false} workspace={false} />
+      <NoticeHost dark={false} />
       <div className="library-records" aria-label="记录列表" />
     </>,
   );
@@ -1033,7 +1034,7 @@ it("同名组合成员按当前可见顺序区分拖动和移除，移除第二�
 it("补记操作出现时旧成功立即退场，错误和撤销仍保留", async () => {
   const view = (recoveryBar?: HTMLElement) => (
     <>
-      <NoticeHost dark={false} workspace recoveryBar={recoveryBar} />
+      <NoticeHost dark={false} recoveryBar={recoveryBar} />
       <div className="history-feedback" role="status">
         本次未记入历史
       </div>
@@ -1092,7 +1093,7 @@ it("分享预览从顶部开始，返回选择保留两层滚动和当前查询�
 it("进入下一次输入时原成功不再盖住编辑区，保留上次失败和撤销", async () => {
   render(
     <>
-      <NoticeHost dark={false} workspace />
+      <NoticeHost dark={false} />
       <textarea aria-label="另一项说明" />
     </>,
   );
@@ -1117,63 +1118,51 @@ it("进入下一次输入时原成功不再盖住编辑区，保留上次失败�
   expect(failure.hasAttribute("data-retiring")).toBe(false);
 });
 
-/** 通知只跟随窗口标题区，底部复制按钮滚入滚出都不应改变位置。 */
-it("工作台通知固定在标题下方右侧，滚动不跳动，换页重新测量", async () => {
-  const scene = (workspace: boolean) => (
+/** 成功、错误和可操作通知共享一个底部队列，换页和工具栏尺寸不参与定位。 */
+it("工作台与弹窗共用底部居中的通知，缩放、切页和主题切换不重建队列", async () => {
+  const scene = (dialog: boolean) => (
     <>
-      <header>窗口操作</header>
-      <NoticeHost dark={false} workspace={workspace} />
-      {workspace && (
+      <NoticeHost dark={dialog} />
+      {dialog ? (
+        <div className="modal" role="dialog">
+          <button>保存阶段</button>
+        </div>
+      ) : (
         <div className="workspace">
-          <div className="copy-foot">
-            <button className="copy">测试复制区</button>
-          </div>
+          <button>复制组合</button>
         </div>
       )}
     </>
   );
-  const { rerender } = render(scene(true));
-  const area = button("测试复制区");
-  const header = screen.getByText("窗口操作");
-  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, 52),
-  );
-  const root = area.closest(".workspace")!;
-  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, window.innerHeight - 45, 180, 36),
-  );
-  toast.success("工作台操作成功");
-  const host = (await screen.findByText("工作台操作成功")).closest("section")!;
-  expect(
-    host.querySelector(
-      '[data-sonner-toaster][data-x-position="right"][data-y-position="top"]',
-    ),
-  ).toBeTruthy();
-  const offset = () => host.style.getPropertyValue("--notice-top");
-  fireEvent.scroll(root);
-  expect(offset()).toBe("calc(52px + var(--panel-gap))");
-  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, window.innerHeight + 10, 180, 36),
-  );
-  fireEvent.scroll(root);
-  expect(offset()).toBe("calc(52px + var(--panel-gap))");
-  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, window.innerHeight - 64, 180, 36),
-  );
+  const { rerender } = render(scene(false));
+  toast.success("组合已复制");
+  const host = (await screen.findByText("组合已复制")).closest(
+    "[data-sonner-toaster]",
+  )!;
+  expect(host.getAttribute("data-x-position")).toBe("center");
+  expect(host.getAttribute("data-y-position")).toBe("bottom");
+  expect(host.getAttribute("data-sonner-theme")).toBe("light");
+  fireEvent.scroll(button("复制组合").parentElement!);
+  rerender(scene(true));
+  button("保存阶段").focus();
   fireEvent(window, new Event("resize"));
-  expect(offset()).toBe("calc(52px + var(--panel-gap))");
-  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, 88),
-  );
-  rerender(scene(false));
-  expect(offset()).toBe("calc(88px + var(--panel-gap))");
+  toast.success("阶段已更新");
+  toast.error("另一次保存失败");
+  for (const text of ["阶段已更新", "另一次保存失败"]) {
+    expect(
+      (await screen.findByText(text)).closest("[data-sonner-toaster]"),
+    ).toBe(host);
+  }
+  expect(host.getAttribute("data-sonner-theme")).toBe("dark");
+  expect(document.querySelectorAll("[data-sonner-toaster]")).toHaveLength(1);
+  expect(document.activeElement).toBe(button("保存阶段"));
 });
 
-/** 行内提交先把焦点交回列表，再把整行滚入视口。滚动事件可以早于 Sonner 创建第一张卡片。 */
-it("列表回焦后滚动，首条成功入列时按当前位置避让整组操作", async () => {
+/** 列表恢复焦点可能先于首条通知入列。滚动不应改变位置，也不能重派操作。 */
+it("列表回焦和滚动后撤销仍可用，关闭相邻提示不触发撤销", async () => {
   render(
     <>
-      <NoticeHost dark={false} workspace={false} />
+      <NoticeHost dark={false} />
       <div data-notice-region>
         <button>返回记录</button>
         <button>相邻操作</button>
@@ -1181,21 +1170,52 @@ it("列表回焦后滚动，首条成功入列时按当前位置避让整组操�
     </>,
   );
   const trigger = button("返回记录");
-  const list = trigger.closest("[data-notice-region]")!;
-  const rect = vi.spyOn(list, "getBoundingClientRect");
-  rect.mockReturnValue(new DOMRect(0, window.innerHeight - 84, 360, 156));
   trigger.focus();
-  // 同一节点的位置变了，但高宽不变，不能只靠 ResizeObserver 得知此变化。
-  rect.mockReturnValue(new DOMRect(0, 21, 360, 156));
-  toast.success("记录更名完成");
-  const host = (await screen.findByText("记录更名完成")).closest("section")!;
-  expect(host.style.getPropertyValue("--notice-top")).toBe(
-    "calc(177px + var(--panel-gap))",
-  );
+  const undo = vi.fn();
+  toast.success("已移除记录", { action: { label: "撤销删除", onClick: undo } });
+  const action = await screen.findByRole("button", { name: "撤销删除" });
+  const host = action.closest("[data-sonner-toaster]")!;
+  const offset = host.getAttribute("style");
+  fireEvent.scroll(trigger.parentElement!);
+  expect(host.getAttribute("style")).toBe(offset);
   expect(document.activeElement).toBe(trigger);
-  rect.mockReturnValue(new DOMRect(0, window.innerHeight - 90, 360, 156));
-  fireEvent.scroll(list);
-  expect(host.style.getPropertyValue("--notice-top")).toBe(
-    "calc(0px + var(--panel-gap))",
+  toast.info("记录列表已刷新");
+  const card = (await screen.findByText("记录列表已刷新")).closest<HTMLElement>(
+    "[data-sonner-toast]",
+  )!;
+  fireEvent.click(within(card).getByRole("button", { name: "关闭提示" }));
+  expect(undo).not.toHaveBeenCalled();
+  fireEvent.click(action);
+  expect(undo).toHaveBeenCalledOnce();
+});
+
+/** 点击通知关闭叉不能被弹窗当成点击遮罩，也不能让操作焦点离开当前表单。 */
+it("关闭阶段保存通知不会一并关闭弹窗，遮罩仍能单独关闭", async () => {
+  const close = vi.fn();
+  render(
+    <TooltipProvider>
+      <NoticeHost dark={false} />
+      <Modal title="管理阶段" close={close}>
+        <input aria-label="阶段名称" />
+      </Modal>
+    </TooltipProvider>,
   );
+  toast.success("已更新阶段");
+  const message = (await screen.findByText("已更新阶段")).closest<HTMLElement>(
+    "[data-sonner-toast]",
+  )!;
+  const dismiss = within(message).getByRole("button", { name: "关闭提示" });
+  // jsdom 不实现浏览器的指针捕获，保留其余完整的按下、抬起和点击事件。
+  dismiss.setPointerCapture = vi.fn();
+  const current = document.activeElement;
+  fireEvent.pointerDown(dismiss);
+  fireEvent.pointerUp(dismiss);
+  fireEvent.click(dismiss);
+  expect(close).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(current);
+  const shade = document.querySelector(".shade")!;
+  fireEvent.pointerDown(shade);
+  fireEvent.pointerUp(shade);
+  fireEvent.click(shade);
+  expect(close).toHaveBeenCalledOnce();
 });

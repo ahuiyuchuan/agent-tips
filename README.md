@@ -7,7 +7,7 @@
 **保存常用项目规范，按任务组合提示词和上下文，预览后复制给 Codex 或其他 AI 编程助手。**
 
 [![许可](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
-[![版本](https://img.shields.io/badge/version-1.2.0-blue.svg)](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.0)
+[![版本](https://img.shields.io/badge/version-1.2.1-blue.svg)](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.1)
 [![平台](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-orange.svg)](https://tauri.app/)
 
@@ -37,9 +37,13 @@ Agent Tips 是一款在 Windows 上管理和组合提示词的桌面应用，适
 
 ## 下载安装
 
-**[下载 Windows x64 单文件版 AgentTips.exe](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe)** · [最新稳定版与 SHA-256](https://github.com/ahuiyuchuan/agent-tips/releases/latest) · [v1.2.0 发布说明](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.0)
+**[下载 Windows x64 单文件版 AgentTips.exe](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe)** · [最新稳定版与 SHA-256](https://github.com/ahuiyuchuan/agent-tips/releases/latest) · [v1.2.1 发布说明](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.1)
 
 在下载目录打开 PowerShell，运行 `Get-FileHash -Algorithm SHA256 .\AgentTips.exe`，核对结果与对应版本发布页的 SHA-256。确认一致后，双击运行即可，无需安装 Node.js 或 Rust。
+
+### v1.2.1 主要变化
+
+操作通知恢复在窗口底部居中显示，不再随页面工具栏和弹窗高度改变位置。
 
 ### v1.2.0 主要变化
 
@@ -255,7 +259,7 @@ Agent Tips 是一款在 Windows 上管理和组合提示词的桌面应用，适
 - 桌面端在标题右侧点「选择本地资料」。在同一窗口可选多个文件或进入文件夹后点「选择当前文件夹」。正文在原选区插入路径，单值字段替换原值，仅允许文件或目录的字段会直接限制类型。也可输入或粘贴路径。
 - 应用检查引用路径是否可用，并提供定位文件、复制路径或按系统关联打开等操作。
 - 路径以文本形式参与提示词。应用不会读取文件内容、把文件作为附件嵌入提示词或上传文件。
-- 普通通知显示在窗口右上角。工作台预览右上角单行显示填写状态和引用异常，悬停可查看截断的提示，也可直接重查。右键路径可重新关联填写的资料，或定位到对应提示词正文，编辑后需明确保存。文件改名、删除或无法访问时，在对应位置重新关联、移除或核对后按原路径继续复制。检查失败时可原地重新检查，无需重新选择资料。复制前会再次核对本次用到的路径。取消复制后仍可在原处查看最新结果。
+- 操作通知在窗口底部居中显示。工作台预览右上角单行显示填写状态和引用异常，悬停可查看截断的提示，也可直接重查。右键路径可重新关联填写的资料，或定位到对应提示词正文，编辑后需明确保存。文件改名、删除或无法访问时，在对应位置重新关联、移除或核对后按原路径继续复制。检查失败时可原地重新检查，无需重新选择资料。复制前会再次核对本次用到的路径。取消复制后仍可在原处查看最新结果。
 - 浏览器预览不访问本机文件系统。
 
 ### 可选的我的禅道

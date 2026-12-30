@@ -89,12 +89,16 @@ it("关于页采用统一结构，保留项目主页和问题反馈入口且不�
 it("测试构建只显示先前正式发布的摘要且不推进已读版本", () => {
   const preview = since("1.0.0", version, true);
   expect(preview.mark).toBeNull();
-  expect(preview.entries.map((entry) => entry.version)).toEqual(["1.1.0"]);
-  expect(since("1.1.0", version, true)).toEqual({ mark: null, entries: [] });
+  expect(preview.entries.map((entry) => entry.version)).toEqual([
+    "1.2.0",
+    "1.1.0",
+  ]);
+  expect(since("1.2.0", version, true)).toEqual({ mark: null, entries: [] });
 
   const firstPreview = since("0.0.0", version, true);
   expect(firstPreview.mark).toBeNull();
   expect(firstPreview.entries.map((entry) => entry.version)).toEqual([
+    "1.2.0",
     "1.1.0",
     "1.0.0",
   ]);
@@ -102,6 +106,7 @@ it("测试构建只显示先前正式发布的摘要且不推进已读版本", (
   const release = since("1.0.0", version);
   expect(release.mark).toBe(version);
   expect(release.entries.map((entry) => entry.version)).toEqual([
+    "1.2.1",
     "1.2.0",
     "1.1.0",
   ]);

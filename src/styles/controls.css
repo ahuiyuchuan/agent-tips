@@ -246,15 +246,9 @@ body:has(:is(.modal, .source-panel)[role="dialog"])
   ) {
   visibility: hidden;
 }
-/* 右上角通知原位淡入淡出，进退过程中也不经过窗口和抽屉关闭按钮。 */
-.ui-toast[data-y-position="top"]:is(
-    [data-mounted="false"],
-    [data-removed="true"]
-  ) {
-  --y: translateY(0);
-}
-.ui-toast[data-y-position="top"] {
-  transition-property: opacity, height, box-shadow;
+/* 弹窗期间背景仍不可操作，仅恢复可见通知的点击。退出中的卡片不再截获下一次操作。 */
+.ui-toast[data-visible="true"]:not([data-removed="true"]) {
+  pointer-events: auto;
 }
 /* 已经退出的卡片会在 Sonner 中短暂保留，透明的扩展命中区也要一并退出。 */
 .ui-toast[data-removed="true"] {
@@ -269,26 +263,82 @@ body:has(:is(.modal, .source-panel)[role="dialog"])
 .undo-list > div + div {
   margin-top: var(--panel-gap);
 }
+/* 只设置卡片本身的外观，队列的定位与位移动画由通知组件统一处理。 */
 .ui-toast[data-sonner-toast] {
-  overflow-wrap: anywhere;
-  --normal-bg: var(--bg-card);
-  --normal-border: var(--border);
-  --normal-text: var(--text-1);
-  box-shadow: var(--shadow-md);
-  font-family: inherit;
+  gap: 10px;
+  padding: 10px 14px 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  background: var(--bg-card);
+  color: var(--text-1);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+.ui-toast[data-sonner-toast]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* 收起时后排只露出卡片边缘，避免长正文或关闭按钮穿过前排。 */
+.ui-toast[data-expanded="false"][data-front="false"] > * {
+  visibility: hidden;
 }
 /* 多个长模板名不占满小窗口，完整名称仍可在通知内滚动查看。 */
-.ui-toast[data-sonner-toast] [data-content] {
-  white-space: pre-line;
-  min-width: 0;
+.ui-toast [data-content] {
+  gap: 2px;
+  overflow-wrap: anywhere;
   max-height: 25vh;
   overflow-y: auto;
+}
+.ui-toast [data-description],
+.ui-toast [data-icon],
+.ui-toast [data-cancel] {
+  color: var(--text-2);
+}
+.ui-toast [data-icon],
+.ui-toast [data-icon] > svg {
+  width: 16px;
+  height: 16px;
 }
 .ui-toast[data-type="success"] [data-icon] {
   color: #16a34a;
 }
+.dark .ui-toast[data-type="success"] [data-icon] {
+  color: #4ade80;
+}
 .ui-toast[data-type="error"] [data-icon] {
   color: var(--danger);
+}
+.ui-toast[data-type="warning"] [data-icon] {
+  color: var(--warning-text);
+}
+.ui-toast [data-button] {
+  height: 24px;
+  border-radius: var(--r-control);
+}
+.ui-toast [data-action] {
+  color: var(--action-text);
+}
+.ui-toast [data-button]:hover {
+  background: var(--bg-subtle);
+}
+/* 关闭入口压在卡片末端上角，深色模式也沿用当前面板配色。 */
+[data-sonner-toaster] .ui-toast[data-sonner-toast] [data-close-button] {
+  inset-block-start: -8px;
+  inset-inline-end: -8px;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-2);
+  box-shadow: var(--shadow-sm);
+}
+[data-sonner-toaster] .ui-toast[data-sonner-toast] [data-close-button]:hover {
+  color: var(--text-1);
+}
+.ui-toast [data-close-button] svg {
+  width: 12px;
+  height: 12px;
 }
 @keyframes popup-in {
   from {
@@ -509,11 +559,6 @@ body:has(:is(.modal, .source-panel)[role="dialog"])
   .package-row .select-trigger {
     margin-left: 25px;
   }
-}
-.ui-toast[data-sonner-toast] [data-close-button] {
-  left: auto;
-  right: 0;
-  transform: translate(25%, -25%);
 }
 .help-trigger {
   display: inline-grid;

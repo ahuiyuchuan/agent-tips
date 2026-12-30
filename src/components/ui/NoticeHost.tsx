@@ -1,5 +1,5 @@
 /**
- * 全窗口只保留一处普通提示宿主。按实际标题区高度定位右上角，避免遮住系统按钮和抽屉关闭入口。
+ * 全窗口只保留一处普通提示宿主。所有页面与弹窗共享底部居中的队列，位置、堆叠和进出动画由 Sonner 管理。
  * @author ahui
  */
 import { useLayoutEffect, useRef } from "react";
@@ -8,78 +8,18 @@ import { toast, Toaster } from "sonner";
 /**
  * @param props.dark 当前实际配色，跟随系统时已折算为明暗模式。
  * @param props.recoveryBar 当前需要用户决定是否补记的操作区。显示时结束上一笔无操作的成功提示。
- * @param props.workspace 是否在工作台。切换页面后重新观察当前窗口标题。
  */
 export function NoticeHost({
   dark,
-  workspace,
   recoveryBar,
 }: {
   dark: boolean;
-  workspace: boolean;
   recoveryBar?: HTMLElement | null;
 }) {
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const host = ref.current;
     if (!host) return;
-    let layer: HTMLElement | undefined;
-    let header: HTMLElement | null = null;
-    let toolbar: HTMLElement | null = null;
-    let region: HTMLElement | undefined;
-    const measure = () => {
-      const bottom = header?.getBoundingClientRect().bottom ?? 0;
-      // 只避让上方操作，底部复制区、页脚和页面滚动不再改变通知的位置。
-      let top = bottom;
-      for (const area of [toolbar, region, recoveryBar]) {
-        if (!area?.isConnected || (layer && !layer.contains(area))) continue;
-        const rect = area.getBoundingClientRect();
-        if (rect.bottom > top && rect.bottom < window.innerHeight / 2)
-          top = rect.bottom;
-      }
-      // 本地和在线页签下各有一排操作。切换页签不一定卸载旧列表，只以当前显示的工具栏为准。
-      // 短窗口也要能在复制分享内容后立即导出，为通知本身留下实际高度和间距。
-      let gap: number | undefined;
-      if (!layer && host.firstElementChild) {
-        // 短窗口滚到预览时，标题可能位于下半屏。优先保留操作区，空间不足时缩短通知间距。
-        const tools = document
-          .querySelector(
-            workspace
-              ? ".preview-head"
-              : ".library-pane:not([hidden]) .search-toolbar",
-          )
-          ?.getBoundingClientRect();
-        const card = host.querySelector<HTMLElement>(
-          ".ui-toast[data-front=true]",
-        );
-        const available = window.innerHeight - (card?.offsetHeight ?? 0);
-        if (tools && tools.bottom > top && tools.bottom <= available) {
-          top = tools.bottom;
-          gap = available - top;
-        } else if (
-          workspace &&
-          (!tools || tools.top >= window.innerHeight / 2)
-        ) {
-          for (const row of document.querySelectorAll(
-            ".builder .field-heading, .task-context > :first-child",
-          )) {
-            const rect = row.getBoundingClientRect();
-            if (rect.bottom > top && rect.bottom < window.innerHeight / 2)
-              top = rect.bottom;
-          }
-        }
-      }
-      host.style.setProperty(
-        "--notice-top",
-        gap === undefined
-          ? `calc(${top}px + var(--panel-gap))`
-          : `calc(${top}px + min(var(--panel-gap), ${gap}px))`,
-      );
-    };
-    const sizes =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(measure)
-        : undefined;
     // 用户已开始浏览下一批记录时，上一项的短成功不能盖住滚到下方的下一行。
     // 只处理无后续动作的成功，始终保留需要用户决定的查看、撤销和重试。
     const finishSuccess = () => {
@@ -116,105 +56,91 @@ export function NoticeHost({
       )
         finishSuccess();
     };
-    const onFocus = () => {
-      const next =
-        document.activeElement?.closest<HTMLElement>("[data-notice-region]") ??
-        undefined;
-      if (region === next) return;
-      if (region) {
-        sizes?.unobserve(region);
-        // 操作已离开原记录区。不要让上一笔的普通成功在退场时滑过刚打开的编辑框。
+    // 焦点移出记录后结束原行的普通成功。进入通知自身时仍允许选择正文和操作按钮。
+    const onFocusOut = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement)) return;
+      const region = event.target.closest("[data-notice-region]");
+      const next = event.relatedTarget;
+      if (
+        region &&
+        next instanceof Node &&
+        !region.contains(next) &&
+        !host.contains(next)
+      )
         finishSuccess();
-      }
-      region = next;
-      if (region) sizes?.observe(region);
-      measure();
     };
     const onListScroll = (event: Event) => {
       if (!host.firstElementChild || !(event.target instanceof HTMLElement))
         return;
-      // 切到下一段继续填写时，上一笔短成功不跟随滚动盖住新字段。保留撤销、错误和重试。
       if (event.target.matches(".library-records, .workspace, .builder"))
         finishSuccess();
+    };
+    // 打开新操作层时只结束上一笔普通成功，不因关闭弹窗或回焦而撤下刚提交的结果。
+    const portals = new MutationObserver((records) => {
       if (
-        (region && event.target.contains(region)) ||
-        (workspace && event.target.matches(".workspace"))
+        records.some(({ addedNodes }) =>
+          Array.from(addedNodes).some(
+            (node) =>
+              node instanceof HTMLElement &&
+              node.matches(
+                '.modal[role="dialog"],.source-panel[role="dialog"]',
+              ),
+          ),
+        )
       )
-        measure();
-    };
-    const sync = () => {
-      const top = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '.modal[role="dialog"],.source-panel[role="dialog"]',
-        ),
-      ).at(-1);
-      // 来源抽屉覆盖窗口标题栏，嵌套弹窗关闭后重新取当前层，避免继续观察已卸载的元素。
-      const next =
-        top?.querySelector<HTMLElement>(":scope > .source-panel-head") ??
-        document.querySelector("header");
-      // 右侧弹窗关闭入口和工作台阶段选择都位于标题下方，不能被新通知挡住。
-      const actions = top
-        ? top.querySelector<HTMLElement>(
-            ":scope > .dialog-header > :first-child",
-          )
-        : document.querySelector<HTMLElement>(".workflow, .library-tabs");
-      if (top === layer && header === next && toolbar === actions) return;
-      sizes?.disconnect();
-      if (recoveryBar) sizes?.observe(recoveryBar);
-      if (region) sizes?.observe(region);
-      if (top && top !== layer) finishSuccess();
-      layer = top;
-      header = next;
-      toolbar = actions;
-      if (toolbar) sizes?.observe(toolbar);
-      if (header) sizes?.observe(header);
-      measure();
-    };
-    // Radix 的模态层是 body 的直接子节点。无需观察整个工作台的每次输入和预览渲染。
-    const portals = new MutationObserver(sync);
-    portals.observe(document.body, { childList: true });
-    // 列表回焦后还可能整行滚入视口，此时宿主内可能尚无卡片，滚动已结束但尺寸未变。
-    // 各页都在提示入列时按最新位置测量，只观察提示宿主，不监听页面上每次输入或列表渲染。
-    const notices = new MutationObserver(() => {
-      // 从设置等非工作台页面进入提示词库时，标题与页签可能都已更换。
-      sync();
-      measure();
+        finishSuccess();
     });
-    notices.observe(host, { childList: true, subtree: true });
+    portals.observe(document.body, { childList: true });
     document.addEventListener("scroll", onListScroll, true);
-    document.addEventListener("focusin", onFocus, true);
+    document.addEventListener("focusout", onFocusOut, true);
     document.addEventListener("input", onInput, true);
-    window.addEventListener("resize", measure);
-    // 补记出现时结束旧的普通成功，保留仍可撤销或重试的结果。
-    if (recoveryBar) {
-      finishSuccess();
-      sizes?.observe(recoveryBar);
-    }
-    sync();
-    onFocus();
-    measure();
+    if (recoveryBar) finishSuccess();
     return () => {
       portals.disconnect();
-      notices.disconnect();
-      sizes?.disconnect();
       document.removeEventListener("scroll", onListScroll, true);
-      document.removeEventListener("focusin", onFocus, true);
+      document.removeEventListener("focusout", onFocusOut, true);
       document.removeEventListener("input", onInput, true);
-      window.removeEventListener("resize", measure);
     };
-  }, [recoveryBar, workspace]);
-  const offset = { top: "var(--notice-top, 20px)", right: "20px" };
+  }, [recoveryBar]);
   return (
-    <Toaster
-      ref={ref}
-      theme={dark ? "dark" : "light"}
-      position="top-right"
-      offset={offset}
-      mobileOffset={offset}
-      duration={2000}
-      closeButton
-      containerAriaLabel="操作反馈"
-      toastOptions={{ className: "ui-toast", closeButtonAriaLabel: "关闭提示" }}
-    />
+    // 模态层会禁用背景指针。通知自身接收点击，但不能把按下事件传作弹窗或抽屉的外点，
+    // 也不能让关闭提示抢走表单焦点。键盘和通知内部的滑动、重试仍由组件处理。
+    <div
+      className="contents"
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        if (
+          event.target instanceof Element &&
+          event.target.closest("[data-close-button]")
+        )
+          event.preventDefault();
+      }}
+    >
+      <Toaster
+        ref={ref}
+        theme={dark ? "dark" : "light"}
+        position="bottom-center"
+        closeButton
+        containerAriaLabel="操作反馈"
+        toastOptions={{
+          duration: 2000,
+          unstyled: true,
+          closeButtonAriaLabel: "关闭提示",
+          classNames: {
+            toast: "ui-toast flex w-full items-center",
+            content:
+              "flex min-w-0 flex-1 flex-col whitespace-pre-line select-text",
+            title: "font-medium",
+            description: "text-caption",
+            icon: "flex shrink-0 items-center justify-center",
+            closeButton:
+              "absolute flex items-center justify-center rounded-full transition-colors",
+            actionButton:
+              "shrink-0 px-2 text-caption font-medium transition-colors",
+            cancelButton: "shrink-0 px-2 text-caption transition-colors",
+          },
+        }}
+      />
+    </div>
   );
 }

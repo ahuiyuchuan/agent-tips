@@ -4,6 +4,13 @@
 
 这里记录影响使用、数据兼容和升级的变化。编排参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.1] - 2026-12-30
+
+### 修复
+
+- 工作台、提示词库、设置和弹窗中的操作通知恢复在窗口底部居中显示，位置不再随工具栏高度、焦点和列表滚动变化。
+- 统一通知卡片的状态图标、文本换行和关闭按钮位置，保留撤销、查看和重试操作。字段错误及预览状态仍在对应内容旁显示。
+
 ## [1.2.0] - 2026-12-30
 
 ### 工作台、搜索与提示词库
@@ -80,6 +87,7 @@ Agent Tips 首个稳定版面向使用 Codex、Claude Code 等 AI 编程助手�
 
 [快速开始](README.md#快速开始) · [窗口与启动](docs/窗口与启动.md) · [本机备份与恢复](docs/本机备份与恢复.md) · [搭建团队提示词库](docs/如何搭建自己的提示词库.md)
 
+[1.2.1]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.1
 [1.2.0]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.1.0
 [1.0.0]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.0.0

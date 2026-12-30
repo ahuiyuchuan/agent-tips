@@ -3973,11 +3973,7 @@ function Workspace({
   const toggleTheme = () => commit({ ...data, theme: dark ? "light" : "dark" });
   return (
     <>
-      <NoticeHost
-        recoveryBar={recoveryBar}
-        dark={dark}
-        workspace={!settings && page === "快捷组合"}
-      />
+      <NoticeHost recoveryBar={recoveryBar} dark={dark} />
       {transferTools.drag && (
         <div className="package-drop" role="status" aria-live="polite">
           <LibraryBig />
