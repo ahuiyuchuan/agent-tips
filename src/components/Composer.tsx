@@ -62,7 +62,11 @@ import { SortableList } from "./ui/sortable-list";
 import { reorderIds } from "../lib/order";
 
 import { TaskContext, type ContextProps } from "./zentao/TaskContext";
-import type { Kind, indexMaterials } from "../lib/zentao";
+import {
+  needsTicketReview,
+  type Kind,
+  type indexMaterials,
+} from "../lib/zentao";
 /** 只移动到能修复首错的入口，不代替用户切组。混合组的 Bug 主项需先通过原分组控件进入。 */
 export function focusCopyIssue(issue: PreviewIssue, mode: Kind | "all") {
   const panel = document.querySelector(".workspace");
@@ -818,7 +822,7 @@ export function Composer({
         (item) => item.link === source.ticketLink,
       );
       const note = ticket?.note;
-      if (ticket && note && !ticket.warning)
+      if (ticket && note && !needsTicketReview(ticket))
         return {
           context: note,
           sourceKey: JSON.stringify([context.generation, ticket.link]),
@@ -1198,10 +1202,13 @@ export function Composer({
       </section>
       <section className="preview">
         {protectedPreview ? (
-          <div className="empty grow" role="status">
+          <div
+            className="empty grow flex flex-col items-center justify-center gap-3"
+            role="status"
+          >
             <p>{issue?.message}。核实前已隐藏相关预览，填写仍保留。</p>
             {openZen && (
-              <button className="btn mt-3" data-open-tickets onClick={openZen}>
+              <button className="btn" data-open-tickets onClick={openZen}>
                 核实工单
               </button>
             )}
@@ -1280,7 +1287,8 @@ export function Composer({
                   role="status"
                 >
                   正文为纯文本，片段定位暂不可用。重新生成会替换当前手动编辑内容。需要保留时，请先复制当前正文。
-                  {ticketTail.text && "关联工单随正文复制，可在左侧调整。"}
+                  {ticketTail.text &&
+                    "工单随正文复制，可在「关联工单」中调整。"}
                 </p>
                 <textarea
                   className="preview-text grow outline-none resize-none"

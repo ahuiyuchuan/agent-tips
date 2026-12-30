@@ -27,7 +27,12 @@ import {
 import { toast } from "sonner";
 import { HoverTip, IconButton } from "../ui/HoverTip";
 import { desktop } from "../../hooks/useZentao";
-import { names, statusLabel, type Ticket } from "../../lib/zentao";
+import {
+  names,
+  statusLabel,
+  needsTicketReview,
+  type Ticket,
+} from "../../lib/zentao";
 
 interface Props {
   ticket: Ticket;
@@ -83,7 +88,7 @@ export function useCopyTicketText(
     ],
   );
   return async (value: string, label: string) => {
-    if (disabled || ticket.warning) return;
+    if (disabled || needsTicketReview(ticket)) return;
     const request = epoch.current;
     const valid = () => epoch.current === request;
     try {

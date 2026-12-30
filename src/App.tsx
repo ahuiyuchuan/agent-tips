@@ -178,6 +178,9 @@ import {
   indexMaterials,
   type Ticket,
   reconcile,
+  reviewLinkedTickets,
+  snapshotTicket,
+  needsTicketReview,
   removedTicket,
   type Kind,
   type Batch,
@@ -833,20 +836,18 @@ function Workspace({
     } else if (restoredBatch) {
       restoredBatch = {
         ...restoredBatch,
-        items: zen.data
-          ? reconcile(restoredBatch.items, zen.data)
-          : restoredBatch.items.map((ticket) => ({
-              ...ticket,
-              warning: ticket.warning ?? "尚未核实，请重新加载禅道待办",
-            })),
-        references: restoredBatch.references
-          ? zen.data
-            ? reconcile(restoredBatch.references, zen.data)
-            : restoredBatch.references.map((ticket) => ({
-                ...ticket,
-                warning: ticket.warning ?? "尚未核实，请重新加载禅道待办",
-              }))
-          : undefined,
+        items: reviewLinkedTickets(
+          restoredBatch.items,
+          zen.data,
+          zen.restricted,
+        ),
+        references:
+          restoredBatch.references &&
+          reviewLinkedTickets(
+            restoredBatch.references,
+            zen.data,
+            zen.restricted,
+          ),
       };
     }
     if (draft.override?.fromBatch && !sameAccount) {
@@ -1067,16 +1068,18 @@ function Workspace({
   // 核实后在浏览器绘制前更新当前引用。失权恢复时，不能让上一轮旧标题在页面上闪现一帧。
   useLayoutEffect(() => {
     const fresh = zen.data;
-    if (!fresh) return;
+    if (!fresh && !zen.restricted) return;
     setBatch((old) => {
       if (!old) return old;
-      const items = reconcile(old.items, fresh);
-      const references = old.references && reconcile(old.references, fresh);
+      const items = reviewLinkedTickets(old.items, fresh, zen.restricted);
+      const references =
+        old.references &&
+        reviewLinkedTickets(old.references, fresh, zen.restricted);
       return items === old.items && references === old.references
         ? old
         : { ...old, items, references };
     });
-  }, [zen.data]);
+  }, [zen.data, zen.restricted]);
   const openZen = (panel = false) => {
     setSettings(undefined);
     setPicking(panel);
@@ -1292,7 +1295,7 @@ function Workspace({
   ];
   const remotePreview = !!usedTickets.length || !!override?.fromBatch;
   // 手改正文可能仍包含整段工单，无法靠字符串替换安全剥离。保存在当前会话中，
-  // 明确失权或已移出时不向文本框、完整预览和选区菜单提供旧内容，普通断网不清空输入。
+  // 明确失权或移出前尚未确认变动时隐藏相关预览。已确认的本地副本继续使用原文。
   const protectedPreview =
     remotePreview &&
     (zen.restricted ||
@@ -1756,7 +1759,7 @@ function Workspace({
   ]);
   const pendingCount = remotePreview
     ? (override?.fromBatch ? allTickets : usedTickets).filter(
-        (t) => zenStale || t.warning,
+        (t) => zenStale || needsTicketReview(t),
       ).length
     : 0;
   const missing = result.missing[0];
@@ -1772,7 +1775,7 @@ function Workspace({
   const copyIssue: PreviewIssue | undefined = protectedPreview
     ? {
         target: "tickets",
-        message: zen.restricted ? "工单权限待核实" : "工单已移出，请核实关联",
+        message: zen.restricted ? "工单权限待核实" : "工单内容待核实",
       }
     : remotePreview && (zenStale || pendingCount)
       ? {
@@ -2089,7 +2092,14 @@ function Workspace({
     inputs = {},
     onApplied,
   ) => {
-    if (!incoming.items.length || lock.current || !zen.session || zenStale)
+    // 新套用只能使用面板已核实的工单。已有本地副本只随原组合保留。
+    if (
+      !incoming.items.length ||
+      incoming.items.some((ticket) => ticket.warning) ||
+      lock.current ||
+      !zen.session ||
+      zenStale
+    )
       return;
     const target = promptsById(workspace.prompts, requested);
     const immediate = renderBatch(
@@ -2369,7 +2379,7 @@ function Workspace({
     !zen.session || zen.restricted
       ? []
       : batch?.items.length
-        ? batch.items.filter((t) => !removedTicket(t))
+        ? batch.items.filter((t) => !removedTicket(t) && !snapshotTicket(t))
         : manualMatches;
   const projectRule = materialCandidates.length
     ? recommend(materialCandidates, data.integration.rules).rule

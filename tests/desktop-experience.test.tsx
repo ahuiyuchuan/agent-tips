@@ -188,10 +188,11 @@ it("没有可信旧版本只建立起点，降级、预发布或没有变化时�
 it.each(["0.1.0", "0.2.0", "0.3.0"])(
   "设备已读 %s，跨版本升级只展示正式发布的内容",
   (seen) => {
-    expect(version).toBe("1.2.1");
+    expect(version).toBe("1.2.2");
     const result = since(seen, version);
     expect(result.mark).toBe(version);
     expect(result.entries.map((entry) => entry.version)).toEqual([
+      "1.2.2",
       "1.2.1",
       "1.2.0",
       "1.1.0",
@@ -216,7 +217,7 @@ it("初次正式启动仅记下当前版本，不弹升级介绍也不请求网�
   expect(ipc).not.toHaveBeenCalled();
 });
 
-it("已读记录无法保存时可离线回看此前三版，默认聚焦最近一版，完整内容打开发布列表", () => {
+it("已读记录无法保存时可离线展开回看此前版本，默认聚焦最近一版，完整内容打开发布列表", () => {
   localStorage.setItem("agent-tips.whats-new.seen", "0.2.0");
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw Error("只读");
@@ -233,6 +234,10 @@ it("已读记录无法保存时可离线回看此前三版，默认聚焦最近�
       <WhatsNewDialog manualClose={() => {}} />
     </TooltipProvider>,
   );
+  expect(screen.getByRole("button", { name: "v1.2.1 详情" })).toBe(
+    document.activeElement,
+  );
+  fireEvent.click(screen.getByText("还有 1 个更早的版本"));
   expect(screen.getByText("v1.0.0")).toBeTruthy();
   expect(screen.queryByText(/^v0\./)).toBeNull();
   expect(screen.getByText(/项目规范/)).toBeTruthy();
@@ -242,9 +247,6 @@ it("已读记录无法保存时可离线回看此前三版，默认聚焦最近�
   expect(ipc).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog", { name: "近期更新" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
-  expect(screen.getByRole("button", { name: "v1.2.0 详情" })).toBe(
-    document.activeElement,
-  );
   fireEvent.click(screen.getByRole("button", { name: "查看完整更新内容" }));
   expect(ipc.mock.calls).toEqual([["open_link", { target: "releases" }]]);
   expect(localStorage.getItem("agent-tips.whats-new.seen")).toBe("0.2.0");
@@ -274,14 +276,14 @@ it("升级介绍等待关键弹窗关闭，同版本重启不重复展示", asyn
   expect(screen.getByText("自 v0.1.0 以来的更新")).toBeTruthy();
   expect(
     Array.from(summary.querySelectorAll("h3"), (n) => n.textContent),
-  ).toEqual(["v1.2.1", "v1.2.0", "v1.1.0"]);
-  fireEvent.click(screen.getByText("还有 1 个更早的版本"));
+  ).toEqual(["v1.2.2", "v1.2.1", "v1.2.0"]);
+  fireEvent.click(screen.getByText("还有 2 个更早的版本"));
   expect(
     Array.from(summary.querySelectorAll("h3"), (n) => n.textContent),
-  ).toEqual(["v1.2.1", "v1.2.0", "v1.1.0", "v1.0.0"]);
+  ).toEqual(["v1.2.2", "v1.2.1", "v1.2.0", "v1.1.0", "v1.0.0"]);
   await waitFor(() =>
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "v1.0.0 详情" }),
+      screen.getByRole("button", { name: "v1.1.0 详情" }),
     ),
   );
   expect(
@@ -497,6 +499,7 @@ it("手动看多版不改已读记录，详情留在摘要，完整内容打开�
       <ProductionWhatsNewDialog manualClose={close} />
     </TooltipProvider>,
   );
+  fireEvent.click(screen.getByText("还有 2 个更早的版本"));
   const release = screen.getByRole("button", { name: "v1.1.0 详情" });
   const request = pending();
   ipc.mockReturnValueOnce(request.promise);
@@ -519,22 +522,22 @@ it("从上次已读正式版本升级时只展示后续内容，打开失败仍�
   vi.resetModules();
   const { WhatsNewDialog: ProductionWhatsNewDialog } =
     await import("../src/components/WhatsNewDialog");
-  localStorage.setItem("agent-tips.whats-new.seen", "1.2.0");
+  localStorage.setItem("agent-tips.whats-new.seen", "1.2.1");
   render(
     <TooltipProvider>
       <ProductionWhatsNewDialog />
     </TooltipProvider>,
   );
-  expect(screen.getByText("自 v1.2.0 以来的更新")).toBeTruthy();
-  expect(screen.queryByText("v1.2.0")).toBeNull();
-  expect(screen.getByText(/操作通知恢复在窗口底部居中显示/)).toBeTruthy();
+  expect(screen.getByText("自 v1.2.1 以来的更新")).toBeTruthy();
+  expect(screen.queryByText("v1.2.1")).toBeNull();
+  expect(screen.getByText(/已关联工单移出待办后/)).toBeTruthy();
   const full = screen.getByText("查看完整更新内容");
   ipc.mockRejectedValueOnce("浏览器不可用");
   await act(async () => fireEvent.click(full));
   expect(full.isConnected).toBe(true);
   await act(async () => fireEvent.click(full));
   expect(ipc.mock.calls).toEqual(
-    Array(2).fill(["open_link", { target: "release", tag: "v1.2.1" }]),
+    Array(2).fill(["open_link", { target: "release", tag: "v1.2.2" }]),
   );
   expect(screen.queryByRole("dialog")).toBeNull();
 });

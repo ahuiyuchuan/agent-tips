@@ -5809,6 +5809,75 @@ function expectNoTicketContent() {
 }
 
 it.each(["尾部", "模板", "手改"])(
+  "已关联%s移出待办后保持原文，可再次复制，重新出现时仍需确认",
+  async (type) => {
+    const response = await openTicketWorkspace();
+    fireEvent.click(button(/已选 1 · 排序/));
+    fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+      target: { value: "核对修复" },
+    });
+    fireEvent.click(button(type === "尾部" ? "仅关联工单" : "套用场景"));
+    fireEvent.change(screen.getByLabelText("任务说明"), {
+      target: { value: "请再次检查" },
+    });
+    if (type === "手改") {
+      fireEvent.click(button("编辑预览"));
+      const field = screen.getByLabelText(
+        "临时编辑预览",
+      ) as HTMLTextAreaElement;
+      fireEvent.change(field, { target: { value: field.value + "保留手改" } });
+    }
+    const body = () =>
+      (screen.queryByLabelText("临时编辑预览") as HTMLTextAreaElement | null)
+        ?.value ?? document.querySelector(".preview-text")?.textContent;
+    const before = body();
+    expect(before).toContain("task-view-1.html");
+    expect(before).toContain("核对修复");
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(before));
+    response.two = false;
+    fireEvent.click(button("刷新任务和 Bug"));
+    await screen.findByText(/已不在待办/);
+    expect(body()).toBe(before);
+    fireEvent.click(button("展开预览"));
+    const dialog = within(screen.getByRole("dialog"));
+    if (type === "尾部") {
+      fireEvent.click(
+        dialog.getByRole("button", { name: "复制本段 · 关联工单 · 1" }),
+      );
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+      expect(writeText.mock.calls[1][0]).toContain("task-view-1.html");
+      expect(writeText.mock.calls[1][0]).not.toContain("请再次检查");
+    }
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+    await waitFor(() =>
+      expect(button(/复制提示词 Ctrl/).matches(":disabled")).toBe(false),
+    );
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+    const count = type === "尾部" ? 3 : 2;
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(count));
+    expect(writeText).toHaveBeenLastCalledWith(before);
+    fireEvent.click(button("关联工单 · 1"));
+    expect(screen.getByLabelText("任务 #1 单项说明")).toHaveProperty(
+      "value",
+      "核对修复",
+    );
+    fireEvent.click(button("复制工单链接 · 任务 #1"));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenLastCalledWith(
+        config.server + "/task-view-1.html",
+      ),
+    );
+    response.two = true;
+    fireEvent.click(button("刷新任务和 Bug"));
+    await screen.findByRole("button", { name: "确认最新信息" });
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    expect(writeText).toHaveBeenCalledTimes(count + 1);
+  },
+  15000,
+);
+
+it.each(["尾部", "模板", "手改"])(
   "失权撤下旧工单%s，重试期间不恢复，成功核实才恢复本地输入",
   async (type) => {
     const response = await openTicketWorkspace();
@@ -5960,29 +6029,33 @@ it.each(["同内容", "变化", "移出", "失权"])(
       expect(screen.getByRole("dialog").textContent).toContain("新标题");
       fireEvent.click(button("确认最新信息，保留手填链接"));
     }
-    if (scenario === "移出" || scenario === "失权") {
+    if (scenario === "失权") {
       expectNoTicketContent();
       expect(submit.matches(":disabled")).toBe(true);
       fireEvent.click(button("刷新核实"));
       expectNoTicketContent();
       response.denied = false;
       await act(async () => response.run!());
-      if (scenario === "移出") {
-        expectNoTicketContent();
-        fireEvent.click(button("移除失效引用，保留手填链接"));
-      }
+      expect(submit.matches(":disabled")).toBe(true);
+      fireEvent.click(button("确认最新信息，保留手填链接"));
     }
-    const expected = scenario === "移出" ? manual : value;
-    expect(screen.getByLabelText("任务链接")).toHaveProperty("value", expected);
+    if (scenario === "移出") {
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.textContent).toContain("已不在待办，保留原链接");
+      expect(dialog.querySelector(".shortcut-preview")?.textContent).toContain(
+        "task-view-1.html",
+      );
+      expect(submit.matches(":disabled")).toBe(false);
+    }
+    expect(screen.getByLabelText("任务链接")).toHaveProperty("value", value);
     expect(screen.getByLabelText("核对范围")).toHaveProperty(
       "value",
       "我手填的范围",
     );
     fireEvent.click(submit);
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    expect(writeText.mock.calls[0][0]).toContain(expected);
-    if (scenario === "移出")
-      expect(writeText.mock.calls[0][0]).not.toContain("task-view-1.html");
+    expect(writeText.mock.calls[0][0]).toContain(value);
+    expect(writeText.mock.calls[0][0]).toContain("我手填的范围");
   },
   15000,
 );
@@ -7085,7 +7158,10 @@ it("追问引用多条时旧列表网络失败可原地刷新，移除一条只�
   response.two = false;
   fireEvent.click(button("刷新核实"));
   await act(async () => response.run!());
-  fireEvent.click(button("移除失效引用，保留手填链接"));
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "任务 #1 已不在待办，保留原链接",
+  );
+  fireEvent.click(button("移除这些引用，保留手填链接"));
   expect(screen.getByLabelText("任务链接")).toHaveProperty(
     "value",
     manual + "\n" + second,

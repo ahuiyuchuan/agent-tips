@@ -4,6 +4,14 @@
 
 这里记录影响使用、数据兼容和升级的变化。编排参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.2] - 2026-12-30
+
+### 修复
+
+- 已关联工单移出待办后，工作台保留上次关联的内容、单项说明和手改正文，普通预览和展开预览都可以再次复制。
+- 快捷追问和独立填写保留已引用的原链接，可移除不在待办的引用并保留其他手填行。
+- 关联区标明不在待办的工单，展开后可核对、复制原链接或解除关联。工单重新出现时需确认最新信息，登录失效或权限被拒绝时继续隐藏相关内容。
+
 ## [1.2.1] - 2026-12-30
 
 ### 修复
@@ -87,6 +95,7 @@ Agent Tips 首个稳定版面向使用 Codex、Claude Code 等 AI 编程助手�
 
 [快速开始](README.md#快速开始) · [窗口与启动](docs/窗口与启动.md) · [本机备份与恢复](docs/本机备份与恢复.md) · [搭建团队提示词库](docs/如何搭建自己的提示词库.md)
 
+[1.2.2]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.2
 [1.2.1]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.1
 [1.2.0]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.1.0

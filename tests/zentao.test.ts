@@ -10,6 +10,9 @@ import {
   matchManual,
   combinePage,
   reconcile,
+  reviewLinkedTickets,
+  needsTicketReview,
+  snapshotTicket,
   removedTicket,
   pendingTicket,
   changedTicket,
@@ -113,6 +116,60 @@ describe("工单导入与增量数据", () => {
     expect(
       reconcile(reconcile([task], partial), complete)[0].warning,
     ).toBeUndefined();
+  });
+  it("只有已关联内容可复用，同号 Bug、分页缺口和面板选择分别核实", () => {
+    const complete = combinePage(undefined, page, 1);
+    const absent = { ...complete, tasks: [], task_total: 0 };
+    const partial = { ...absent, task_total: 1 };
+    const linked = reviewLinkedTickets([task, bug], absent, false);
+    expect(snapshotTicket(linked[0])).toBe(true);
+    expect(linked[1]).toBe(bug);
+    expect(linked.some(needsTicketReview)).toBe(false);
+    expect(reviewLinkedTickets(linked, absent, false)).toBe(linked);
+    expect(removedTicket(reconcile([task], absent)[0])).toBe(true);
+    const later = reviewLinkedTickets(linked, partial, false);
+    expect(pendingTicket(later[0])).toBe(true);
+    expect(needsTicketReview(later[0])).toBe(true);
+    expect(changedTicket(reviewLinkedTickets(later, complete, false)[0])).toBe(
+      true,
+    );
+    expect(snapshotTicket(reviewLinkedTickets(later, absent, false)[0])).toBe(
+      true,
+    );
+  });
+  it("旧草稿中已移出的 Bug 仅在完整响应后恢复本地引用，同号任务不受影响", () => {
+    const complete = combinePage(undefined, page, 1);
+    const absent = { ...complete, bugs: [], bug_total: 0 };
+    const draft = [
+      task,
+      { ...bug, warning: "已移出待办或失去权限，请移除", note: "核对修复" },
+    ];
+    const waiting = reviewLinkedTickets(draft, undefined, false);
+    expect(removedTicket(waiting[1])).toBe(true);
+    const restored = reviewLinkedTickets(waiting, absent, false);
+    expect(restored[0].warning).toBeUndefined();
+    expect(snapshotTicket(restored[1])).toBe(true);
+    expect(restored[1].note).toBe("核对修复");
+  });
+  it("未确认的变化、编号冲突和失权记录不能借空列表转为本地副本", () => {
+    const complete = combinePage(undefined, page, 1);
+    const absent = { ...complete, tasks: [], task_total: 0 };
+    for (const items of [
+      reviewLinkedTickets([{ ...task, title: "改动前" }], complete, false),
+      reviewLinkedTickets(
+        [task],
+        { ...complete, tasks: [{ ...task, id: 2 }] },
+        false,
+      ),
+      reviewLinkedTickets([task], undefined, true),
+    ]) {
+      const hidden = reviewLinkedTickets(items, absent, false);
+      expect(removedTicket(hidden[0])).toBe(true);
+      expect(needsTicketReview(hidden[0])).toBe(true);
+      expect(
+        changedTicket(reviewLinkedTickets(hidden, complete, false)[0]),
+      ).toBe(true);
+    }
   });
   it("精确匹配优先、多义和跨项目都不决定代码归属", () => {
     const r = { ...demoRule, name: "a" };

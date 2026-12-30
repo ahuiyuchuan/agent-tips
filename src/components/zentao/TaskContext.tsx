@@ -5,7 +5,13 @@
 import { Checkbox } from "../ui/checkbox";
 import { useState } from "react";
 import { ChevronRight, Plus, Unlink } from "lucide-react";
-import { type Ticket, names, removedTicket } from "../../lib/zentao";
+import {
+  type Ticket,
+  names,
+  removedTicket,
+  snapshotTicket,
+  needsTicketReview,
+} from "../../lib/zentao";
 import { TicketList } from "./TicketList";
 import { IconButton, HoverTip } from "../ui/HoverTip";
 import { HelpTip } from "../ui/HelpTip";
@@ -49,26 +55,29 @@ export function TaskContext({
   open,
 }: ContextProps) {
   const [expanded, setExpanded] = useState(false);
-  const warning = items.some((t) => t.warning);
+  const warning = items.some(needsTicketReview);
+  const snapshots = items.filter(snapshotTicket).length;
   const first = items[0];
   // 已拒绝的内容不挂载到结果行、浮层或可复制链接；解除操作只用本机会话身份，仍可主动清除。
   if (restricted)
     return (
-      <div className="order mt-3 task-context flex items-center gap-1">
-        <button
-          className="mini danger mr-auto"
-          data-open-tickets
-          onClick={open}
-        >
-          工单内容已隐藏，前往核实
-        </button>
-        <IconButton
-          title="移除全部工单关联"
-          aria-label="移除全部关联"
-          onClick={() => change([])}
-        >
-          <Unlink />
-        </IconButton>
+      <div className="order mt-3 task-context">
+        <div className="flex items-center gap-1">
+          <button
+            className="mini danger mr-auto"
+            data-open-tickets
+            onClick={open}
+          >
+            工单内容已隐藏，前往核实
+          </button>
+          <IconButton
+            title="移除全部工单关联"
+            aria-label="移除全部关联"
+            onClick={() => change([])}
+          >
+            <Unlink />
+          </IconButton>
+        </div>
       </div>
     );
   return (
@@ -117,7 +126,12 @@ export function TaskContext({
               <Unlink />
             </IconButton>
           </div>
-          {!expanded && !removedTicket(first) && (
+          {!expanded && snapshots > 0 && (
+            <p className="text-caption muted" role="status">
+              {snapshots} 条已不在待办，保留上次关联内容
+            </p>
+          )}
+          {!expanded && !snapshots && !removedTicket(first) && (
             <HoverTip content={first.title} overflowOnly>
               <p className="truncate text-caption muted">
                 {names[first.kind]} #{first.id} {first.title}
@@ -156,7 +170,7 @@ export function TaskContext({
               )}
             </>
           )}
-          {(warning || (stale && !refreshing)) && (
+          {((warning && !expanded) || (stale && !refreshing)) && (
             <button
               className="mini danger"
               onClick={() =>

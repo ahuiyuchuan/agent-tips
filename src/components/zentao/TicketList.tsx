@@ -12,6 +12,8 @@ import {
   names,
   statusLabel,
   removedTicket,
+  snapshotTicket,
+  needsTicketReview,
   type Ticket,
 } from "../../lib/zentao";
 import { useCopyTicketText, openTicket } from "./TicketRow";
@@ -34,7 +36,11 @@ function CopyLink({
       title="复制工单链接"
       aria-label={"复制工单链接 · " + names[ticket.kind] + " #" + ticket.id}
       disabled={disabled}
-      disabledHint={ticket.warning || "请等待列表更新或核实工单状态"}
+      disabledHint={
+        needsTicketReview(ticket)
+          ? ticket.warning
+          : "请等待列表更新或核实工单状态"
+      }
       onClick={() => copyTicketText(ticket.link, "链接")}
     >
       <Copy />
@@ -65,7 +71,7 @@ export function adjacentNote(
     : null;
 }
 
-/** 位置按当前显示次序计算。重新核实只能认可变化记录，已移出或尚未加载的工单必须移除或刷新。 */
+/** 位置按当前显示次序计算。本地副本只读原信息，可复制原链接和修改备注，不能作为在线详情打开。 */
 export function TicketList({
   items,
   change,
@@ -130,6 +136,7 @@ export function TicketList({
         {(ticket) => {
           const t = byLink.get(ticket.id);
           if (!t) return null;
+          const snapshot = linked && snapshotTicket(t);
           const label = names[t.kind] + " #" + t.id;
           const patch = (changes: Partial<Ticket>) =>
             change(
@@ -146,24 +153,32 @@ export function TicketList({
                   <span className="mr-auto text-caption">{label}</span>
                 ) : (
                   <>
-                    <HoverTip
-                      content={label + " · " + t.title + "\n打开禅道详情"}
-                    >
-                      <button
-                        type="button"
-                        className="mini min-w-0 mr-auto"
-                        onClick={() => openTicket(t, generation)}
-                      >
-                        <span className="truncate">
+                    {snapshot ? (
+                      <HoverTip content={label + " · " + t.title} overflowOnly>
+                        <span className="truncate mr-auto text-caption">
                           {label} {t.title}
                         </span>
-                        <ExternalLink />
-                      </button>
-                    </HoverTip>
+                      </HoverTip>
+                    ) : (
+                      <HoverTip
+                        content={label + " · " + t.title + "\n打开禅道详情"}
+                      >
+                        <button
+                          type="button"
+                          className="mini min-w-0 mr-auto"
+                          onClick={() => openTicket(t, generation)}
+                        >
+                          <span className="truncate">
+                            {label} {t.title}
+                          </span>
+                          <ExternalLink />
+                        </button>
+                      </HoverTip>
+                    )}
                     <CopyLink
                       ticket={t}
                       generation={generation}
-                      disabled={disabled || !!t.warning}
+                      disabled={disabled || needsTicketReview(t)}
                     />
                   </>
                 )}
@@ -184,9 +199,13 @@ export function TicketList({
                 </IconButton>
               </div>
               {t.warning && (
-                <div className="danger text-caption">
+                <div
+                  className={
+                    snapshot ? "muted text-caption" : "danger text-caption"
+                  }
+                >
                   {t.warning}
-                  {!removedTicket(t) && " · " + statusLabel(t)}
+                  {!snapshot && !removedTicket(t) && " · " + statusLabel(t)}
                   {(changedTicket(t) || (more && pendingTicket(t))) && (
                     <button
                       type="button"

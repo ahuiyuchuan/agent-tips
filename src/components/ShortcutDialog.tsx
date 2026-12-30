@@ -6,11 +6,14 @@ import { useListFocus } from "../hooks/useRowAnchor";
 import { TicketReview } from "./zentao/TicketList";
 import { useCopyGuard } from "../hooks/useCopyGuard";
 import { useUnsaved } from "../hooks/useUnsaved";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import { toast } from "sonner";
 import {
-  reconcile,
+  names,
+  reviewLinkedTickets,
+  needsTicketReview,
+  snapshotTicket,
   removedTicket,
   identity,
   type Results,
@@ -82,20 +85,27 @@ export function ShortcutDialog({
     if (key === invalidField && value.trim()) setInvalidField(undefined);
     setValues((old) => ({ ...old, [key]: value }));
   };
-  const fresh = list && quoted.length ? reconcile(quoted, list) : [];
+  // 引用后属于本次填写。保留每次核实结果，避免未确认的变化在下一次刷新时被旧快照覆盖。
+  useLayoutEffect(() => {
+    if (list || restricted)
+      setQuoted((previous) =>
+        previous.length
+          ? reviewLinkedTickets(previous, list, restricted)
+          : previous,
+      );
+  }, [list, restricted]);
   const stale =
     quoted.length > 0 &&
-    (!ready || !list || restricted || fresh.some((t) => t.warning));
+    (!ready || !list || restricted || quoted.some(needsTicketReview));
   // 与纯手填链接分开，只有主动引用且仍保留的工单在失权时才遮蔽。用户的其它变量保持可编辑。
   const masked =
-    quoted.length > 0 && (restricted || !list || fresh.some(removedTicket));
-  // 用户明确放弃失效引用时，仅去掉映射到这些原身份的行。其它行的顺序、空白和手写标记原样保留。
+    quoted.length > 0 && (restricted || !list || quoted.some(removedTicket));
+  // 已移出和不可展示的引用分别处理，不连带清除其他工单、手填行和空白。
+  const discardable = quoted.filter(masked ? removedTicket : snapshotTicket);
   const restoreFocus = useListFocus();
   const discardRemoved = () => {
     restoreFocus(() => document.getElementById("shortcut-" + linkKey));
-    const removed = new Set(
-      fresh.filter(removedTicket).map((ticket) => identity(ticket.link)),
-    );
+    const removed = new Set(discardable.map((ticket) => identity(ticket.link)));
     const retained = values[linkKey]
       .split("\n")
       .filter((line) => !removed.has(identity(normalizeLinks(line))));
@@ -171,7 +181,7 @@ export function ShortcutDialog({
         {stale && (masked || (!ready && !refreshing)) && (
           <div className="muted text-caption mt-1 break-words">
             {masked && <span>工单链接和预览已隐藏，其他填写仍保留。</span>}
-            {masked && ready && !restricted && fresh.some(removedTicket) && (
+            {masked && ready && !restricted && discardable.length > 0 && (
               <button className="btn" disabled={busy} onClick={discardRemoved}>
                 移除失效引用，保留手填链接
               </button>
@@ -186,9 +196,22 @@ export function ShortcutDialog({
             </button>
           </div>
         )}
+        {!masked && ready && discardable.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 mt-1 text-caption muted">
+            <span role="status" className="min-w-0 break-words">
+              {discardable
+                .map((ticket) => names[ticket.kind] + " #" + ticket.id)
+                .join("、")}{" "}
+              已不在待办，保留原链接
+            </span>
+            <button className="btn" disabled={busy} onClick={discardRemoved}>
+              移除这些引用，保留手填链接
+            </button>
+          </div>
+        )}
         {!masked && (ready || refreshing) && (
           <TicketReview
-            items={fresh}
+            items={quoted}
             disabled={!ready || busy || refreshing}
             accept={setQuoted}
             more={() => refresh("more")}

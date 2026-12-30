@@ -143,10 +143,14 @@ export function ticketKey(
 }
 
 const removedWarning = "已移出待办或失去权限，请移除";
+// 只有明确引用且曾确认的内容可以作为本地副本。面板仍需重新取得工单才能发起新操作。
+const snapshotWarning = "已不在待办，保留上次关联内容";
+const pendingSnapshot = "上次关联内容待核实，请继续加载";
+const blockedWarning = "未能核实工单，请重新加载或移除关联";
 const pendingWarning = "尚未核实，请继续加载";
 const changedWarning = "信息变化，请确认";
 // 仍使用草稿已有的文字提示，不增加存储字段。分页缺口不能替用户确认尚未看过的变化，
-// 完整响应已撤下的内容也要等当前身份真正再次取到该工单，才能恢复展示。
+// 也不能把明确失权后尚未重新取得的记录当作可以复用的本地副本。
 const pendingChange = "信息有变化，尚未核实，请继续加载";
 const pendingRemoved = "此前已移出待办，请继续加载核实";
 
@@ -162,25 +166,68 @@ export function changedTicket(ticket: Ticket) {
 export function pendingTicket(ticket: Ticket) {
   return (
     ticket.warning === pendingWarning ||
+    ticket.warning === pendingSnapshot ||
     ticket.warning === pendingChange ||
     ticket.warning === pendingRemoved
   );
 }
 
 /**
- * 只有完整列表明确不再包含该工单时才撤下它的远端展示。网络失败、未加载后续页和信息变化
+ * 面板移出的记录和工作台未获确认的记录不能暴露旧内容。网络失败、未加载后续页和信息变化
  * 仍走各自的核实流程。保留原身份以便移除和匹配，不凭标题或编号猜测另一条记录。
  * @param ticket 当前用户选择或关联中的工单，未打开场景时可能为空。
  * @returns 是否应隐藏标题、详情链接和包含它的生成结果。
  */
 export function removedTicket(ticket?: Ticket) {
   return (
-    ticket?.warning === removedWarning || ticket?.warning === pendingRemoved
+    ticket?.warning === removedWarning ||
+    ticket?.warning === blockedWarning ||
+    ticket?.warning === pendingRemoved
   );
 }
 
-/** 区分未加载、已移出列表、字段变化三种情况。保留用户备注，变化需主动认可。 */
-export function reconcile(items: Ticket[], data: Results) {
+/** 本地副本允许复用原正文和链接，不代表可以用它重新套用场景或推荐资料。 */
+export function snapshotTicket(ticket: Ticket) {
+  return ticket.warning === snapshotWarning;
+}
+
+/** 仅用于已关联内容的生成、编辑与复制，调用处仍须检查会话和刷新状态。 */
+export function needsTicketReview(ticket: Ticket) {
+  return !!ticket.warning && !snapshotTicket(ticket);
+}
+
+/**
+ * 草稿恢复、工作台和独立填写共用身份核实规则。明确失权时先标记，避免重试只返回空列表就恢复旧内容。
+ * @param items 同一站点和账号已带入的工单或链接。
+ * @param data 本次会话的待办，尚未加载或明确失权时为空。
+ * @param restricted 服务端是否拒绝当前会话。
+ * @returns 保留原有顺序和单项说明的关联记录。
+ */
+export function reviewLinkedTickets(
+  items: Ticket[],
+  data: Results | undefined,
+  restricted: boolean,
+) {
+  if (data && !restricted) return reconcile(items, data, "linked");
+  return items.map((ticket) => ({
+    ...ticket,
+    warning: restricted
+      ? blockedWarning
+      : (ticket.warning ?? "尚未核实，请重新加载禅道待办"),
+  }));
+}
+
+/**
+ * @param items 同一身份下待核实的记录，保留备注和顺序。
+ * @param data 当前已加载的列表，按工单类型单独判断是否完整。
+ * @param scope 仅已主动引用的输入可以继续使用已确认的本地内容，默认按远端选择严格核实。
+ * @returns 未变化时复用原数组，重新出现或字段变化时必须由用户确认。
+ */
+export function reconcile(
+  items: Ticket[],
+  data: Results,
+  scope: "selection" | "linked" = "selection",
+) {
   // 刷新不会跨会话。按类型分别索引，禁止一个链接意外命中另一类或不同编号的数据。
   const index = {
     task: new Map(data.tasks.map((issue) => [issue.link, issue])),
@@ -193,13 +240,20 @@ export function reconcile(items: Ticket[], data: Results) {
         ? data.tasks.length === data.task_total
         : data.bugs.length === data.bug_total;
     if (!fresh || fresh.id !== t.id) {
-      const warning = complete
-        ? removedWarning
-        : removedTicket(t)
-          ? pendingRemoved
-          : changedTicket(t) || t.warning === pendingChange
-            ? pendingChange
-            : pendingWarning;
+      // 完整待办不含该项只说明它不在列表中。编号冲突、失权和未确认的变化不能借此解除。
+      const changed = changedTicket(t) || t.warning === pendingChange;
+      const blocked =
+        !!fresh || t.warning === blockedWarning || t.warning === pendingRemoved;
+      let warning: string;
+      if (scope === "linked" && (blocked || (changed && complete)))
+        warning = complete ? blockedWarning : pendingRemoved;
+      else if (complete)
+        warning = scope === "linked" ? snapshotWarning : removedWarning;
+      else if (removedTicket(t)) warning = pendingRemoved;
+      else if (changed) warning = pendingChange;
+      else if (snapshotTicket(t) || t.warning === pendingSnapshot)
+        warning = pendingSnapshot;
+      else warning = pendingWarning;
       return warning === t.warning ? t : { ...t, warning };
     }
     const changed = Object.keys(fresh).some(
@@ -210,7 +264,9 @@ export function reconcile(items: Ticket[], data: Results) {
       changed ||
       changedTicket(t) ||
       t.warning === pendingChange ||
-      removedTicket(t)
+      removedTicket(t) ||
+      snapshotTicket(t) ||
+      t.warning === pendingSnapshot
         ? changedWarning
         : undefined;
     return !changed && warning === t.warning ? t : { ...t, ...fresh, warning };
@@ -404,8 +460,8 @@ export function renderBatch(
       result.errors.push("请为" + names[kind] + "选择适用模板");
     if (mixed && manual.some((url) => !issueType(url)))
       result.errors.push("无法区分手动链接类型，请在说明中添加");
-    if (items.some((t) => t.warning))
-      result.errors.push("请先在我的禅道核实已选记录");
+    const review = items.some(needsTicketReview);
+    if (review) result.errors.push("请先在我的禅道核实已选记录");
     // 工单自带的链接由分组和来源决定。缺模板或模板用途不匹配时，改手填链接并不能修复。
     // 手动追加的格式错误、资料错误仍指向原字段。只记录首个可操作原因，完整错误列表照旧提供。
     if (
@@ -418,8 +474,7 @@ export function renderBatch(
         message: "请为" + names[kind] + "选择适用模板",
       };
     } else if (result.errors.length && !result.issue) {
-      const tickets =
-        items.some((t) => t.warning) && result.errors.length === 1;
+      const tickets = review && result.errors.length === 1;
       result.issue = tickets
         ? { target: "tickets", message: result.errors[0] }
         : { target: "field", field: linkKey, message: result.errors[0] };

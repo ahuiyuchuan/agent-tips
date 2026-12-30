@@ -7,7 +7,7 @@
 **保存常用项目规范，按任务组合提示词和上下文，预览后复制给 Codex 或其他 AI 编程助手。**
 
 [![许可](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
-[![版本](https://img.shields.io/badge/version-1.2.1-blue.svg)](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.1)
+[![版本](https://img.shields.io/badge/version-1.2.2-blue.svg)](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.2)
 [![平台](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-orange.svg)](https://tauri.app/)
 
@@ -37,9 +37,13 @@ Agent Tips 是一款在 Windows 上管理和组合提示词的桌面应用，适
 
 ## 下载安装
 
-**[下载 Windows x64 单文件版 AgentTips.exe](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe)** · [最新稳定版与 SHA-256](https://github.com/ahuiyuchuan/agent-tips/releases/latest) · [v1.2.1 发布说明](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.1)
+**[下载 Windows x64 单文件版 AgentTips.exe](https://github.com/ahuiyuchuan/agent-tips/releases/latest/download/AgentTips.exe)** · [最新稳定版与 SHA-256](https://github.com/ahuiyuchuan/agent-tips/releases/latest) · [v1.2.2 发布说明](https://github.com/ahuiyuchuan/agent-tips/releases/tag/v1.2.2)
 
 在下载目录打开 PowerShell，运行 `Get-FileHash -Algorithm SHA256 .\AgentTips.exe`，核对结果与对应版本发布页的 SHA-256。确认一致后，双击运行即可，无需安装 Node.js 或 Rust。
+
+### v1.2.2 主要变化
+
+已关联的工单移出待办后，工作台保留上次关联内容。可直接核对、编辑和再次复制，无需先解除关联。展开「关联工单」可查看哪些工单已不在待办。追问和独立填写中已主动引用的链接也能继续复制，或单独移除这些引用并保留其他手填行。
 
 ### v1.2.1 主要变化
 
@@ -271,7 +275,7 @@ Agent Tips 是一款在 Windows 上管理和组合提示词的桌面应用，适
 - 从「管理已选」直接调整顺序和单项说明。收起面板或临时切页可继续填写。仅留在面板中的说明不会随工作台草稿保存，退出前请另存。
 - 「仅关联工单」保留工作台正文，在预览末尾追加编号、标题、链接和单项说明。可拖动调整顺序，任务和 Bug 可交错排列。单条操作只取该条说明。需要整体使用本批说明时请核对批量预览并套用场景。
 - 「套用场景」带入对应提示词。任务和 Bug 可按类型分组预览，核对全部请切到合并预览。选择 Git 收尾主模板时任务说明默认不引用。追加普通片段不会切换阶段。
-- 已有数据刷新时看刷新图标。若工单变更，请核对变化后确认。项目资料要等匹配的工单核实后才能点「填入」，手填值和本地选择不受影响。尚未找到的工单可继续加载核实。切换站点或账号后，原会话的工单不能直接用于新身份。
+- 已有数据刷新时看刷新图标。若工单变更，请核对变化后确认。项目资料要等匹配的工单核实后才能点「填入」，手填值和本地选择不受影响。分页未加载完时可继续加载核实。完整列表里已找不到的工单只保留已确认的工作台内容，不用于新套用或推荐项目资料。工单重新出现时需确认最新信息。登录过期或权限被拒绝时，相关预览仍会隐藏。切换站点或账号后，原会话的工单不能直接用于新身份。
 - 只读取登录用户有权访问的待处理记录，不修改禅道任务、Bug、需求、状态、工时、指派关系或评论。
 - 当前适配禅道开源版 18.12 的接口结构。不同版本、部署方式或权限造成接口不可用时，会显示错误，不使用假数据代替结果。
 - 优先使用 HTTPS。HTTP 会明文传输账号、密码和令牌，使用账号密码登录时需明确确认风险。
