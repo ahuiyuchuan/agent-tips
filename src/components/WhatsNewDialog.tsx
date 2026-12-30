@@ -3,53 +3,75 @@
  * 避免把尚未下载的更新或预览能力误写到正式版历史中。
  * @author ahui
  */
-import { useEffect, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { toast } from "sonner";
-import { ExternalLink, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { ChevronRight, ExternalLink, Sparkles } from "lucide-react";
+import { openProjectLink } from "../lib/projectLinks";
 import { version } from "../../package.json";
 import { Modal } from "./ui";
+import { useListFocus } from "../hooks/useRowAnchor";
+
+const expandedVersions = 3;
 
 const seenKey = "agent-tips.whats-new.seen";
 const previewBuild =
   import.meta.env.DEV || import.meta.env.VITE_TEST_PACKAGE === "true";
-// 仅收录可在正式发布页查看的版本。旧设备上的已读版本仍可用来判断是否升级。
+// 摘要随正式版本维护，开发和测试构建跳过当前版本。旧设备上的已读版本仍可用来判断是否升级。
 const history = [
   {
     version: "1.0.0",
     items: [
       [
-        "整理",
+        "新增",
         "把文档和聊天里的提示词存入本地库，在应用内双击 Shift 快速查找。",
       ],
       [
-        "复用",
+        "新增",
         "把项目规范、开发要求和审查清单存为常用组合，每次只填变化的内容。",
       ],
       [
-        "预览",
+        "新增",
         "按任务组合提示词和上下文，可关联禅道工单。复制前核对完整内容。",
       ],
-      ["协作", "通过分享文件或团队在线提示词库分发模板，更新前可查看差异。"],
-      ["隐私", "自行决定是否保留草稿和复制历史。应用不会自动把内容发送给 AI。"],
+      ["新增", "通过分享文件或团队在线提示词库分发模板，更新前可查看差异。"],
+      ["新增", "自行决定是否保留草稿和复制历史。应用不会自动把内容发送给 AI。"],
       [
-        "备份",
+        "新增",
         "支持本机双库备份和恢复，恢复前保留安全副本。定期备份默认关闭。",
       ],
-      ["桌面", "记住窗口布局，可选托盘和开机启动。点击带圆点的设置查看新版。"],
+      ["新增", "记住窗口布局，可选托盘和开机启动。点击带圆点的设置查看新版。"],
     ],
   },
   {
     version: "1.1.0",
     items: [
-      ["管理", "支持自定义分类以及流程、阶段管理，可拖动排序并迁移已有内容。"],
-      ["资料", "资料字段和正文共用本地资料选择入口，仍可手动填写路径或网址。"],
+      ["新增", "支持自定义分类以及流程、阶段管理，可拖动排序并迁移已有内容。"],
+      ["改进", "资料字段和正文共用本地资料选择入口，仍可手动填写路径或网址。"],
       [
-        "禅道",
-        "记住账号和密码后可在令牌失效时自动重新认证，工单仅点击标题打开详情。",
+        "修复",
+        "修复禅道返回未登录时未能自动恢复的问题。工单仅点击标题打开详情。",
       ],
-      ["桌面", "统一搜索使用应用内双击 Shift，关闭到系统托盘默认开启。"],
-      ["更新", "关于页移除重复的近期更新入口，更新日志打开完整发布列表。"],
+      ["改进", "统一搜索使用应用内双击 Shift，关闭到系统托盘默认开启。"],
+      ["改进", "关于页移除重复的近期更新入口，更新日志打开完整发布列表。"],
+    ],
+  },
+  {
+    version: "1.2.0",
+    items: [
+      [
+        "改进",
+        "搜索、组合与长预览可接着上次的位置操作，在线试填只带入已选成员需要的填写。",
+      ],
+      [
+        "改进",
+        "切换常用组合保留工单，解除关联只取消对应勾选。单条和批量说明按实际范围引用。",
+      ],
+      ["修复", "保存、复制和撤销时保护后续输入，历史未保存时可单独补记。"],
+      [
+        "改进",
+        "本地资料可在预览中定位修改。分享时保留有效的路径转换，恢复备份前可核对覆盖范围。",
+      ],
+      ["新增", "预览中可单独复制主提示词、附加片段、任务说明或关联工单组。"],
     ],
   },
 ];
@@ -80,14 +102,16 @@ export function since(seen: string | null, current: string, preview = false) {
   if (compare(seen, current) >= 0) return { mark: null, entries: [] };
   return {
     mark: preview ? null : current,
-    entries: history.filter(
-      (entry) =>
-        entry.items.length &&
-        compare(seen, entry.version) < 0 &&
-        (preview
-          ? compare(entry.version, current) < 0
-          : compare(entry.version, current) <= 0),
-    ),
+    entries: history
+      .filter(
+        (entry) =>
+          entry.items.length &&
+          compare(seen, entry.version) < 0 &&
+          (preview
+            ? compare(entry.version, current) < 0
+            : compare(entry.version, current) <= 0),
+      )
+      .sort((a, b) => compare(b.version, a.version)),
   };
 }
 
@@ -95,12 +119,24 @@ export function since(seen: string | null, current: string, preview = false) {
 export function WhatsNewDialog({ manualClose }: { manualClose?: () => void }) {
   const [state] = useState(() => {
     try {
-      return since(localStorage.getItem(seenKey), version, previewBuild);
+      const seen = localStorage.getItem(seenKey);
+      return { ...since(seen, version, previewBuild), seen };
     } catch {
-      return { entries: [], mark: null };
+      return { entries: [], mark: null, seen: null };
     }
   });
   const [open, setOpen] = useState(!!manualClose);
+  const [all, setAll] = useState(false);
+  const focusAfterExpand = useListFocus();
+  const firstEarlier = useRef<HTMLButtonElement>(null);
+  // 等待系统派发时仍可关闭。旧窗口的成功回调不能关掉用户后来重新打开的摘要。
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (manualClose || !state.mark || !isTauri()) return;
     const mark = () => {
@@ -137,17 +173,51 @@ export function WhatsNewDialog({ manualClose }: { manualClose?: () => void }) {
   const entries = manualClose
     ? since("0.0.0", version, previewBuild).entries
     : state.entries;
+  const visible = all ? entries : entries.slice(0, expandedVersions);
+  const hidden = entries.length - visible.length;
+  const complete = async () => {
+    const opened = await openProjectLink(
+      entries.length === 1
+        ? { target: "release", tag: "v" + entries[0].version }
+        : { target: "releases" },
+    );
+    if (opened && active.current) {
+      active.current = false;
+      close();
+    }
+  };
   return (
     <Modal
-      title={manualClose ? "版本变化" : "已升级至 v" + version}
+      compact
+      title={manualClose ? "近期更新" : "已更新到 v" + version}
+      icon={Sparkles}
+      description={
+        !manualClose && state.seen ? `自 v${state.seen} 以来的更新` : undefined
+      }
+      showClose={false}
       close={close}
     >
       <div className="scroll whats-new-content">
-        {entries.map((entry) => (
+        {visible.map((entry, index) => (
           <section className="whats-new-version" key={entry.version}>
-            <strong className="whats-new-version-title">
-              <Sparkles size={16} />v{entry.version}
-            </strong>
+            <div className="whats-new-release-heading">
+              <h3>v{entry.version}</h3>
+              <button
+                type="button"
+                ref={index === expandedVersions ? firstEarlier : undefined}
+                data-initial-focus={index === 0 ? "" : undefined}
+                aria-label={`v${entry.version} 详情`}
+                className="text-caption"
+                onClick={() =>
+                  void openProjectLink({
+                    target: "release",
+                    tag: "v" + entry.version,
+                  })
+                }
+              >
+                详情 <ExternalLink size={12} />
+              </button>
+            </div>
             <ul className="whats-new-list">
               {entry.items.map(([label, summary]) => (
                 <li key={summary}>
@@ -158,24 +228,26 @@ export function WhatsNewDialog({ manualClose }: { manualClose?: () => void }) {
             </ul>
           </section>
         ))}
+        {hidden > 0 && (
+          <button
+            type="button"
+            className="text-caption"
+            onClick={() => {
+              // 展开时按钮会卸载。让键盘从第一条新增摘要继续，不退到弹窗根节点后重走旧版。
+              focusAfterExpand(() => firstEarlier.current);
+              setAll(true);
+            }}
+          >
+            <ChevronRight size={14} />
+            还有 {hidden} 个更早的版本
+          </button>
+        )}
       </div>
-      <div className="buttons mt-4">
-        <button
-          className="btn"
-          onClick={() =>
-            void invoke("open_link", { target: "releases" }).catch(() =>
-              toast.error("无法打开更新日志，请检查默认浏览器设置"),
-            )
-          }
-        >
-          完整更新日志
-          <ExternalLink />
+      <div className="buttons">
+        <button className="btn" onClick={() => void complete()}>
+          查看完整更新内容
         </button>
-        <button
-          data-initial-focus
-          className="btn primary ml-auto"
-          onClick={close}
-        >
+        <button className="btn primary" onClick={close}>
           知道了
         </button>
       </div>

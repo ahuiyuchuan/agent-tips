@@ -48,6 +48,15 @@ export function SearchInput({
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           // 模态框会在捕获阶段拦截带关键词的 Esc，搜索框仍需先执行自身的清空动作。
+          if (
+            event.key === "Escape" &&
+            (event.repeat ||
+              event.ctrlKey ||
+              event.altKey ||
+              event.metaKey ||
+              event.shiftKey)
+          )
+            return;
           if (event.key === "Escape" && value) {
             event.stopPropagation();
             event.preventDefault();

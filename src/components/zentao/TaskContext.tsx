@@ -5,13 +5,15 @@
 import { Checkbox } from "../ui/checkbox";
 import { useState } from "react";
 import { ChevronRight, Plus, Unlink } from "lucide-react";
-import { type Ticket, names } from "../../lib/zentao";
+import { type Ticket, names, removedTicket } from "../../lib/zentao";
 import { TicketList } from "./TicketList";
 import { IconButton, HoverTip } from "../ui/HoverTip";
 import { HelpTip } from "../ui/HelpTip";
 
 export interface ContextProps {
   items: Ticket[];
+  restricted: boolean;
+  scopeDescription: string;
   generation: number;
   active: boolean;
   refreshing: boolean;
@@ -19,6 +21,8 @@ export interface ContextProps {
   canToggle: boolean;
   stale: boolean;
   change: (items: Ticket[]) => void;
+  /** 与禅道面板共享分页范围和加载互斥，工作台无需先切换类型再查找。 */
+  more: () => void;
   include: (value: boolean) => void;
   matches: Ticket[];
   attach: () => void;
@@ -28,6 +32,8 @@ export interface ContextProps {
 /** 不使用本阶段资料时仅折叠保留，用户可以主动将其加入当前正文。 */
 export function TaskContext({
   items,
+  restricted,
+  scopeDescription,
   generation,
   active,
   refreshing,
@@ -35,6 +41,7 @@ export function TaskContext({
   canToggle,
   stale,
   change,
+  more,
   include,
   matches,
   attach,
@@ -44,6 +51,26 @@ export function TaskContext({
   const [expanded, setExpanded] = useState(false);
   const warning = items.some((t) => t.warning);
   const first = items[0];
+  // 已拒绝的内容不挂载到结果行、浮层或可复制链接；解除操作只用本机会话身份，仍可主动清除。
+  if (restricted)
+    return (
+      <div className="order mt-3 task-context flex items-center gap-1">
+        <button
+          className="mini danger mr-auto"
+          data-open-tickets
+          onClick={open}
+        >
+          工单内容已隐藏，前往核实
+        </button>
+        <IconButton
+          title="移除全部工单关联"
+          aria-label="移除全部关联"
+          onClick={() => change([])}
+        >
+          <Unlink />
+        </IconButton>
+      </div>
+    );
   return (
     <>
       {first && (
@@ -51,12 +78,17 @@ export function TaskContext({
           <div className="flex items-center gap-1">
             <HoverTip
               content={
-                expanded ? "收起关联工单" : "展开关联工单，调整顺序和单项说明"
+                scopeDescription +
+                "。" +
+                (expanded ? "收起关联工单" : "展开关联工单，调整顺序和单项说明")
               }
             >
               <button
                 className="mini mr-auto"
                 aria-expanded={expanded}
+                aria-description={scopeDescription}
+                aria-live="polite"
+                aria-atomic="true"
                 onClick={() => setExpanded(!expanded)}
               >
                 <ChevronRight className={expanded ? "rotate-90" : ""} />
@@ -85,7 +117,7 @@ export function TaskContext({
               <Unlink />
             </IconButton>
           </div>
-          {!expanded && (
+          {!expanded && !removedTicket(first) && (
             <HoverTip content={first.title} overflowOnly>
               <p className="truncate text-caption muted">
                 {names[first.kind]} #{first.id} {first.title}
@@ -96,6 +128,7 @@ export function TaskContext({
             <>
               {templateCount > 0 && (
                 <TicketList
+                  more={more}
                   linked
                   items={items.slice(0, templateCount)}
                   change={(next) =>
@@ -109,6 +142,7 @@ export function TaskContext({
                 <>
                   <p className="text-caption muted">追加到预览末尾</p>
                   <TicketList
+                    more={more}
                     unifiedOrder
                     linked
                     items={items.slice(templateCount)}
@@ -122,17 +156,16 @@ export function TaskContext({
               )}
             </>
           )}
-          {refreshing && (
-            <p className="text-caption muted" role="status">
-              正在自动核实工单…
-            </p>
-          )}
-          {!refreshing && (warning || stale) && (
+          {(warning || (stale && !refreshing)) && (
             <button
               className="mini danger"
-              onClick={() => (stale ? open() : setExpanded(true))}
+              onClick={() =>
+                stale && !refreshing ? open() : setExpanded(true)
+              }
             >
-              {stale ? "列表未更新，前往核实" : "关联记录有变化，展开核实"}
+              {stale && !refreshing
+                ? "列表未更新，前往核实"
+                : "关联记录有变化，展开核实"}
             </button>
           )}
           {!active && (
@@ -144,7 +177,7 @@ export function TaskContext({
           )}
         </div>
       )}
-      {!!matches.length && !stale && (
+      {!!matches.length && (!stale || refreshing) && (
         <div className="order mt-3">
           {matches.map((t) => (
             <p key={t.link} className="text-caption break-words">
@@ -156,10 +189,14 @@ export function TaskContext({
             <HelpTip title="如何关联禅道工单">
               仅关联会把工单追加到预览末尾，保留当前提示词。使用推荐场景会按匹配结果选择提示词并带入工单。
             </HelpTip>
-            <button className="mini accent" onClick={associate}>
+            <button
+              className="mini accent"
+              disabled={stale}
+              onClick={associate}
+            >
               仅关联 {matches.length} 条工单
             </button>
-            <button className="mini" onClick={attach}>
+            <button className="mini" disabled={stale} onClick={attach}>
               使用推荐场景
             </button>
           </div>

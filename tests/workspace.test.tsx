@@ -20,10 +20,13 @@ import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { App } from "../src/App";
 import { Preview } from "../src/components/Composer";
 import baseCss from "../src/index.css?inline";
+import desktopCss from "../src/styles/desktop.css?inline";
 import settingsCss from "../src/styles/settings.css?inline";
 import zenCss from "../src/styles/zentao.css?inline";
 import controlsCss from "../src/styles/controls.css?inline";
 import { useZentao } from "../src/hooks/useZentao";
+import { pendingEditors } from "../src/hooks/useUnsaved";
+import { useReferences } from "../src/hooks/useReferences";
 import { useUpdates } from "../src/hooks/useUpdates";
 import {
   changeInterface,
@@ -219,6 +222,7 @@ it("恢复确认期间库版本变化时中止操作，不生成副本也不覆�
       <ImportPanel
         data={defaults}
         transfer={{ mode: "restore", raw }}
+        panelNotes="本批补充说明"
         busy={false}
         run={(action) => void action()}
         close={vi.fn()}
@@ -232,7 +236,13 @@ it("恢复确认期间库版本变化时中止操作，不生成副本也不覆�
     </TooltipProvider>
   );
   const { rerender } = render(panel(0));
+  expect(
+    screen.getByText(/禅道面板尚未带入的本批补充说明不会写入安全副本/),
+  ).toBeTruthy();
   fireEvent.click(button("恢复个人备份"));
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "恢复将丢弃禅道面板尚未带入的本批补充说明",
+  );
   localStorage.setItem(
     "agent-tips.library.v1",
     JSON.stringify({ revision: 1, content: JSON.stringify(defaults) }),
@@ -339,7 +349,12 @@ function mockOnlineWorkspace(
   // Sonner 在根组件卸载后仍保留未到期的通知，隔离上一用例中的同名操作。
   toast.dismiss();
   vi.mocked(isTauri).mockReturnValue(true);
-  const db = { enabled: true, revision: 0, failSave: false };
+  const db = {
+    enabled: true,
+    revision: 0,
+    failSave: false as boolean | string,
+    refresh: undefined as Promise<unknown> | undefined,
+  };
   let content = initial ? JSON.stringify(initial) : null;
   ipc.mockImplementation(async (cmd, args) => {
     if (cmd === "load_library") return { revision: db.revision, content };
@@ -350,6 +365,7 @@ function mockOnlineWorkspace(
     if (cmd === "save_library" || cmd === "reset_library") {
       const payload = args as { revision: number; content: string };
       if (payload.revision !== db.revision) throw Error("旧版本");
+      if (typeof db.failSave === "string") throw db.failSave;
       if (db.failSave) throw Error("模拟写入失败");
       content = payload.content;
       db.revision++;
@@ -374,7 +390,11 @@ function mockOnlineWorkspace(
       };
     if (cmd === "online_cache") return null;
     if (cmd === "online_refresh")
-      return { catalog, ticket: 10, checkedAt: Date.now() };
+      return {
+        catalog: db.refresh ? await db.refresh : catalog,
+        ticket: 10,
+        checkedAt: Date.now(),
+      };
   });
   return db;
 }
@@ -403,13 +423,13 @@ it("在线条目可直接使用、追加、离线恢复，保存常用组合时�
   fireEvent.click(button("提示词库"));
   fireEvent.click(screen.getByRole("tab", { name: "在线提示词库" }));
   await screen.findByText(entry.name);
-  fireEvent.click(button("使用"));
+  fireEvent.click(button("使用 · " + entry.name));
   expect(await screen.findByLabelText("检查范围")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("检查范围"), {
     target: { value: "订单" },
   });
   fireEvent.click(button("提示词库"));
-  fireEvent.click(button("追加到组合"));
+  fireEvent.click(button("追加到组合 · " + entry.name));
   expect(db.revision).toBe(0);
   fireEvent.click(button("快捷组合"));
   expect(screen.getByText("已选 0")).toBeTruthy();
@@ -590,7 +610,9 @@ it("在线组合通知定位同名新组合，按目录顺序引用两个新 ID 
   initial.combos[0].name = combo.name;
   const db = mockOnlineWorkspace(onlineExample, initial);
   const row = await openOnlineRow(combo.name);
-  fireEvent.click(row.getByRole("button", { name: "同名组合" }));
+  fireEvent.click(
+    row.getByRole("button", { name: "同名组合 · " + combo.name }),
+  );
   const diff = within(
     await screen.findByRole("dialog", { name: "保存组合和依赖" }),
   );
@@ -647,7 +669,9 @@ it("在线同名复用精确内容的导入副本，不重复写入或打开另�
   );
   const db = mockOnlineWorkspace(onlineExample, initial);
   const row = await openOnlineRow(entry.name);
-  fireEvent.click(row.getByRole("button", { name: "同名提示词" }));
+  fireEvent.click(
+    row.getByRole("button", { name: "同名提示词 · " + entry.name }),
+  );
   const editor = within(
     await screen.findByRole("dialog", { name: "编辑提示词" }),
   );
@@ -673,7 +697,7 @@ it("在线已关联提示词显式更新后，查看仍定位原 ID 并显示新
   next.prompts[1].body += "\n另附一条回归验证。";
   mockOnlineWorkspace(next, initial);
   const row = await openOnlineRow(old.name);
-  fireEvent.click(row.getByRole("button", { name: "有更新" }));
+  fireEvent.click(row.getByRole("button", { name: "有更新 · " + old.name }));
   const diff = within(
     await screen.findByRole("dialog", { name: "查看提示词差异" }),
   );
@@ -721,12 +745,16 @@ it("在线添加写入失败时没有成功通知，可以重试，删除后旧�
   const entry = onlineExample.prompts[1];
   const row = await openOnlineRow(entry.name);
   db.failSave = true;
-  fireEvent.click(row.getByRole("button", { name: "添加到本地提示词库" }));
+  fireEvent.click(
+    row.getByRole("button", { name: "添加到本地提示词库 · " + entry.name }),
+  );
   await screen.findByText(/保存失败/);
   expect(db.revision).toBe(0);
   expect(screen.queryByText("已添加到本地提示词库")).toBeNull();
   db.failSave = false;
-  fireEvent.click(row.getByRole("button", { name: "添加到本地提示词库" }));
+  fireEvent.click(
+    row.getByRole("button", { name: "添加到本地提示词库 · " + entry.name }),
+  );
   const view = await pendingView();
   expect(db.revision).toBe(1);
   fireEvent.click(screen.getByRole("tab", { name: "本地提示词库" }));
@@ -759,7 +787,9 @@ it.each(["恢复默认设置", "恢复出厂设置"])(
     mockOnlineWorkspace();
     const entry = onlineExample.prompts[0];
     const row = await openOnlineRow(entry.name);
-    fireEvent.click(row.getByRole("button", { name: "添加到本地提示词库" }));
+    fireEvent.click(
+      row.getByRole("button", { name: "添加到本地提示词库 · " + entry.name }),
+    );
     const view = await pendingView();
     fireEvent.click(button("设置"));
     fireEvent.click(button("数据"));
@@ -898,7 +928,21 @@ it("草稿已满时仍能切换到现有草稿并暂存当前填写", async () =
   fireEvent.click(button(/草稿 · 当前草稿/));
   fireEvent.click(screen.getAllByRole("button", { name: /容量草稿 1/ })[0]);
   fireEvent.click(button("暂存并切换"));
-  await waitFor(() => expect(notes.value).toBe("恢复的草稿 1"));
+  // 不同草稿各自重建界面，必须检查当前可见表单及实际持久化结果，不能读取上个任务已卸载的输入框。
+  await waitFor(() =>
+    expect(screen.getByLabelText("任务说明")).toHaveProperty(
+      "value",
+      "恢复的草稿 1",
+    ),
+  );
+  const saved = (await loadLibrary()).data;
+  expect(saved.savedWorkspace?.id).toBe(drafts[0].id);
+  expect(saved.workspaceDrafts).toHaveLength(8);
+  expect(
+    saved.workspaceDrafts.some(
+      (item) => item.values.补充需求 === "切换前的工作台内容",
+    ),
+  ).toBe(true);
   expect(await screen.findByText(/已切换到「容量草稿 1」草稿/)).toBeTruthy();
 }, 15000);
 
@@ -1038,8 +1082,8 @@ it("未连接网络时新建、搜索、收藏、编辑、删除与剪贴板失�
   fireEvent.change(screen.getByPlaceholderText("搜索提示词名称、分类或正文"), {
     target: { value: "本地示例" },
   });
-  fireEvent.click(screen.getAllByRole("button", { name: "收藏" })[1]);
-  await screen.findByRole("button", { name: "取消收藏" });
+  fireEvent.click(button("收藏 · 本地示例"));
+  await screen.findByRole("button", { name: "取消收藏 · 本地示例" });
   fireEvent.click(screen.getByText("本地示例"));
   fireEvent.change(screen.getByLabelText("提示词正文"), {
     target: { value: "可独立复制" },
@@ -1080,7 +1124,7 @@ it("未配置服务器时即使选择记住账号和密码也不会尝试连接�
   expect(ipc).not.toHaveBeenCalled();
 });
 const page = { tasks: [], bugs: [], task_total: 0, bug_total: 0 };
-it("账号切换会忽略旧请求，页面复用不会重复查询，过期时保留可恢复会话和列表", async () => {
+it("账号切换忽略旧请求，页面复用不重复查询，超时保留缓存而过期隐藏旧列表", async () => {
   vi.mocked(isTauri).mockReturnValue(true);
   const { result } = renderHook(() => useZentao(config, vi.fn()));
   ipc.mockResolvedValueOnce({ generation: 1, account: "a" });
@@ -1112,12 +1156,14 @@ it("账号切换会忽略旧请求，页面复用不会重复查询，过期时�
   ipc.mockRejectedValueOnce("请求超时");
   await act(() => result.current.load("refresh"));
   expect(result.current.error).toContain("超时");
-  ipc.mockRejectedValueOnce("禅道登录已过期，请重新登录");
-  await act(() => result.current.load("refresh"));
-  // 结果页现在带有分页和缓存时间元数据，列表内容仍应完整保留。
+  // 临时离线保留已授权的缓存和分页。明确过期后不能继续显示旧内容。
   expect(result.current.data).toMatchObject(page);
   expect(result.current.data?.page).toBeGreaterThanOrEqual(1);
   expect(result.current.data?.time).toEqual(expect.any(Number));
+  ipc.mockRejectedValueOnce("禅道登录已过期，请重新登录");
+  await act(() => result.current.load("refresh"));
+  expect(result.current.data).toBeUndefined();
+  expect(result.current.restricted).toBe(true);
   expect(result.current.session?.account).toBe("b");
   expect(result.current.expired).toBe(true);
   ipc.mockRejectedValueOnce("登录失败");
@@ -1258,16 +1304,17 @@ it("桌面 IPC 隔离样例验证同号混选、两处入口、跨类型复制�
   expect(ipc).not.toHaveBeenCalledWith("open_reference", expect.anything());
   expect(fireEvent.contextMenu(row)).toBe(false);
   fireEvent.click(await screen.findByRole("menuitem", { name: "选择此项" }));
-  expect((screen.getByLabelText("选择 #1") as HTMLInputElement).checked).toBe(
-    true,
-  );
+  expect(
+    (screen.getByLabelText(/^选择 #1 · (任务|Bug)$/) as HTMLInputElement)
+      .checked,
+  ).toBe(true);
   fireEvent.click(button("直接复制"));
   await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
   expect(writeText.mock.calls[0][0]).toContain(issue.link);
   fireEvent.click(button("套用场景"));
   fireEvent.click(button("从禅道选择"));
   fireEvent.click(button(/Bug · 1/));
-  fireEvent.click(screen.getByLabelText("选择 #1"));
+  fireEvent.click(screen.getByLabelText(/^选择 #1 · (任务|Bug)$/));
   fireEvent.click(button("套用场景并分组预览"));
   expect(screen.getByText("【禅道任务】")).toBeTruthy();
   expect(screen.getByText("【禅道Bug】")).toBeTruthy();
@@ -1343,7 +1390,7 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
   await screen.findByText(/已登录 ·/);
   fireEvent.click(button("我的禅道"));
   fireEvent.click(await screen.findByRole("button", { name: /任务 · 1/ }));
-  fireEvent.click(await screen.findByLabelText("选择 #63379"));
+  fireEvent.click(await screen.findByLabelText(/^选择 #63379 · (任务|Bug)$/));
   fireEvent.click(button("仅关联工单"));
   expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
     "保留原始需求",
@@ -1398,7 +1445,21 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
   expect(expanded.querySelector(".preview-tickets-block")?.textContent).toBe(
     suffix,
   );
+  const tickets = "复制本段 · 关联工单 · 1";
+  fireEvent.click(within(expanded).getByRole("button", { name: tickets }));
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(suffix));
+  await waitFor(() =>
+    expect(
+      within(expanded)
+        .getByRole("button", { name: tickets })
+        .matches(":disabled"),
+    ).toBe(false),
+  );
   fireEvent.click(within(expanded).getByRole("button", { name: "关闭" }));
+  fireEvent.click(button(tickets));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
+  expect(writeText).toHaveBeenLastCalledWith(suffix);
+  await waitFor(() => expect(button(tickets).matches(":disabled")).toBe(false));
   fireEvent.click(button(/复制提示词 Ctrl/));
   await waitFor(() =>
     expect(writeText).toHaveBeenLastCalledWith("手改后保留\n\n" + suffix),
@@ -1409,6 +1470,13 @@ it("仅关联工单只在当前预览末尾追加引用，不切换提示词或�
   expect(document.body.textContent).not.toContain(issue.link);
   fireEvent.click(button("我的禅道"));
   expect(screen.queryByText("仅链接")).toBeNull();
+  // 显式解除会同步取消交集。只有再次主动勾选，才允许把它带回只读尾部。
+  expect(screen.getByLabelText(/^选择 #63379 · (任务|Bug)$/)).toHaveProperty(
+    "checked",
+    false,
+  );
+  expect(screen.queryByRole("button", { name: "仅关联工单" })).toBeNull();
+  fireEvent.click(screen.getByLabelText(/^选择 #63379 · (任务|Bug)$/));
   fireEvent.click(button("仅关联工单"));
   expect(screen.getByLabelText("临时编辑预览")).toHaveProperty(
     "value",
@@ -1528,7 +1596,7 @@ it("插入本地引用只批量检查一次，点击定位，文件删除后复�
     multiple: true,
     kind: undefined,
   });
-  // 初始按钮还带“尚未核实”。等待实际批量检查完成，再在引用区验证状态和定位操作。
+  // 初始按钮还带“尚未检查”。等待实际批量检查完成，再在引用区验证状态和定位操作。
   await waitFor(
     () =>
       expect(ipc).toHaveBeenCalledWith("check_references", { paths: [path] }),
@@ -1545,7 +1613,9 @@ it("插入本地引用只批量检查一次，点击定位，文件删除后复�
   expect(ipc).toHaveBeenCalledWith("open_reference", { path, direct: false });
   exists = false;
   fireEvent.focus(window);
-  await screen.findByText(/有 1 处本地引用不可用/);
+  expect(
+    (await screen.findByText(/有 1 处本地引用不可用/)).closest(".preview-head"),
+  ).toBeTruthy();
   fireEvent.click(button(/复制提示词 Ctrl/));
   await screen.findByText("部分文件引用需要检查");
   expect(writeText).not.toHaveBeenCalled();
@@ -1715,6 +1785,15 @@ it("关闭桌面监听仍可双击 Shift，但不打断中文组词、连接页�
   expect(listenDesktop).not.toHaveBeenCalled();
 });
 
+/** 无新增项时仍能在同一菜单看到原因，但不会调用空追加或离开当前任务。 */
+async function checkRepeatedAppend() {
+  fireEvent.keyDown(button("项目开发约束的更多操作"), { key: "Enter" });
+  const item = await screen.findByRole("menuitem", { name: "已在工作台" });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(item, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
+
 it("追加组合约束保留主提示词和输入，按 ID 去重", async () => {
   seedV010();
   start();
@@ -1729,7 +1808,9 @@ it("追加组合约束保留主提示词和输入，按 ID 去重", async () => 
     { target: { value: "项目开发约束" } },
   );
   const result = within(search.getByRole("group", { name: /项目开发约束/ }));
-  fireEvent.click(result.getByRole("button", { name: "追加" }));
+  fireEvent.click(
+    result.getByRole("button", { name: "追加 3 项 · 项目开发约束" }),
+  );
   expect(button("通用需求开发")).toBeTruthy();
   expect(screen.getByText("已选 3")).toBeTruthy();
   expect((screen.getByLabelText("任务说明") as HTMLTextAreaElement).value).toBe(
@@ -1742,7 +1823,7 @@ it("追加组合约束保留主提示词和输入，按 ID 去重", async () => 
     ),
   ).toBeNull();
 
-  await chooseAction("项目开发约束的更多操作", "追加到当前组合");
+  await checkRepeatedAppend();
   expect(screen.getByText("已选 3")).toBeTruthy();
 
   doubleShiftSearch(window, 2000);
@@ -1755,12 +1836,12 @@ it("追加组合约束保留主提示词和输入，按 ID 去重", async () => 
     ),
     { target: { value: "项目开发约束" } },
   );
-  fireEvent.click(
-    within(nextSearch.getByRole("group", { name: /项目开发约束/ })).getByRole(
-      "button",
-      { name: "追加" },
-    ),
-  );
+  const selected = within(
+    nextSearch.getByRole("group", { name: /项目开发约束/ }),
+  ).getByRole("button", { name: "已选 · 项目开发约束" });
+  expect(selected).toHaveProperty("disabled", true);
+  fireEvent.click(selected);
+  expect(screen.getByRole("dialog", { name: "统一搜索" })).toBeTruthy();
   expect(screen.getByText("已选 3")).toBeTruthy();
 }, 15000);
 
@@ -1769,7 +1850,7 @@ it("一键清空附加片段仅移除约束并保留工作台输入", async () =
   start();
   const notes = await screen.findByLabelText("任务说明");
   fireEvent.change(notes, { target: { value: "保留的说明和文件路径" } });
-  await chooseAction("项目开发约束的更多操作", "追加到当前组合");
+  await chooseAction("项目开发约束的更多操作", "追加到当前组合 · 3 项");
   expect(screen.getByText("已选 3")).toBeTruthy();
   fireEvent.click(button("清空附加片段"));
   expect(screen.getByText("已选 0")).toBeTruthy();
@@ -1827,14 +1908,14 @@ it("将说明选项和片段搜索、清空动作按功能分组，并稳定处�
   expect(document.activeElement).toBe(filter);
 
   fireEvent.change(notes, { target: { value: "继续保留工作台说明" } });
-  await chooseAction("项目开发约束的更多操作", "追加到当前组合");
+  await chooseAction("项目开发约束的更多操作", "追加到当前组合 · 3 项");
   expect(screen.getByText("已选 3")).toBeTruthy();
   expect(
     within(actions).getByRole("button", { name: "清空附加片段" }),
   ).toBeTruthy();
   expect(filter.isConnected).toBe(true);
 
-  await chooseAction("项目开发约束的更多操作", "追加到当前组合");
+  await checkRepeatedAppend();
   expect(screen.getByText("已选 3")).toBeTruthy();
   fireEvent.click(
     within(actions).getByRole("button", { name: "清空附加片段" }),
@@ -1935,7 +2016,9 @@ it("工作台输入时双击 Shift 可追加单条，重复项禁用，普通复
     next.dialog.getByRole("group", { name: /代码与性能优化/ }),
   );
   expect(
-    item.getByRole("button", { name: "已选" }).hasAttribute("disabled"),
+    item
+      .getByRole("button", { name: "已选 · 代码与性能优化" })
+      .hasAttribute("disabled"),
   ).toBe(true);
   fireEvent.keyDown(next.input, { key: "Enter", shiftKey: true });
   expect(screen.getByRole("dialog", { name: "统一搜索" })).toBeTruthy();
@@ -1997,7 +2080,7 @@ it("撤销提示词删除时只恢复未被用户另行更改的工作台引用"
   fireEvent.click(await screen.findByRole("button", { name: "问题修复" }));
   expect(button("通用问题修复")).toBeTruthy();
   clickLatestUndo();
-  await screen.findByText("已撤销删除并恢复提示词引用");
+  await screen.findByText("已恢复库中提示词，当前组合保持不变");
   expect(button("通用问题修复")).toBeTruthy();
 }, 15000);
 
@@ -2152,7 +2235,9 @@ it("管理追问可添加、排序、取消、保存空列表，收起模式仍�
   ]);
   fireEvent.click(button("管理快捷追问"));
   dialog = within(screen.getByRole("dialog"));
-  for (const action of dialog.getAllByRole("button", { name: "移出快捷追问" }))
+  for (const action of dialog.getAllByRole("button", {
+    name: /^移出快捷追问 · /,
+  }))
     fireEvent.click(action);
   fireEvent.click(button("保存"));
   await screen.findByRole("button", { name: "从提示词库添加" });
@@ -2429,9 +2514,9 @@ it("顶部总数独立于已加载和搜索，跨页选择、单条复制、追�
   const top = () => button(/任务待处理 3/);
   fireEvent.click(top());
   expect(button("Bug · 0")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("选择 #2"));
+  fireEvent.click(screen.getByLabelText(/^选择 #2 · (任务|Bug)$/));
   fireEvent.click(button("加载下一页"));
-  await screen.findByLabelText("选择 #1");
+  await screen.findByLabelText(/^选择 #1 · (任务|Bug)$/);
   fireEvent.change(screen.getByPlaceholderText("搜索编号或标题"), {
     target: { value: "#1" },
   });
@@ -2443,8 +2528,8 @@ it("顶部总数独立于已加载和搜索，跨页选择、单条复制、追�
   await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
   expect(writeText.mock.calls[0][0]).toContain(issue(1).link);
   expect(writeText.mock.calls[0][0]).not.toMatch(/仅原草稿|task-view-2/);
-  fireEvent.click(screen.getByLabelText("选择 #1"));
-  fireEvent.click(button("管理已选 2 条"));
+  fireEvent.click(screen.getByLabelText(/^选择 #1 · (任务|Bug)$/));
+  fireEvent.click(button(/管理已选 2 条/));
   fireEvent.change(screen.getByLabelText("任务 #2 单项说明"), {
     target: { value: "单项二" },
   });
@@ -2467,7 +2552,7 @@ it("顶部总数独立于已加载和搜索，跨页选择、单条复制、追�
   fireEvent.click(top());
   fireEvent.click(button("套用场景并预览"));
   expect(button("关联工单 · 2")).toBeTruthy();
-  fireEvent.click(button("管理已选 2 条"));
+  fireEvent.click(button(/管理已选 2 条/));
   fireEvent.click(button("清空选择"));
   fireEvent.click(button("确认移除"));
   fireEvent.click(button("关闭禅道选择"));
@@ -2523,14 +2608,21 @@ it("历史写入失败时剪贴板仍成功，不写成功记录且不自动重�
   start();
   await screen.findByText("主提示词");
   fireEvent.click(button(/复制提示词 Ctrl/));
-  await screen.findByText(/已复制，历史保存失败/);
+  const feedback = await screen.findByText(/已复制，未记入历史。无法写入/);
+  expect(feedback.closest('[role="status"]')).toBe(
+    button("补记历史").parentElement,
+  );
+  expect(button("补记历史")).toHaveProperty("disabled", false);
+  expect(toast.getToasts()).not.toContainEqual(
+    expect.objectContaining({ title: expect.stringContaining("历史保存失败") }),
+  );
   expect(writeText).toHaveBeenCalledTimes(1);
   expect(screen.queryByText("复制失败，请手动选择正文")).toBeNull();
   fireEvent.click(button("复制历史"));
   expect(screen.getByText(/复制成功的提示词会保留/)).toBeTruthy();
 });
 
-it("跨页刷新合并请求，保留选择和备注，账号过期后清除会话", async () => {
+it("跨页刷新合并请求，账号过期后隔离远端结果并保留本机选择和备注", async () => {
   vi.useFakeTimers();
   try {
     vi.mocked(isTauri).mockReturnValue(true);
@@ -2562,7 +2654,16 @@ it("跨页刷新合并请求，保留选择和备注，账号过期后清除会�
     await act(() => result.current.login(auth));
     await act(() => result.current.load("enter"));
     await act(() => result.current.load("more"));
-    act(() => result.current.setSelected([{ ...task, note: "保留单项说明" }]));
+    const selected = { ...task, note: "保留单项说明" };
+    act(() => result.current.setSelected([selected]));
+    // 相同数据重验沿用原对象，和新建一个显式含 warning: undefined 的副本不同。
+    // 断言实际状态及身份，防止成功刷新导致编辑框重挂或权限失效时覆盖本地说明。
+    const expectKept = () => {
+      expect(result.current.selected).toHaveLength(1);
+      expect(result.current.selected[0]).toBe(selected);
+      expect(result.current.selected[0].note).toBe("保留单项说明");
+      expect(result.current.selected[0].warning).toBeUndefined();
+    };
     ipc.mockResolvedValueOnce({ ...first, tasks: [...first.tasks, task] });
     await act(async () => vi.advanceTimersByTimeAsync(120001));
     expect(ipc).toHaveBeenCalledTimes(4);
@@ -2571,22 +2672,28 @@ it("跨页刷新合并请求，保留选择和备注，账号过期后清除会�
       page: 1,
       pages: 2,
     });
-    expect(result.current.selected[0]).toMatchObject({
-      note: "保留单项说明",
-      warning: undefined,
+    expectKept();
+    // 手动刷新和自动核实共用一次范围请求，第二页的备注不能凭空变成待加载。
+    ipc.mockResolvedValueOnce({ ...first, tasks: [...first.tasks, task] });
+    await act(() => result.current.load("refresh"));
+    expect(ipc).toHaveBeenCalledTimes(5);
+    expect(ipc).toHaveBeenLastCalledWith("zen_list", {
+      generation: 1,
+      page: 1,
+      pages: 2,
     });
+    expectKept();
     ipc.mockRejectedValueOnce("禅道登录已过期，请重新登录");
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
     await act(async () => vi.advanceTimersByTimeAsync(120001));
     expect(result.current.session?.account).toBe("demo");
-    expect(result.current.selected[0]).toMatchObject({
-      note: "保留单项说明",
-      warning: undefined,
-    });
+    expectKept();
     expect(result.current.expired).toBe(true);
     expect(result.current.error).toContain("登录已过期");
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.restricted).toBe(true);
   } finally {
     vi.useRealTimers();
   }
@@ -2722,7 +2829,7 @@ it("未改动的组合直接切换，新增片段取消后保留，恢复原状�
   fireEvent.click(
     within(
       button("排序 使用 Codex 内置浏览器").closest(".sort-row") as HTMLElement,
-    ).getByRole("button", { name: "移除片段" }),
+    ).getByRole("button", { name: "移除片段 · 使用 Codex 内置浏览器" }),
   );
   fireEvent.click(button("提交前检查"));
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -2796,7 +2903,7 @@ it.each(["草稿", "历史"])(
       await screen.findByText(/已切换到「自由输入草稿」草稿/);
     } else {
       fireEvent.click(button("复制历史"));
-      fireEvent.click(button("继续编辑"));
+      fireEvent.click(button(/^继续编辑 · 按模板重新生成/));
     }
     expect(button("自由输入 · 可选提示词")).toBeTruthy();
     fireEvent.click(button("项目开发约束"));
@@ -2885,6 +2992,7 @@ const linkedTickets: Ticket[] = (["task", "bug", "task"] as const).map(
 );
 
 it("独立说明与追加工单按完整来源分块，连续编号与左侧顺序一致，选区不带小标题", () => {
+  const copyBlock = vi.fn();
   const input = compose([], { 补充需求: "相同标题\n  正文" });
   const result = appendTicketReferences(
     input.text,
@@ -2900,7 +3008,11 @@ it("独立说明与追加工单按完整来源分块，连续编号与左侧顺�
         disabled={false}
         change={vi.fn()}
       />
-      <Preview text={result.text} segments={result.segments} />
+      <Preview
+        text={result.text}
+        segments={result.segments}
+        copyBlock={copyBlock}
+      />
     </TooltipProvider>,
   );
   const handles = screen.getAllByRole("button", { name: /^排序 / });
@@ -2923,6 +3035,17 @@ it("独立说明与追加工单按完整来源分块，连续编号与左侧顺�
   expect(block.getAttribute("data-prompt-id")).toBeNull();
   expect(block.getAttribute("data-extra-index")).toBeNull();
   expect(block.textContent).toBe(result.tail.text);
+  // 同名任务和 Bug 保持顺序，工单组从零计算范围，不带相邻说明或伪造的模板归属。
+  fireEvent.click(button("复制本段 · 任务说明预览"));
+  fireEvent.click(button("复制本段 · 关联工单 · 3"));
+  expect(copyBlock.mock.calls[0][0]).toMatchObject({
+    text: input.text,
+    promptId: undefined,
+  });
+  expect(copyBlock.mock.calls[1][0]).toMatchObject({
+    ...result.tail,
+    promptId: undefined,
+  });
   expect(block.textContent).toContain(
     "单项说明：多行说明\n  保留缩进\n\n3. 【#8】",
   );
@@ -3062,8 +3185,14 @@ it("主窗口关闭权限完整，持续输入只注册一次监听，取消关�
     expect(ipc).toHaveBeenCalledWith("desktop_reveal_close");
     expect(await request()).toBe(true);
     expect(screen.getAllByText("工作台草稿尚未保存")).toHaveLength(1);
-    expect(document.activeElement).toBe(button("取消关闭"));
-    fireEvent.click(button("取消关闭"));
+    // 只从最上层可操作的对话框确认，避免命中背景页面或下一层的同名按钮。
+    const dialogButton = (name: string, title = "工作台草稿尚未保存") =>
+      within(screen.getByRole("dialog", { name: title })).getByRole("button", {
+        name,
+      });
+    const cancelClose = dialogButton("取消关闭");
+    expect(document.activeElement).toBe(cancelClose);
+    fireEvent.click(cancelClose);
     expect(button("新增流程")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -3074,15 +3203,15 @@ it("主窗口关闭权限完整，持续输入只注册一次监听，取消关�
     expect(await request()).toBe(true);
     expect(await request()).toBe(true);
     expect(screen.getAllByText("放弃未保存的修改？")).toHaveLength(1);
-    fireEvent.click(button("放弃修改并继续"));
-    fireEvent.click(button("取消关闭"));
+    fireEvent.click(dialogButton("放弃修改并继续", "放弃未保存的修改？"));
+    fireEvent.click(dialogButton("取消关闭"));
     expect(screen.getByDisplayValue("未提交名称")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("暂存名称"), {
       target: { value: "当前草稿" },
     });
     expect((notes as HTMLTextAreaElement).value).toBe("输入补充内容");
     expect(await request()).toBe(true);
-    fireEvent.click(button("放弃并关闭"));
+    fireEvent.click(dialogButton("放弃并关闭"));
     expect(close).toHaveBeenCalledTimes(1);
     expect(await request()).toBe(false);
     expect(listen).toHaveBeenCalledTimes(1);
@@ -3221,7 +3350,13 @@ it("HTTP 首次登录需要风险授权，记忆账号密码后不会因表单�
 // jsdom 校验组件实际使用的 CSS 级联和伸缩约束。像素边界与长文本裁切另由生产页面复核。
 it("库与分享横排搜索保留相邻操作空间，设置说明遵守卡片和字号规范", async () => {
   const sheet = document.createElement("style");
-  sheet.textContent = [baseCss, settingsCss, zenCss, controlsCss].join("\n");
+  sheet.textContent = [
+    baseCss,
+    settingsCss,
+    zenCss,
+    controlsCss,
+    desktopCss,
+  ].join("\n");
   document.head.append(sheet);
   try {
     start();
@@ -3253,7 +3388,9 @@ it("库与分享横排搜索保留相邻操作空间，设置说明遵守卡片�
     const root = getComputedStyle(document.documentElement);
     expect(root.getPropertyValue("--panel-gap").trim()).toBe("8px");
     expect(root.getPropertyValue("--panel-inset").trim()).toBe("12px");
-    expect(getComputedStyle(note).fontSize).toBe("12px");
+    // jsdom 返回未展开的 var 表达式，分别核对组件引用和紧凑模式下的实际字号。
+    expect(getComputedStyle(note).fontSize).toBe("var(--fs-caption)");
+    expect(root.getPropertyValue("--fs-caption").trim()).toBe("12px");
     expect(getComputedStyle(note).lineHeight).toBe("18px");
   } finally {
     sheet.remove();
@@ -3509,9 +3646,14 @@ it.each([true, false])(
       return;
     }
     fireEvent.click(button(/^我的任务/));
+    // 切换工作任务时重新建立独立的搜索、选区和编辑上下文，必须核对用户现在看到的输入框。
     await waitFor(() =>
-      expect((next as HTMLTextAreaElement).value).toBe("最后保存"),
+      expect(
+        (screen.getByLabelText("任务说明") as HTMLTextAreaElement).value,
+      ).toBe("最后保存"),
     );
+    expect(next.isConnected).toBe(false);
+    expect(screen.queryByDisplayValue("未保存输入")).toBeNull();
     fireEvent.click(button("新建草稿"));
     expect(button(/草稿 · 新任务/)).toBeTruthy();
     expect((await loadLibrary()).data.savedWorkspace?.id).toBe(id);
@@ -3571,14 +3713,14 @@ it("历史跨字段搜索、单条撤销保留标识和时间，纯文本继续�
   fireEvent.change(screen.getByPlaceholderText("搜索提示词、禅道编号或正文"), {
     target: { value: "  api   原始 " },
   });
-  fireEvent.click(button("删除记录"));
+  fireEvent.click(button(/^删除记录 · 混合样例/));
   const notice = (await screen.findByText("已删除记录")).closest("li")!;
   fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
   await waitFor(() => expect(notice.isConnected).toBe(false));
   await waitFor(async () =>
     expect((await loadLibrary()).data.history).toEqual([h]),
   );
-  fireEvent.click(button("作为纯文本继续编辑"));
+  fireEvent.click(button(/^作为纯文本继续编辑 · 混合样例/));
   expect(screen.getByText(h.text)).toBeTruthy();
   expect(screen.queryByLabelText("保留")).toBeNull();
   expect((await loadLibrary()).data.history).toEqual([h]);
@@ -3600,7 +3742,7 @@ it("清空历史后，退场通知中的旧撤销回调不能恢复已清除的�
   );
   start();
   fireEvent.click(await screen.findByRole("button", { name: "复制历史" }));
-  fireEvent.click(screen.getAllByRole("button", { name: "删除记录" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: /^删除记录 · / })[0]);
   await screen.findByText("已删除记录");
   // 捕获实际操作，模拟通知退出动画中迟到的点击。检查数据库版本也未被写入。
   const notice = toast
@@ -3656,6 +3798,13 @@ it("启动检查发现新版后两种侧栏都可直达关于，返回后 Ctrl +
   }
   fireEvent.keyDown(window, { key: ",", code: "Comma", ctrlKey: true });
   expect(button("通用").getAttribute("aria-current")).toBe("page");
+  // 等待当前页实际完成两项原生偏好的读取，避免卸载时仍有未确认的状态回执。
+  await waitFor(() => {
+    for (const name of ["开机自动启动", "关闭到系统托盘"])
+      expect(screen.getByRole("switch", { name }).matches(":disabled")).toBe(
+        false,
+      );
+  });
   expect(button(about).querySelector(".new-dot")).toBeTruthy();
   expect(ipc.mock.calls.filter(([cmd]) => cmd === "check_update")).toHaveLength(
     1,
@@ -3818,3 +3967,4257 @@ it("冷启动恢复到无缓存在线页时不联网，焦点不视为主动操�
     await resetInterface();
   }
 });
+
+/** 使用合成的禅道与在线库结果，和正式工作台组件组合，禁止接触桌面端与真实用户数据。 */
+async function openTicketWorkspace(initial = defaults) {
+  const entry = {
+    id: "d95d52df-8c77-4669-b84f-17d413536576",
+    name: "在线收尾核对",
+    category: "复核",
+    role: "commit",
+    author: "demo",
+    description: "复核",
+    version: 1,
+    createdAt: "2026-12-18",
+    updatedAt: "2026-12-18",
+    body: "准备最终提交说明",
+  };
+  mockOnlineWorkspace(
+    {
+      schemaVersion: 1,
+      revision: "a",
+      updatedAt: "2026-12-18",
+      prompts: [entry],
+      combinations: [],
+    },
+    {
+      ...initial,
+      remember: false,
+      integration: {
+        ...config,
+        enabled: true,
+        remember: true,
+        rules: initial.integration.rules,
+      },
+    },
+  );
+  const previous = ipc.getMockImplementation()!;
+  const shape = {
+    busy: false,
+    fail: false,
+    denied: false,
+    firstTitle: "样例条目 1",
+    firstProject: "示例",
+    two: true,
+    run: null as null | (() => void),
+  };
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd === "zen_login")
+      return {
+        generation: 1,
+        name: "示例",
+        account: "demo",
+        server: config.server,
+      };
+    if (cmd === "zen_list") {
+      if (shape.busy)
+        await new Promise<void>((resolve) => {
+          shape.run = resolve;
+        });
+      if (shape.denied) throw "账号没有查看权限";
+      if (shape.fail) throw "待办刷新未完成";
+      const tasks = (shape.two ? [1, 2] : [2]).map((id) => ({
+        id,
+        title: id === 1 ? shape.firstTitle : "样例条目 2",
+        status: "doing",
+        priority: "1",
+        project: id === 1 ? shape.firstProject : "示例",
+        execution: "",
+        product: "",
+        deadline: "",
+        link: config.server + "/task-view-" + id + ".html",
+      }));
+      return {
+        tasks,
+        bugs: [
+          { ...tasks[0], id: 1, link: config.server + "/bug-view-1.html" },
+        ],
+        task_total: tasks.length,
+        bug_total: 1,
+        time: Date.now(),
+        page: 1,
+      };
+    }
+    return previous(cmd, args);
+  });
+  start();
+  await screen.findByLabelText("任务说明");
+  fireEvent.click(button("我的禅道"));
+  fireEvent.click(await screen.findByRole("button", { name: /任务 · 2/ }));
+  fireEvent.click(await screen.findByLabelText(/^选择 #1 · (任务|Bug)$/));
+  return shape;
+}
+
+it("工作台解除只取消本次交集，失败后仍可移除，同号 Bug 和未关联选择不会被清掉", async () => {
+  const response = await openTicketWorkspace();
+  fireEvent.click(screen.getByLabelText(/^选择 #2 · (任务|Bug)$/));
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.click(button("我的禅道"));
+  fireEvent.click(button("Bug · 1"));
+  fireEvent.click(screen.getByLabelText(/^选择 #1 · (任务|Bug)$/));
+  fireEvent.click(button(/已选 3 · 排序/));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "仅面板修改" },
+  });
+  fireEvent.change(screen.getByLabelText("本批补充说明"), {
+    target: { value: "保留本批" },
+  });
+  fireEvent.click(button("快捷组合"));
+  fireEvent.click(button("关联工单 · 2"));
+  response.fail = true;
+  fireEvent.click(button("刷新任务和 Bug"));
+  await screen.findByRole("button", { name: "列表未更新，前往核实" });
+  fireEvent.click(button(/移除此关联工单.*任务 #1/));
+  expect(screen.getByRole("dialog").textContent).toContain("面板");
+  fireEvent.click(button("取消"));
+  expect(button(/管理已选 3 条/)).toBeTruthy();
+  fireEvent.click(button(/移除此关联工单.*任务 #1/));
+  fireEvent.click(button("确认移除"));
+  expect(button("关联工单 · 1")).toBeTruthy();
+  expect(button(/管理已选 2 条/)).toBeTruthy();
+  expect(document.querySelector(".preview-text")?.textContent).not.toContain(
+    "task-view-1",
+  );
+  response.fail = false;
+  fireEvent.click(button("刷新任务和 Bug"));
+  await waitFor(() =>
+    expect(button("刷新任务和 Bug")).toHaveProperty("disabled", false),
+  );
+  fireEvent.click(button("我的禅道"));
+  expect(screen.getByLabelText(/^选择 #1 · (任务|Bug)$/)).toHaveProperty(
+    "checked",
+    true,
+  );
+  fireEvent.click(button("任务 · 2"));
+  expect(screen.getByLabelText(/^选择 #1 · (任务|Bug)$/)).toHaveProperty(
+    "checked",
+    false,
+  );
+  expect(screen.getByDisplayValue("保留本批")).toBeTruthy();
+  fireEvent.click(button("仅关联工单"));
+  expect(document.querySelector(".preview-text")?.textContent).not.toContain(
+    "task-view-1",
+  );
+  fireEvent.click(button("移除全部关联"));
+  expect(screen.getByRole("dialog").textContent).toContain("本批");
+  fireEvent.click(button("确认移除"));
+  expect(screen.queryByRole("button", { name: /管理已选/ })).toBeNull();
+  expect(pendingEditors()).toEqual([]);
+}, 15000);
+
+it("面板说明独立保护，单行只复制本条，关联不带本批，退出和新建可取消", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(button(/已选 1 · 排序/));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "只给第一项" },
+  });
+  fireEvent.change(screen.getByLabelText("本批补充说明"), {
+    target: { value: "本批要求" },
+  });
+  expect(pendingEditors().join()).toMatch(/单项.*本批/);
+  fireEvent.click(button("复制任务 #1 提示词"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0][0]).toContain("只给第一项");
+  expect(writeText.mock.calls[0][0]).not.toContain("本批要求");
+  fireEvent.click(button("直接复制"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+  expect(writeText.mock.calls[1][0]).toContain("本批要求");
+  fireEvent.click(button("仅关联工单"));
+  expect(pendingEditors().join()).toContain("本批");
+  expect(pendingEditors().join()).not.toContain("单项");
+  fireEvent.click(button("新建草稿"));
+  expect(screen.getByRole("dialog").textContent).toContain("本批");
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("我的禅道"));
+  expect(screen.getByDisplayValue("本批要求")).toBeTruthy();
+  fireEvent.click(button("套用场景"));
+  expect(pendingEditors()).toEqual([]);
+  fireEvent.click(button("编辑预览"));
+  const editor = screen.getByLabelText("临时编辑预览") as HTMLTextAreaElement;
+  const changed = editor.value + "保留手改";
+  fireEvent.change(editor, { target: { value: changed } });
+  fireEvent.click(button("移除全部关联"));
+  expect(screen.getByRole("dialog").textContent).toContain("手改正文");
+  fireEvent.click(button("确认移除"));
+  expect(editor.value).toBe(changed);
+  expect(editor.value).toContain("task-view-1");
+}, 15000);
+
+it("工单刷新在原处保护未提交备注，迟到请求不复活解除的工单", async () => {
+  const response = await openTicketWorkspace();
+  fireEvent.click(screen.getByLabelText(/^选择 #2 · (任务|Bug)$/));
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.click(button("关联工单 · 2"));
+  const field = screen.getByLabelText(
+    "任务 #1 单项说明",
+  ) as HTMLTextAreaElement;
+  field.focus();
+  response.busy = true;
+  const refresh = button("刷新任务和 Bug");
+  fireEvent.click(refresh);
+  fireEvent.click(refresh);
+  expect(ipc.mock.calls.filter(([cmd]) => cmd === "zen_list")).toHaveLength(2);
+  expect(document.activeElement).toBe(field);
+  expect(field.disabled).toBe(false);
+  expect(screen.queryByText("正在自动核实工单…")).toBeNull();
+  fireEvent.change(field, { target: { value: "等待中的新说明" } });
+  fireEvent.click(button(/移除此关联工单.*任务 #2/));
+  await act(async () => response.run!());
+  expect(button("关联工单 · 1")).toBeTruthy();
+  expect(field.value).toBe("等待中的新说明");
+  expect(document.querySelector(".preview-text")?.textContent).not.toContain(
+    "task-view-2",
+  );
+}, 15000);
+
+it("在线收尾主项与本地阶段都只暂停关联和说明，返回开发时仍可引用", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.change(screen.getByLabelText("任务说明"), {
+    target: { value: "保留说明" },
+  });
+  const shown = () =>
+    document
+      .querySelector(".preview-text")
+      ?.textContent?.includes("task-view-1") ?? false;
+  expect(shown()).toBe(true);
+  fireEvent.click(button("Git 收尾"));
+  expect(shown()).toBe(false);
+  fireEvent.click(button("需求开发"));
+  expect(shown()).toBe(true);
+  fireEvent.click(button("提示词库"));
+  fireEvent.click(screen.getByRole("tab", { name: "在线提示词库" }));
+  await screen.findByText("在线收尾核对");
+  fireEvent.click(button(/^使用/));
+  if (screen.queryByRole("button", { name: "确认使用" }))
+    fireEvent.click(button("确认使用"));
+  await waitFor(() =>
+    expect(document.querySelector(".preview-text")?.textContent).toContain(
+      "准备最终提交说明",
+    ),
+  );
+  expect(shown()).toBe(false);
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("准备最终提交说明"),
+  );
+  fireEvent.click(button("需求开发"));
+  expect(shown()).toBe(true);
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    "保留说明",
+  );
+  expect(offline).not.toHaveBeenCalled();
+}, 15000);
+
+it("面板独立备注在切换身份前合入退出保护，取消不提交也不清除", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(button(/已选 1 · 排序/));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "保留面板输入" },
+  });
+  fireEvent.click(button("设置"));
+  fireEvent.click(button("任务来源"));
+  fireEvent.click(button("退出登录"));
+  expect(screen.getByRole("dialog").textContent).toContain("单项说明");
+  fireEvent.click(button("取消"));
+  expect(ipc.mock.calls.some(([cmd]) => cmd === "zen_sign_out")).toBe(false);
+  fireEvent.click(button("返回"));
+  expect(screen.getByDisplayValue("保留面板输入")).toBeTruthy();
+});
+
+it("删除主项再追加片段，撤销只还原当前仍使用的临时引用", async () => {
+  start();
+  fireEvent.change(await screen.findByLabelText("任务说明"), {
+    target: { value: "继续编写" },
+  });
+  fireEvent.click(button("提示词库"));
+  await chooseAction("通用需求开发的更多操作", "删除提示词");
+  fireEvent.click(button("删除"));
+  const notice = (
+    await screen.findByText("已删除提示词「通用需求开发」")
+  ).closest("li")!;
+  fireEvent.click(button("快捷组合"));
+  fireEvent.click(button("范围控制与代码复用 规范"));
+  const text = document.querySelector(".preview-text")?.textContent;
+  expect(text).toContain("继续编写");
+  fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
+  await screen.findByText("已撤销删除并恢复提示词引用");
+  expect(button("通用需求开发")).toBeTruthy();
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  expect(document.querySelector(".preview-text")?.textContent).toBe(text);
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0][0]).toContain("继续编写");
+}, 15000);
+
+it("本地库再次使用单项可撤销，第二次替换后的新填写使旧撤销失效", async () => {
+  start();
+  await screen.findByLabelText("任务说明");
+  fireEvent.click(button("范围控制与代码复用 规范"));
+  const replace = async () => {
+    fireEvent.click(button("提示词库"));
+    fireEvent.click(button(/仅用这条，替换当前组.*通用需求开发/));
+    const notice = (await screen.findByText(/已移除 1 个附加片段/)).closest(
+      "li",
+    )!;
+    expect(screen.getByText("已选 0")).toBeTruthy();
+    return async () => {
+      fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
+      await waitFor(() => expect(notice.isConnected).toBe(false));
+    };
+  };
+  await (
+    await replace()
+  )();
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  const undo = await replace();
+  fireEvent.change(screen.getByLabelText("任务说明"), {
+    target: { value: "最新要求" },
+  });
+  await undo();
+  expect(screen.getByText("已选 0")).toBeTruthy();
+  expect(screen.getByDisplayValue("最新要求")).toBeTruthy();
+}, 15000);
+
+it.each(["file", "missing", "denied", "failed"])(
+  "等待路径核实期间变更预览，%s 结果不能提交旧正文或弹出旧确认",
+  async (state) => {
+    mockOnlineWorkspace();
+    const previous = ipc.getMockImplementation()!;
+    let resolve!: (v: string[]) => void;
+    const pending = new Promise<string[]>((accept) => {
+      resolve = accept;
+    });
+    ipc.mockImplementation(async (cmd, args) => {
+      if (cmd === "check_references") {
+        const answer = await pending;
+        if (state === "failed") throw "无法核实";
+        return answer;
+      }
+      return previous(cmd, args);
+    });
+    start();
+    const notes = await screen.findByLabelText("任务说明");
+    fireEvent.change(notes, { target: { value: "D:\\模拟\\原始.txt" } });
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "check_references")).toBe(
+      true,
+    );
+    fireEvent.change(notes, { target: { value: "新的预览" } });
+    await act(async () => resolve([state]));
+    await screen.findByText(/预览已变化，请重新复制/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "write_clipboard_text")).toBe(
+      false,
+    );
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain("新的预览");
+  },
+);
+
+it("只进入预览编辑再原样复制，历史仍可按同一主项和填写恢复，手改后不猜来源", async () => {
+  mockOnlineWorkspace(onlineExample, { ...defaults, remember: true });
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "保留可重建填写" } });
+  const copyOnce = async (count: number) => {
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(count));
+    const saved = await loadLibrary();
+    return saved.data.history;
+  };
+  const original = await copyOnce(1);
+  fireEvent.click(button("编辑预览"));
+  const repeated = await copyOnce(2);
+  expect(repeated).toHaveLength(1);
+  expect(repeated[0].copies).toBe(2);
+  expect(repeated[0].draft).toEqual(original[0].draft);
+  expect(repeated[0].draft?.ids).toEqual(["general"]);
+  fireEvent.change(screen.getByLabelText("临时编辑预览"), {
+    target: { value: "用户另行输入" },
+  });
+  const changed = await copyOnce(3);
+  expect(changed[0].draft).toBeUndefined();
+  expect(changed[0].text).toBe("用户另行输入");
+});
+
+it("独立追问写入后新输入不关闭，成功记录只对应上一版，不重放", async () => {
+  const prompt = {
+    id: "custom-follow",
+    name: "核实异步追问",
+    body: "请核对 {{核实对象}}",
+    category: "复核",
+    star: false,
+  };
+  mockOnlineWorkspace(onlineExample, {
+    ...defaults,
+    remember: true,
+    prompts: [...defaults.prompts, prompt],
+    shortcutIds: [prompt.id],
+  });
+  const finish = pauseNativeCopy();
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: prompt.name }));
+  const field = screen.getByLabelText("核实对象");
+  fireEvent.change(field, { target: { value: "先复制这一版" } });
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, shiftKey: true });
+  expect(ipc.mock.calls.some(([cmd]) => cmd === "write_clipboard_text")).toBe(
+    false,
+  );
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  expect(ipc).toHaveBeenCalledWith("write_clipboard_text", {
+    text: "请核对 先复制这一版",
+  });
+  fireEvent.change(field, { target: { value: "新输入继续改" } });
+  await finish(true);
+  expect(await screen.findByDisplayValue("新输入继续改")).toBeTruthy();
+  expect(pendingEditors().join()).toContain("追问");
+  expect((await loadLibrary()).data.history[0].text).toBe(
+    "请核对 先复制这一版",
+  );
+  expect(
+    ipc.mock.calls.filter(([cmd]) => cmd === "write_clipboard_text"),
+  ).toHaveLength(1);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+it("单条场景写入剪贴板后再修改，复制完成保留新说明", async () => {
+  await openTicketWorkspace();
+  const finish = pauseNativeCopy();
+  fireEvent.click(screen.getAllByRole("button", { name: /选择使用场景/ })[0]);
+  const field = screen.getByLabelText("本条补充说明");
+  fireEvent.change(field, { target: { value: "上一版说明" } });
+  expect(
+    button("复制本条").matches(":disabled"),
+    screen.getByRole("dialog").textContent ?? "",
+  ).toBe(false);
+  fireEvent.click(button("复制本条"));
+  await waitFor(() =>
+    expect(ipc).toHaveBeenCalledWith("write_clipboard_text", expect.anything()),
+  );
+  fireEvent.change(field, { target: { value: "新版本说明" } });
+  await finish(true);
+  expect(screen.getByDisplayValue("新版本说明")).toBeTruthy();
+  expect(
+    ipc.mock.calls.filter(([cmd]) => cmd === "write_clipboard_text"),
+  ).toHaveLength(1);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+it("项目资料按最终保存变量名识别路径冲突，修正为同值后保存不会留下假草稿", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("设置"));
+  fireEvent.click(button("项目规则"));
+  addDemoMaterial();
+  fireEvent.click(button("添加资料"));
+  const fields = screen.getAllByLabelText("对应变量");
+  for (const [index, name] of ["甲资料", "乙资料"].entries()) {
+    fireEvent.change(screen.getAllByLabelText("资料名称")[index], {
+      target: { value: name },
+    });
+    fireEvent.change(fields[index], {
+      target: { value: index ? "  资料  " : "资料" },
+    });
+    fireEvent.change(screen.getAllByLabelText("资料路径或链接")[index], {
+      target: { value: "D:\\示例\\" + name },
+    });
+  }
+  fireEvent.click(button("保存规则"));
+  expect(document.activeElement).toBe(fields[0]);
+  expect(screen.getByRole("alert").textContent).toMatch(/甲资料.*乙资料/);
+  expect((await loadLibrary()).data.integration.rules).toHaveLength(0);
+  fireEvent.change(screen.getAllByLabelText("资料路径或链接")[1], {
+    target: { value: "D:\\示例\\甲资料" },
+  });
+  fireEvent.click(button("保存规则"));
+  await waitFor(async () =>
+    expect(
+      (await loadLibrary()).data.integration.rules[0]?.materials.map(
+        (m) => m.variable,
+      ),
+    ).toEqual(["资料", "资料"]),
+  );
+  await waitFor(() =>
+    expect(screen.getAllByLabelText("对应变量")[1]).toHaveProperty(
+      "value",
+      "资料",
+    ),
+  );
+  fireEvent.click(button("返回"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it.each([true, false])(
+  "工单项目资料映射，歧义为 %s 时不擅自替换路径，手填优先",
+  async (conflict) => {
+    const data = structuredClone(defaults);
+    const main = data.prompts.find((p) => p.id === "develop")!;
+    main.body += "\n{{资料}}";
+    const rule = {
+      enabled: true,
+      match: "示例",
+      name: "工作区",
+      exact: true,
+      task: "",
+      bug: "",
+      materials: ["甲", "乙"].map((name) => ({
+        id: crypto.randomUUID(),
+        name,
+        variable: name === "甲" ? "资料" : " 资料 ",
+        value: "D:\\样例\\" + (conflict ? name : "甲"),
+      })),
+    };
+    data.integration.rules = [
+      rule,
+      {
+        ...rule,
+        match: "不同项目",
+        materials: [
+          {
+            id: crypto.randomUUID(),
+            name: "别处",
+            variable: "资料",
+            value: "D:\\其他",
+          },
+        ],
+      },
+    ];
+    await openTicketWorkspace(data);
+    fireEvent.click(button("仅关联工单"));
+    // 仅关联不触发项目推荐，只有套用模板才可能出现主动填入按钮。
+    expect(screen.queryByRole("button", { name: /^填入「/ })).toBeNull();
+    fireEvent.click(button("我的禅道"));
+    fireEvent.click(button(/^套用场景(并预览)?$/));
+    const field = screen.getByLabelText("资料");
+    expect(field).toHaveProperty("value", "");
+    if (conflict) {
+      expect(screen.queryByRole("button", { name: /^填入「/ })).toBeNull();
+      expect(screen.getByText(/同名变量.*项目规则/)).toBeTruthy();
+    } else {
+      fireEvent.change(field, { target: { value: "   " } });
+      fireEvent.click(button("填入「甲」"));
+      expect(field).toHaveProperty("value", "D:\\样例\\甲");
+    }
+    fireEvent.change(field, { target: { value: "我填的路径" } });
+    expect(screen.queryByRole("button", { name: /^填入「/ })).toBeNull();
+    expect(document.querySelector(".preview-text")?.textContent).toContain(
+      "我填的路径",
+    );
+  },
+);
+
+it("新增空资料规则保存后直接返回，不因属性顺序错误拦截", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("设置"));
+  fireEvent.click(button("项目规则"));
+  fireEvent.click(button("新增"));
+  fireEvent.change(screen.getByLabelText("匹配内容"), {
+    target: { value: "甲" },
+  });
+  fireEvent.change(screen.getByLabelText("推荐工作区"), {
+    target: { value: "乙" },
+  });
+  fireEvent.click(button("保存规则"));
+  await screen.findByText("已保存规则");
+  fireEvent.click(button("返回"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await loadLibrary()).data.integration.rules[0]).toMatchObject({
+    name: "乙",
+    match: "甲",
+    materials: [],
+  });
+});
+
+it("在线重复使用相同模板时，保留原值前确认冲突，同值无损无需确认", async () => {
+  const entry = onlineExample.prompts[2];
+  mockOnlineWorkspace();
+  await openOnlineRow(entry.name);
+  const open = () =>
+    fireEvent.click(
+      within(screen.getByRole("tabpanel", { name: "在线提示词库" })).getByText(
+        entry.name,
+      ),
+    );
+  open();
+  fireEvent.change(screen.getByLabelText("检查范围"), {
+    target: { value: "工作台原值" },
+  });
+  fireEvent.click(button("使用"));
+  expect(screen.getByLabelText("检查范围")).toHaveProperty(
+    "value",
+    "工作台原值",
+  );
+  fireEvent.click(button("提示词库"));
+  open();
+  const trial = screen.getByLabelText("检查范围");
+  fireEvent.change(trial, { target: { value: "不同试填" } });
+  fireEvent.click(button("使用"));
+  expect(
+    screen.getByRole("dialog", { name: "使用所选提示词？" }).textContent,
+  ).toMatch(/保留工作台.*检查范围/);
+  fireEvent.click(button("取消"));
+  expect(screen.getByLabelText("检查范围")).toHaveProperty("value", "不同试填");
+  fireEvent.click(button("使用"));
+  fireEvent.click(button("确认使用"));
+  expect(screen.getByLabelText("检查范围")).toHaveProperty(
+    "value",
+    "工作台原值",
+  );
+  fireEvent.click(button("提示词库"));
+  open();
+  fireEvent.change(screen.getByLabelText("检查范围"), {
+    target: { value: "工作台原值" },
+  });
+  fireEvent.click(button("使用"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+}, 15000);
+
+/** 在线试填遇到有效的特殊字符和空白填写时，与同批的真实冲突分别处理。 */
+it("在线试填带入只读取工作台实际填写的自定义变量，与正文生成保持一致", async () => {
+  const entry = {
+    ...onlineExample.prompts[2],
+    body: "核对 {{构造函数.用途}} 和 {{输出 / 标识}}",
+  };
+  mockOnlineWorkspace({ ...onlineExample, prompts: [entry], combinations: [] });
+  await openOnlineRow(entry.name);
+  const open = () =>
+    fireEvent.click(
+      within(screen.getByRole("tabpanel", { name: "在线提示词库" })).getByText(
+        entry.name,
+      ),
+    );
+  open();
+  const change = (name: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  change("构造函数.用途", "创建订单");
+  change("输出 / 标识", "显示订单编号");
+  fireEvent.click(button("使用"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    "核对 创建订单 和 显示订单编号",
+  );
+  change("输出 / 标识", "  ");
+  fireEvent.click(button("提示词库"));
+  open();
+  change("构造函数.用途", "另一个用途");
+  change("输出 / 标识", "显示商品名称");
+  fireEvent.click(button("使用"));
+  const dialog = screen.getByRole("dialog", { name: "使用所选提示词？" });
+  expect(dialog.textContent).toContain(
+    "保留工作台原值，不带入不同的试填 · 构造函数.用途",
+  );
+  expect(dialog.textContent).toContain("将带入试填 · 输出 / 标识");
+  fireEvent.click(button("确认使用"));
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    "核对 创建订单 和 显示商品名称",
+  );
+});
+
+it("在线成员取消后，使用与追加说明试填损失，取消可继续，未选字段不进入工作台", async () => {
+  const combo = onlineExample.combinations[0];
+  mockOnlineWorkspace();
+  await openOnlineRow(combo.name);
+  fireEvent.click(
+    within(screen.getByRole("tabpanel", { name: "在线提示词库" })).getByText(
+      combo.name,
+    ),
+  );
+  fireEvent.change(screen.getByLabelText("检查范围"), {
+    target: { value: "临时私有字段" },
+  });
+  const check = screen.getAllByRole("checkbox")[1];
+  fireEvent.click(check);
+  for (const action of ["使用所选", "追加所选"]) {
+    fireEvent.click(button(action));
+    expect(screen.getByText(/未选.*检查范围/)).toBeTruthy();
+    fireEvent.click(button("取消"));
+    expect(check).toHaveProperty("checked", false);
+  }
+  fireEvent.click(check);
+  expect(screen.getByLabelText("检查范围")).toHaveProperty(
+    "value",
+    "临时私有字段",
+  );
+  fireEvent.click(check);
+  fireEvent.click(button("追加所选"));
+  fireEvent.click(button("确认追加"));
+  expect(screen.queryByLabelText("检查范围")).toBeNull();
+  expect(document.querySelector(".preview-text")?.textContent).not.toContain(
+    "临时私有字段",
+  );
+}, 15000);
+
+it("在线仅分析与修改要求混合时，按钮与 Ctrl+Enter 都先确认结果，取消不写入", async () => {
+  const combo = onlineExample.combinations[0];
+  const prompts = onlineExample.prompts.map((item, i) => ({
+    ...item,
+    role: i === 0 ? "general" : "analysis",
+  }));
+  mockOnlineWorkspace({ ...onlineExample, prompts });
+  await openOnlineRow(combo.name);
+  fireEvent.click(
+    within(screen.getByRole("tabpanel", { name: "在线提示词库" })).getByText(
+      combo.name,
+    ),
+  );
+  const field = screen.getByLabelText("检查范围");
+  expect(field.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  expect(document.activeElement).toBe(field);
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.change(field, { target: { value: "核对内容" } });
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, shiftKey: true });
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, isComposing: true });
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, repeat: true });
+  expect(
+    screen.queryByRole("dialog", { name: "确认复制当前预览？" }),
+  ).toBeNull();
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.click(button("复制结果"));
+  expect(
+    screen.getByRole("dialog", { name: "确认复制当前预览？" }),
+  ).toBeTruthy();
+  fireEvent.click(button("取消"));
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  fireEvent.click(button("复制预览"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0][0]).toContain("核对内容");
+}, 15000);
+
+it("完整预览和快捷键定位同一资料类型错误，纠正后按原文复制一次", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("按说明文档开发 文档"));
+  const input = screen.getByLabelText("说明文档路径");
+  expect(document.querySelector(".preview-head")?.textContent).toContain(
+    "缺少说明文档路径",
+  );
+  fireEvent.change(input, { target: { value: "https://docs.invalid/设计" } });
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  fireEvent.click(button("展开预览"));
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "完整预览" })).getByRole(
+      "button",
+      { name: "复制提示词" },
+    ),
+  );
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "docs/需求.md" } });
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0][0]).toContain("docs/需求.md");
+});
+
+it("资料在最终检查时变成文件夹，专用字段不给直接写入或按原文绕过", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  ipc.mockImplementation(async (cmd) => {
+    if (cmd === "load_library")
+      return {
+        revision: 0,
+        content: JSON.stringify({ ...defaults, remember: false }),
+      };
+    if (cmd === "check_references") return ["folder"];
+    throw Error("未模拟的命令");
+  });
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("按说明文档开发 文档"));
+  const input = screen.getByLabelText("说明文档路径");
+  fireEvent.change(input, { target: { value: "D:/合成/文件夹" } });
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(writeText).not.toHaveBeenCalled();
+  expect(screen.queryByText("仍然复制")).toBeNull();
+  expect(
+    await within(input.closest<HTMLElement>(".group-field")!).findByText(
+      "请选择文件",
+    ),
+  ).toBeTruthy();
+});
+it("临时预览只有空白，普通和展开复制均不可用，快捷键也不写剪贴板", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("移除"));
+  fireEvent.change(screen.getByLabelText("任务说明"), {
+    target: { value: "已有内容" },
+  });
+  fireEvent.click(button("编辑预览"));
+  const edit = screen.getByLabelText("临时编辑预览");
+  fireEvent.change(edit, { target: { value: " \n　 " } });
+  expect(button(/复制提示词 Ctrl/)).toHaveProperty("disabled", true);
+  fireEvent.keyDown(edit, { key: "Enter", ctrlKey: true });
+  fireEvent.click(button("展开预览"));
+  expect(
+    within(await screen.findByRole("dialog", { name: "完整预览" })).getByRole(
+      "button",
+      { name: "复制提示词" },
+    ),
+  ).toHaveProperty("disabled", true);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+/** 同名、同时间的合成草稿，独立保存点不占八个暂存位。 */
+function draftSession(count: number, checkpoint: boolean) {
+  const record = (i: number) => ({
+    id: crypto.randomUUID(),
+    name: "新任务",
+    updatedAt: 1000,
+    ids: [defaults.prompts[i % defaults.prompts.length].id],
+    mode: "all",
+    include: false,
+    notesOn: true,
+    lastFlow: "通用",
+    values: { 补充需求: "未公开内容" + i },
+    imported: {},
+  });
+  const data = {
+    ...defaults,
+    persistDrafts: true,
+    workspaceDrafts: Array.from({ length: count }, (_, i) => record(i)),
+    savedWorkspace: checkpoint ? record(20) : undefined,
+  };
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
+  );
+}
+it.each([
+  [0, false],
+  [7, false],
+  [8, false],
+  [7, true],
+  [8, true],
+] as const)(
+  "暂存 %i 份、独立保存点 %s，原地保存与新建需分别判断实际空位",
+  async (count, checkpoint) => {
+    draftSession(count, checkpoint);
+    start();
+    fireEvent.change(await screen.findByLabelText("任务说明"), {
+      target: { value: "新输入" },
+    });
+    fireEvent.click(button(/草稿 · 当前草稿/));
+    expect(button("保存当前草稿")).toHaveProperty(
+      "disabled",
+      count + Number(checkpoint) > 8,
+    );
+    expect(button("暂存当前并新建空白草稿")).toHaveProperty(
+      "disabled",
+      count + Number(checkpoint) >= 8,
+    );
+    if (count + Number(checkpoint) >= 8)
+      expect(screen.getByRole("dialog").textContent).toContain("暂存区已满");
+    if (count + Number(checkpoint) > 8)
+      expect(document.querySelector(".draft-row button")).toHaveProperty(
+        "disabled",
+        true,
+      );
+    expect((await loadLibrary()).data.workspaceDrafts).toHaveLength(count);
+  },
+);
+it("只改空草稿名称后切换同名草稿，不承诺暂存，删除与切换使用同一真实目标", async () => {
+  draftSession(3, false);
+  const targetId = (await loadLibrary()).data.workspaceDrafts[1].id;
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button(/草稿 · 当前草稿/));
+  fireEvent.change(screen.getByLabelText("暂存名称"), {
+    target: { value: "还没开始" },
+  });
+  const row = document.querySelectorAll<HTMLElement>(".draft-row")[1];
+  expect(row.textContent).toContain(defaults.prompts[1].name);
+  expect(row.textContent).not.toContain("未公开内容");
+  fireEvent.click(
+    within(row).getByRole("button", { name: /删除草稿.*第 2 份/ }),
+  );
+  expect(
+    screen.getByRole("dialog", { name: "删除暂存草稿？" }).textContent,
+  ).toContain("第 2 份");
+  fireEvent.click(button("取消"));
+  fireEvent.click(within(row).getByRole("button", { name: /^新任务/ }));
+  expect(screen.queryByText("暂存并切换")).toBeNull();
+  expect(
+    screen.getByRole("dialog", { name: "切换工作台草稿？" }).textContent,
+  ).toContain("第 2 份");
+  fireEvent.click(button("放弃名称并切换"));
+  await waitFor(() =>
+    expect(screen.getByLabelText("任务说明")).toHaveProperty(
+      "value",
+      "未公开内容1",
+    ),
+  );
+  const { data } = await loadLibrary();
+  expect(data.workspaceDrafts).toHaveLength(2);
+  expect(data.savedWorkspace?.id).toBe(targetId);
+});
+it("没有可清输入时不弹窗，隐藏变量只报告数量，立即撤销可取回原值", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("清空输入"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button("按说明文档开发 文档"));
+  fireEvent.change(screen.getByLabelText("说明文档路径"), {
+    target: { value: "私有/示例.md" },
+  });
+  fireEvent.click(button("清空附加片段"));
+  fireEvent.click(button("清空输入"));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("1 个当前未显示的填写项");
+  expect(dialog.textContent).not.toContain("私有");
+  expect(document.activeElement).toBe(button("取消"));
+  fireEvent.click(button("清空"));
+  const notice = (await screen.findByText("已清空输入")).closest("li")!;
+  fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
+  fireEvent.click(button("按说明文档开发 文档"));
+  expect(screen.getByLabelText("说明文档路径")).toHaveProperty(
+    "value",
+    "私有/示例.md",
+  );
+});
+
+it("复制成功但写库失败可在原处仅补记历史，输入变化后不能补写旧版", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  const saves: string[] = [];
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd === "load_library")
+      return {
+        revision: 1,
+        content: JSON.stringify({ ...defaults, remember: true }),
+      };
+    if (cmd === "save_library") {
+      saves.push((args as { content: string }).content);
+      if (saves.length !== 2) throw "磁盘已满";
+      return 2;
+    }
+    throw "未模拟的命令";
+  });
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "只写入一次" } });
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  const retry = await screen.findByRole("button", { name: "补记历史" });
+  expect(document.querySelector(".copy-foot")?.textContent).toContain(
+    "已复制，未记入历史",
+  );
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "补记历史" })).toBeNull(),
+  );
+  expect(JSON.parse(saves[1]).history).toEqual(JSON.parse(saves[0]).history);
+  expect(writeText.mock.calls.length).toBe(1);
+  fireEvent.change(notes, { target: { value: "第二版" } });
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  await screen.findByRole("button", { name: "补记历史" });
+  fireEvent.change(notes, { target: { value: "第三版" } });
+  expect(screen.queryByRole("button", { name: "补记历史" })).toBeNull();
+  expect(saves).toHaveLength(3);
+  expect(writeText.mock.calls.length).toBe(2);
+}, 15000);
+
+it.each([true, false])(
+  "慢收藏成功为 %s 时即时拦截重复操作，稍后禁用互斥按钮且仍可筛选",
+  async (success) => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    let finish!: (revision: number) => void;
+    let fail!: (message: string) => void;
+    const saved = new Promise<number>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    ipc.mockImplementation(async (cmd) => {
+      if (cmd === "load_library")
+        return { revision: 1, content: JSON.stringify(defaults) };
+      if (cmd === "save_library") return saved;
+      throw "未模拟的命令";
+    });
+    start();
+    await screen.findByText("主提示词");
+    fireEvent.click(button(/^提示词库/));
+    const records = document.querySelectorAll<HTMLElement>(
+      ".library-records .record",
+    );
+    const star = within(records[0]).getByRole("button", { name: /收藏/ });
+    const second = within(records[1]).getByRole("button", { name: /收藏/ });
+    const copy = within(records[1]).getByRole("button", { name: /复制原文/ });
+    fireEvent.click(star);
+    expect(second).toHaveProperty("disabled", false);
+    fireEvent.click(star);
+    fireEvent.click(second);
+    fireEvent.click(copy);
+    expect(await screen.findByText(/上一项操作尚未完成/)).toBeTruthy();
+    await waitFor(() => expect(second).toHaveProperty("disabled", true));
+    expect(copy).toHaveProperty("disabled", true);
+    expect(
+      document.querySelector(".library-records .sort-handle"),
+    ).toHaveProperty("disabled", true);
+    expect(
+      ipc.mock.calls.filter(([cmd]) => cmd === "save_library"),
+    ).toHaveLength(1);
+    expect(writeText).not.toHaveBeenCalled();
+    const search = screen.getByPlaceholderText("搜索提示词名称、分类或正文");
+    fireEvent.change(search, { target: { value: "使用期间仍可检索" } });
+    await act(async () => (success ? finish(2) : fail("磁盘已满")));
+    expect(search).toHaveProperty("value", "使用期间仍可检索");
+    fireEvent.change(search, { target: { value: "" } });
+    await waitFor(() =>
+      expect(
+        document.querySelector(".library-records .record button[aria-pressed]"),
+      ).toHaveProperty("disabled", false),
+    );
+    if (!success) expect(await screen.findByText(/保存失败/)).toBeTruthy();
+  },
+  15000,
+);
+
+/** 浏览器先改变滚动量，再通知 React。两步之间可能插入复制回执、打开详情等父层重绘。 */
+it("历史原文重绘不抢回刚滚动的位置，返回才恢复，改词才归零", async () => {
+  const history = [
+    { id: crypto.randomUUID(), name: "复核", time: 1, text: "合同" },
+  ];
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify({ ...defaults, remember: true, history }),
+    }),
+  );
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("复制历史"));
+  const list = () => document.querySelector<HTMLElement>(".history-records")!;
+  list().scrollTop = 40;
+  fireEvent.scroll(list());
+  // 不派发第二次 scroll，确保复现重绘与浏览器派发事件的先后顺序。
+  list().scrollTop = 180;
+  fireEvent.click(button(/^查看历史原文 · 复核/));
+  expect(list().scrollTop).toBe(180);
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" }),
+  );
+  fireEvent.scroll(list());
+  fireEvent.click(button("快捷组合"));
+  fireEvent.click(button("复制历史"));
+  expect(list().scrollTop).toBe(180);
+  fireEvent.change(screen.getByPlaceholderText("搜索提示词、禅道编号或正文"), {
+    target: { value: "合同" },
+  });
+  expect(list().scrollTop).toBe(0);
+  expect(button(/^查看历史原文 · 复核/)).toBeTruthy();
+});
+
+/** 原记录移到首位时，浏览器可能按列表上方的另一行调整滚动量。用户自己滚动必须优先。 */
+it.each([false, true])(
+  "鼠标重拷保留相邻行，等待期间主动滚动为 %s",
+  async (manual) => {
+    const history = ["一", "二", "三"].map((text) => ({
+      id: crypto.randomUUID(),
+      name: "复核",
+      time: 1,
+      text,
+    }));
+    localStorage.setItem(
+      "agent-tips.library.v1",
+      JSON.stringify({
+        revision: 1,
+        content: JSON.stringify({ ...defaults, remember: true, history }),
+      }),
+    );
+    start();
+    await screen.findByText("主提示词");
+    fireEvent.click(button("复制历史"));
+    const list = document.querySelector<HTMLElement>(".history-records")!;
+    const entries = list.querySelectorAll<HTMLElement>("[data-row-id]");
+    const copy = within(entries[1]).getByRole("button", {
+      name: /^复制当时原文/,
+    });
+    // jsdom 没有排版。原邻项在内容中的起点保持不变，视觉位置随滚动量移动。
+    vi.spyOn(entries[2], "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 360 - list.scrollTop, 400, 60),
+    );
+    list.scrollTop = 180;
+    fireEvent.scroll(list);
+    copy.focus();
+    fireEvent.click(copy, { detail: 1 });
+    if (manual) fireEvent.wheel(list, { deltaY: 60 });
+    list.scrollTop = 240;
+    await waitFor(() => expect(entries[1].isConnected).toBe(false));
+    expect(writeText).toHaveBeenCalledWith("二");
+    expect(entries[2].isConnected).toBe(true);
+    expect(list.scrollTop).toBe(manual ? 240 : 180);
+  },
+);
+
+it("键盘复制相似历史后跟随本次新记录，删除后交还相邻的安全入口", async () => {
+  const history = ["第一", "第二", "第三"].map((end) => ({
+    id: crypto.randomUUID(),
+    name: "同名任务",
+    time: 1000,
+    text: "相同开头".repeat(50) + end,
+  }));
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify({ ...defaults, remember: true, history }),
+    }),
+  );
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("复制历史"));
+  const copies = screen.getAllByRole("button", {
+    name: /^复制当时原文 · 同名任务/,
+  });
+  expect(new Set(copies.map((n) => n.getAttribute("aria-label"))).size).toBe(3);
+  copies[1].focus();
+  fireEvent.click(copies[1]);
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: /^复制当时原文/ })[0]).toBe(
+      document.activeElement,
+    ),
+  );
+  expect(writeText).toHaveBeenCalledWith(history[1].text);
+  const remove = screen.getAllByRole("button", {
+    name: /^删除记录 · 同名任务/,
+  })[0];
+  remove.focus();
+  fireEvent.click(remove);
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toMatch(
+      /^查看历史原文 · 同名任务/,
+    ),
+  );
+  expect((await loadLibrary()).data.history.map((h) => h.id)).toEqual([
+    history[0].id,
+    history[2].id,
+  ]);
+});
+it("按键收藏跨分组后焦点仍在原条目，再次操作不会落到同一坐标的其他记录", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("提示词库"));
+  const row = Array.from(
+    document.querySelectorAll<HTMLElement>(".library-records .record"),
+  ).find((r) => r.querySelector("[aria-pressed=false]"))!;
+  const star = within(row).getByRole("button", { name: /^收藏 · / });
+  const name = star.getAttribute("aria-label")!.slice("收藏 · ".length);
+  star.focus();
+  fireEvent.click(star);
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "取消收藏 · " + name,
+    ),
+  );
+  fireEvent.click(document.activeElement!);
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "收藏 · " + name,
+    ),
+  );
+}, 15000);
+
+/** 组合管理本身在模态层，不能从遮罩下点击工作台通知来恢复删除。 */
+it.each([false, true])(
+  "删除唯一组合后在可操作层只撤销一次，关闭管理窗 %s",
+  async (closeManager) => {
+    start();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "管理常用组合" }),
+    );
+    const manager = screen.getByRole("dialog", { name: "管理常用组合" });
+    fireEvent.click(within(manager).getByRole("button", { name: /删除组合/ }));
+    const confirmation = screen.getByRole("dialog", {
+      name: "删除「提交前检查」？",
+    });
+    expect(document.activeElement).toBe(
+      within(confirmation).getByRole("button", { name: "取消" }),
+    );
+    expect(
+      within(confirmation).queryByRole("button", { name: "关闭" }),
+    ).toBeNull();
+    const remove = within(confirmation).getByRole("button", { name: "删除" });
+    expect(remove.classList.contains("danger")).toBe(true);
+    fireEvent.click(remove);
+    await within(manager).findByText("还没有常用组合");
+    const deleted = await loadLibrary();
+    expect(deleted.data.combos).toEqual([]);
+    const inside = await within(manager).findByRole("button", { name: /撤销/ });
+    if (closeManager)
+      fireEvent.click(within(manager).getByRole("button", { name: "完成" }));
+    const undo = closeManager
+      ? await screen.findByRole("button", { name: "撤销" })
+      : inside;
+    undo.focus();
+    fireEvent.click(undo);
+    fireEvent.click(undo);
+    await waitFor(async () =>
+      expect((await loadLibrary()).data.combos).toEqual(defaults.combos),
+    );
+    expect((await loadLibrary()).revision).toEqual(deleted.revision + 1);
+    expect(screen.queryByRole("dialog", { name: "新建组合" })).toBeNull();
+    if (!closeManager) {
+      await waitFor(() =>
+        expect(manager.contains(document.activeElement)).toBe(true),
+      );
+      expect(
+        within(manager).queryByRole("button", { name: /撤销/ }),
+      ).toBeNull();
+    }
+  },
+);
+it("组合菜单分隔危险操作，安全取消后不执行删除", async () => {
+  start();
+  fireEvent.keyDown(
+    await screen.findByRole("button", { name: "提交前检查的更多操作" }),
+    { key: "Enter" },
+  );
+  const remove = await screen.findByRole("menuitem", { name: "删除组合" });
+  expect(remove.previousElementSibling?.getAttribute("role")).toBe("separator");
+  expect(remove.classList.contains("danger")).toBe(true);
+  expect(
+    screen
+      .getByRole("menuitem", { name: /用当前选择更新此组合/ })
+      .classList.contains("danger"),
+  ).toBe(false);
+  fireEvent.click(remove);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect((await loadLibrary()).data.combos).toEqual(defaults.combos);
+});
+it("完整预览只有本层标准复制键有效，标题焦点也复制一次", async () => {
+  start();
+  fireEvent.change(await screen.findByLabelText("任务说明"), {
+    target: { value: "不要吞掉标题按键" },
+  });
+  fireEvent.click(button("展开预览"));
+  const current = screen.getByRole("heading", { name: "完整预览" });
+  expect(document.activeElement).toBe(current);
+  for (const extra of [
+    { altKey: true },
+    { shiftKey: true },
+    { metaKey: true },
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+  ]) {
+    fireEvent.keyDown(current, { key: "Enter", ctrlKey: true, ...extra });
+  }
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.keyDown(current, { key: "Enter", ctrlKey: true });
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("不要吞掉标题按键"),
+    ),
+  );
+});
+
+it("切页续用片段筛选和编辑选区，新建草稿或切换阶段不带上次界面", async () => {
+  start();
+  const find = () =>
+    screen.getByPlaceholderText<HTMLInputElement>("搜索片段名称、分类或正文");
+  await screen.findByLabelText("任务说明");
+  fireEvent.click(button("收藏"));
+  fireEvent.change(find(), { target: { value: "Bug" } });
+  fireEvent.click(button("编辑预览"));
+  const text = screen.getByLabelText<HTMLTextAreaElement>("临时编辑预览");
+  expect(document.activeElement).toBe(text);
+  fireEvent.change(text, { target: { value: "第一段\n第二段\n第三段" } });
+  text.setSelectionRange(4, 7, "backward");
+  text.scrollTop = 38;
+  const panel = document.querySelector<HTMLElement>(".builder")!;
+  panel.scrollTop = 123;
+  fireEvent.click(button("复制历史"));
+  const back = button("快捷组合");
+  act(() => back.focus());
+  fireEvent.click(back);
+  expect(find().value).toBe("Bug");
+  expect(button("收藏").getAttribute("aria-pressed")).toBe("true");
+  expect(document.querySelector(".builder")?.scrollTop).toBe(123);
+  const restored = screen.getByLabelText<HTMLTextAreaElement>("临时编辑预览");
+  expect([
+    restored.selectionStart,
+    restored.selectionEnd,
+    restored.selectionDirection,
+    restored.scrollTop,
+  ]).toEqual([4, 7, "backward", 38]);
+  expect(document.activeElement).toBe(back);
+  fireEvent.click(button("小改动"));
+  expect(find().value).toBe("");
+  expect(button("全部").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.change(find(), { target: { value: "片段" } });
+  fireEvent.click(button("新建草稿"));
+  fireEvent.click(button("放弃并新建"));
+  expect(find().value).toBe("");
+  fireEvent.change(find(), { target: { value: "空白任务" } });
+  fireEvent.click(button("新建草稿"));
+  expect(find().value).toBe("");
+});
+
+it("主项查询先显示当前候选，组词与长按不能选择，关闭再开复位", async () => {
+  start();
+  await screen.findByLabelText("任务说明");
+  const open = () => fireEvent.click(document.querySelector(".field.picker")!);
+  open();
+  const search = () =>
+    screen.getByPlaceholderText<HTMLInputElement>("搜索名称、分类或正文");
+  const list = within(screen.getByRole("dialog", { name: "选择主提示词" }));
+  fireEvent.change(search(), { target: { value: "按说明文档开发" } });
+  expect(list.getByRole("status").textContent).toMatch(/1.*按说明文档开发/);
+  expect(
+    list
+      .getByRole("button", { name: "按说明文档开发 文档" })
+      .classList.contains("active"),
+  ).toBe(true);
+  for (const extra of [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { shiftKey: true },
+    { ctrlKey: true },
+  ]) {
+    fireEvent.keyDown(search(), { key: "Enter", ...extra });
+    expect(screen.getByRole("dialog", { name: "选择主提示词" })).toBeTruthy();
+  }
+  fireEvent.keyDown(search(), { key: "Escape" });
+  expect(search().value).toBe("");
+  fireEvent.keyDown(search(), { key: "ArrowUp" });
+  expect(list.getByRole("status").textContent).toContain(
+    "第 " + defaults.prompts.length + " 项",
+  );
+  fireEvent.change(search(), { target: { value: "从来没有这一项" } });
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(list.getByText("没有匹配的提示词")).toBeTruthy();
+  fireEvent.change(search(), { target: { value: "按说明文档开发" } });
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(screen.queryByRole("dialog", { name: "选择主提示词" })).toBeNull();
+  expect(document.querySelector(".field.picker")?.textContent).toContain(
+    "按说明文档开发",
+  );
+  open();
+  expect(search().value).toBe("");
+});
+
+it("同文附加项按 ID 定位，开始编辑时落在已定位段，不修改正文", async () => {
+  const list = [1, 2].map((i) => ({
+    id: "same-" + i,
+    name: "相同内容" + i,
+    body: "完全相同的约束",
+    category: "规范",
+    star: false,
+  }));
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify({
+        ...defaults,
+        prompts: [...defaults.prompts, ...list],
+      }),
+    }),
+  );
+  start();
+  await screen.findByLabelText("任务说明");
+  for (const p of list) fireEvent.click(button(p.name + " 规范"));
+  const text = document.querySelector(".preview-text")!.textContent!;
+  const target = document.querySelector(
+    ".preview-source-block[data-prompt-id='same-2']",
+  )!;
+  fireEvent.click(button("相同内容2"), { detail: 0 });
+  expect(target.classList.contains("preview-highlight")).toBe(true);
+  expect(document.activeElement).toBe(target);
+  fireEvent.click(button("编辑预览"));
+  const area = screen.getByLabelText<HTMLTextAreaElement>("临时编辑预览");
+  expect(area.value).toBe(text);
+  expect(document.activeElement).toBe(area);
+  expect(area.selectionStart).toBe(text.lastIndexOf("完全相同的约束"));
+  expect(area.selectionEnd).toBe(area.selectionStart);
+});
+
+/** 普通填写与新建都要先处理本层放弃保护。只有取消才恢复同一搜索，成功后不能粘住旧词。 */
+it("统一搜索转普通填写，放弃回到同 ID 和滚动位置，成功复制结束本次检索", async () => {
+  const items = ["甲", "乙"].map((suffix, i) => ({
+    id: "return-" + i,
+    name: "核验" + suffix,
+    category: "规范",
+    body: "校验内容{{批次}}",
+    star: false,
+  }));
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify({
+        ...defaults,
+        prompts: [...items, ...defaults.prompts],
+      }),
+    }),
+  );
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  act(() => notes.focus());
+  doubleShiftSearch(notes);
+  const find = () =>
+    screen.getByPlaceholderText<HTMLInputElement>(
+      "搜索提示词、组合或快捷追问，支持多个关键词",
+    );
+  fireEvent.change(find(), { target: { value: "核验" } });
+  fireEvent.keyDown(find(), { key: "ArrowDown" });
+  screen.getByRole("group", { name: "搜索结果" }).scrollTop = 51;
+  fireEvent.keyDown(find(), { key: "Enter" });
+  const filling = within(
+    screen.getByRole("dialog", { name: "填写后复制 · 核验乙" }),
+  );
+  fireEvent.change(filling.getByLabelText("批次"), {
+    target: { value: "未完成" },
+  });
+  fireEvent.click(filling.getByText("取消"));
+  fireEvent.click(button("继续填写"));
+  expect(screen.getByLabelText("批次")).toHaveProperty("value", "未完成");
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("放弃填写"));
+  await waitFor(() => expect(document.activeElement).toBe(find()));
+  expect(find().value).toBe("核验");
+  expect(
+    screen.getByRole("group", { name: "核验乙" }).getAttribute("aria-current"),
+  ).toBe("true");
+  expect(screen.getByRole("group", { name: "搜索结果" }).scrollTop).toBe(51);
+  fireEvent.keyDown(find(), { key: "ArrowUp" });
+  fireEvent.keyDown(find(), { key: "Enter" });
+  expect(
+    screen.getByRole("dialog", { name: "填写后复制 · 核验甲" }),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("批次"), { target: { value: "B组" } });
+  fireEvent.click(button("复制结果"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(writeText).toHaveBeenCalledWith("校验内容B组");
+  expect(writeText).toHaveBeenCalledTimes(1);
+  doubleShiftSearch(window, 2000);
+  expect(find().value).toBe("");
+}, 15000);
+
+it("统一搜索新建不继承隐藏的收藏或分类，放弃返回原词，库内新建仍按可见筛选", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("提示词库"));
+  fireEvent.click(button("收藏"));
+  fireEvent.click(button("新建提示词"));
+  const favorite = () =>
+    screen.getByLabelText<HTMLInputElement>("收藏").checked;
+  expect(favorite()).toBe(true);
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("复制历史"));
+  doubleShiftSearch(window);
+  const find = () =>
+    screen.getByPlaceholderText<HTMLInputElement>(
+      "搜索提示词、组合或快捷追问，支持多个关键词",
+    );
+  fireEvent.change(find(), { target: { value: "私有检索示例不存在" } });
+  fireEvent.click(button("新建提示词"));
+  expect(screen.getByPlaceholderText("为提示词起个名字")).toHaveProperty(
+    "value",
+    "",
+  );
+  expect(favorite()).toBe(false);
+  fireEvent.change(screen.getByLabelText("提示词正文"), {
+    target: { value: "试写" },
+  });
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("继续编辑"));
+  expect(screen.getByLabelText("提示词正文")).toHaveProperty("value", "试写");
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("放弃修改"));
+  await waitFor(() => expect(document.activeElement).toBe(find()));
+  expect(find().value).toBe("私有检索示例不存在");
+  fireEvent.keyDown(find(), { key: "Escape" });
+  fireEvent.keyDown(find(), { key: "Escape" });
+  fireEvent.click(button("提示词库"));
+  expect(button("收藏").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(button("规范"));
+  doubleShiftSearch(window, 2000);
+  fireEvent.change(find(), { target: { value: "私有检索示例不存在" } });
+  fireEvent.click(button("新建提示词"));
+  expect(screen.getByRole("combobox", { name: "分类" }).textContent).toContain(
+    "需求",
+  );
+  fireEvent.change(screen.getByPlaceholderText("为提示词起个名字"), {
+    target: { value: "新一批" },
+  });
+  fireEvent.change(screen.getByLabelText("提示词正文"), {
+    target: { value: "实际保存内容" },
+  });
+  fireEvent.click(button("保存提示词"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(button("规范").getAttribute("aria-pressed")).toBe("true");
+  expect((await loadLibrary()).data.prompts[0]).toMatchObject({
+    name: "新一批",
+    category: "需求",
+    star: false,
+  });
+}, 15000);
+
+it("组合只追加净新增兼容片段，零项留在搜索或库内且不确认空操作", async () => {
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "这里是正常填写" } });
+  await chooseAction("提交前检查的更多操作", "追加到当前组合 · 1 项");
+  expect(screen.getByRole("dialog").textContent).toContain("可追加 1 项");
+  fireEvent.click(button("只追加兼容约束"));
+  expect(notes).toHaveProperty("value", "这里是正常填写");
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  fireEvent.click(button("编辑预览"));
+  fireEvent.change(screen.getByLabelText("临时编辑预览"), {
+    target: { value: "保留手改" },
+  });
+  doubleShiftSearch(window);
+  const query = screen.getByPlaceholderText(
+    "搜索提示词、组合或快捷追问，支持多个关键词",
+  );
+  fireEvent.change(query, { target: { value: "提交前检查" } });
+  const row = within(screen.getByRole("group", { name: "提交前检查" }));
+  expect(
+    row.getByRole("button", { name: "无可追加项 · 提交前检查" }),
+  ).toHaveProperty("disabled", true);
+  fireEvent.keyDown(query, { key: "Enter", shiftKey: true });
+  expect(screen.getByRole("dialog", { name: "统一搜索" })).toBeTruthy();
+  fireEvent.keyDown(query, { key: "Escape" });
+  fireEvent.keyDown(query, { key: "Escape" });
+  fireEvent.click(button("提示词库"));
+  fireEvent.keyDown(button("通用需求开发的更多操作"), { key: "Enter" });
+  const disabled = await screen.findByRole("menuitem", { name: "已在工作台" });
+  expect(disabled.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(disabled, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(button(/使用 · 仅用这条.*通用需求开发/)).toBeTruthy();
+  fireEvent.click(button("快捷组合"));
+  expect(screen.getByLabelText("临时编辑预览")).toHaveProperty(
+    "value",
+    "保留手改",
+  );
+});
+
+it("自由输入后首个候选设为主项，可继续检索追加，说明原文不丢", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("新建草稿"));
+  const notes = screen.getByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "先说明后选模板" } });
+  const search = screen.getByPlaceholderText("搜索片段名称、分类或正文");
+  act(() => search.focus());
+  fireEvent.change(search, { target: { value: "范围控制与代码复用" } });
+  expect(
+    document.querySelector(".fragment-toolbar [role=status]")?.textContent,
+  ).toContain("回车设为主提示词");
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(document.activeElement).toBe(search);
+  expect(search).toHaveProperty("value", "范围控制与代码复用");
+  expect(screen.getByText("已选 0")).toBeTruthy();
+  expect(document.querySelector(".field.picker")?.textContent).toContain(
+    "范围控制与代码复用",
+  );
+  expect(
+    document
+      .querySelector(".preview-text")
+      ?.textContent?.trim()
+      .endsWith("先说明后选模板"),
+  ).toBe(true);
+  fireEvent.change(search, { target: { value: "复核" } });
+  expect(
+    document.querySelector(".fragment-toolbar [role=status]")?.textContent,
+  ).toContain("回车添加片段");
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  expect(document.activeElement).toBe(search);
+  expect(screen.getByLabelText("任务说明")).toHaveProperty(
+    "value",
+    "先说明后选模板",
+  );
+});
+
+it("键盘从工单菜单填写说明，放弃后返回原行，不误选同号工单", async () => {
+  await openTicketWorkspace();
+  const row = screen.getByRole("row", { name: /任务 #2 / });
+  act(() => row.focus());
+  fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+  const command = await screen.findByRole("menuitem", { name: "填写单项说明" });
+  act(() => command.focus());
+  fireEvent.keyDown(command, { key: "Enter" });
+  const note = await screen.findByLabelText("本条补充说明");
+  fireEvent.change(note, { target: { value: "尝试填写" } });
+  fireEvent.click(button("取消"));
+  fireEvent.click(button(/放弃.*填/));
+  await waitFor(() => expect(document.activeElement).toBe(row));
+  expect(screen.getByLabelText("选择 #2 · 任务")).toHaveProperty(
+    "checked",
+    false,
+  );
+});
+
+// 删除、取消恢复、正式恢复都要走工作台提交链。管理页显示名称相同仍不足以证明原 ID 被选中。
+it("删除再恢复流程阶段后，工作台切回原模板且填写仍在", async () => {
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "跨阶段保留" } });
+  // 按实际操作区查询，避免每次切换阶段都遍历整页提示词、预览和隐藏的背景按钮。
+  const workflow = () =>
+    within(document.querySelector<HTMLElement>(".workflow")!);
+  const activeDialog = () => within(screen.getByRole("dialog"));
+  fireEvent.click(workflow().getByRole("button", { name: "小改动" }));
+  const enter = () => {
+    fireEvent.click(workflow().getByRole("button", { name: "管理流程" }));
+    fireEvent.click(
+      within(activeDialog().getByRole("group", { name: "通用" })).getByRole(
+        "button",
+        {
+          name: "管理阶段 · 通用",
+        },
+      ),
+    );
+  };
+  const row = () =>
+    within(activeDialog().getByRole("group", { name: "需求开发" }));
+  const exit = async () => {
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+  enter();
+  fireEvent.click(row().getByRole("button", { name: "删除 · 需求开发" }));
+  fireEvent.click(activeDialog().getByRole("button", { name: "确认删除" }));
+  await waitFor(() =>
+    expect(row().getByRole("button", { name: "恢复 · 需求开发" })).toBeTruthy(),
+  );
+  fireEvent.click(row().getByRole("button", { name: "恢复 · 需求开发" }));
+  fireEvent.click(activeDialog().getByRole("button", { name: "取消" }));
+  await exit();
+  expect(workflow().queryByRole("button", { name: "需求开发" })).toBeNull();
+  enter();
+  fireEvent.click(row().getByRole("button", { name: "恢复 · 需求开发" }));
+  fireEvent.click(activeDialog().getByRole("button", { name: "确认恢复" }));
+  await waitFor(() =>
+    expect(
+      row().getByRole("button", { name: "编辑关联 · 需求开发" }),
+    ).toBeTruthy(),
+  );
+  await exit();
+  fireEvent.click(workflow().getByRole("button", { name: "需求开发" }));
+  expect(
+    workflow()
+      .getByRole("button", { name: "需求开发" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(screen.getByLabelText("任务说明")).toHaveProperty(
+    "value",
+    "跨阶段保留",
+  );
+  const data = (await loadLibrary()).data;
+  const stage = data.organization.stages.find((s) => s.id === "通用:general");
+  expect(stage?.promptId).toBe("general");
+  expect(document.querySelector(".preview")?.textContent).toContain(
+    "跨阶段保留",
+  );
+});
+
+/** 连续编辑的目标必须留在当前业务范围，删除后不应把下一个危险按钮交给回车。 */
+it("连续增删规则和项目资料始终定位到新行、相邻行或添加入口", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("设置"));
+  fireEvent.click(button("项目规则"));
+  const press = (control: HTMLElement) => {
+    control.focus();
+    fireEvent.click(control);
+  };
+  const field = (name: string, index: number) =>
+    screen.getAllByLabelText(name)[index];
+  const remove = (name: string, index: number) =>
+    screen.getAllByRole("button", { name: new RegExp("^" + name + " · ") })[
+      index
+    ];
+  for (let i = 0; i < 3; i++) {
+    press(button("新增"));
+    expect(document.activeElement).toBe(field("匹配内容", i));
+    fireEvent.change(field("匹配内容", i), { target: { value: "规则" + i } });
+  }
+  press(remove("移除这条项目规则及其资料", 1));
+  expect(document.activeElement).toBe(field("匹配内容", 1));
+  expect(document.activeElement).toHaveProperty("value", "规则2");
+  press(remove("移除这条项目规则及其资料", 1));
+  expect(document.activeElement).toBe(field("匹配内容", 0));
+  for (let i = 0; i < 3; i++) {
+    press(button("添加资料"));
+    expect(document.activeElement).toBe(field("资料名称", i));
+  }
+  const last = field("资料名称", 2);
+  press(remove("移除项目资料", 1));
+  expect(document.activeElement).toBe(last);
+  press(remove("移除项目资料", 1));
+  expect(document.activeElement).toBe(field("资料名称", 0));
+  press(remove("移除项目资料", 0));
+  expect(document.activeElement).toBe(button("添加资料"));
+  press(remove("移除这条项目规则及其资料", 0));
+  expect(document.activeElement).toBe(button("新增"));
+});
+
+it("连续增删快捷追问保留下一候选，移除后只回安全手柄或搜索", async () => {
+  start();
+  await screen.findByText("主提示词");
+  const entry = button("管理快捷追问");
+  entry.focus();
+  fireEvent.click(entry);
+  const choices = () =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        ".prompt-choices button.option",
+      ),
+    );
+  const handles = () => screen.queryAllByRole("button", { name: /^排序 / });
+  const remove = () =>
+    screen.getAllByRole("button", { name: /^移出快捷追问 · / });
+  const press = (control: HTMLElement) => {
+    control.focus();
+    fireEvent.click(control);
+  };
+  const [a, b, c] = choices();
+  press(a);
+  expect(document.activeElement).toBe(b);
+  press(b);
+  expect(document.activeElement).toBe(c);
+  const last = handles().at(-1);
+  press(remove().at(-2)!);
+  expect(document.activeElement).toBe(last);
+  while (remove().length > 1) press(remove()[0]);
+  expect(document.activeElement).toBe(
+    screen.getByPlaceholderText("搜索并添加提示词"),
+  );
+  press(remove()[0]);
+  expect(document.activeElement).toBe(
+    screen.getByPlaceholderText("搜索并添加提示词"),
+  );
+  press(button("取消"));
+  expect(document.activeElement).toBe(button("继续编辑"));
+  press(button("放弃修改"));
+  await waitFor(() => expect(document.activeElement).toBe(entry));
+});
+
+it("无检索词点选片段和移除末条片段后可直接继续检索", async () => {
+  start();
+  await screen.findByText("主提示词");
+  const search = screen.getByPlaceholderText("搜索片段名称、分类或正文");
+  const first = document.querySelector<HTMLButtonElement>(
+    ".fragment-row .option",
+  )!;
+  act(() => first.focus());
+  fireEvent.click(first, { detail: 1 });
+  expect(document.activeElement).toBe(search);
+  const remove = button(/^移除片段/);
+  act(() => remove.focus());
+  fireEvent.click(remove);
+  expect(document.activeElement).toBe(search);
+});
+
+it("工单已选移除中间和最后一行，回到相邻说明、可见结果或搜索", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(screen.getByLabelText("选择 #2 · 任务"));
+  fireEvent.click(button(/已选 2 · 排序/));
+  const press = (target: HTMLElement) => {
+    target.focus();
+    fireEvent.click(target);
+  };
+  press(button(/从面板已选中移除工单.*任务 #1/));
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("任务 #2 单项说明"),
+  );
+  fireEvent.change(screen.getByPlaceholderText("搜索编号或标题"), {
+    target: { value: "没有匹配的关键词" },
+  });
+  await screen.findByText("已加载范围内没有匹配项");
+  press(button("清空选择"));
+  expect(document.activeElement).toBe(
+    screen.getByPlaceholderText("搜索编号或标题"),
+  );
+  fireEvent.click(button("重置筛选"));
+  fireEvent.click(await screen.findByLabelText("选择 #2 · 任务"));
+  press(button("清空选择"));
+  expect(document.activeElement).toBe(
+    screen.getByRole("row", { name: /任务 #2 / }),
+  );
+  fireEvent.click(screen.getByLabelText("选择 #2 · 任务"));
+  fireEvent.click(screen.getByLabelText("选择 #1 · 任务"));
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.click(button("关联工单 · 2"));
+  press(button(/移除此关联工单.*任务 #2/));
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("任务 #1 单项说明"),
+  );
+  press(button("移除全部关联"));
+  press(button("确认移除"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(button("从禅道选择")),
+  );
+});
+
+it("从管理组合第三层继续编辑返回本层，确认放弃回到原新建入口", async () => {
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: "管理常用组合" }));
+  const entry = button("新建组合");
+  entry.focus();
+  fireEvent.click(entry);
+  const field = await screen.findByLabelText("组合名称");
+  fireEvent.change(field, { target: { value: "未保存的组合" } });
+  const cancel = button("取消");
+  const press = (control: HTMLElement) => {
+    control.focus();
+    fireEvent.click(control);
+  };
+  press(cancel);
+  press(button("继续编辑"));
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+  expect(field).toHaveProperty("value", "未保存的组合");
+  press(cancel);
+  press(button("放弃修改"));
+  await waitFor(() => expect(document.activeElement).toBe(entry));
+  expect(
+    (await loadLibrary()).data.combos.some((c) => c.name === "未保存的组合"),
+  ).toBe(false);
+});
+
+/** 过期重验可以在填写窗口已打开时返回。断言 DOM 与可编辑值，避免只用 disabled 掩盖旧正文。 */
+function expectNoTicketContent() {
+  const text = [
+    document.body.textContent,
+    ...Array.from(
+      document.querySelectorAll("input,textarea"),
+      (field) => (field as HTMLInputElement).value,
+    ),
+  ];
+  expect(text.join("")).not.toMatch(/样例条目 1|task-view-1\.html/);
+}
+
+it.each(["尾部", "模板", "手改"])(
+  "失权撤下旧工单%s，重试期间不恢复，成功核实才恢复本地输入",
+  async (type) => {
+    const response = await openTicketWorkspace();
+    fireEvent.click(button(/已选 1 · 排序/));
+    fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+      target: { value: "待核实备注" },
+    });
+    fireEvent.click(button(type === "尾部" ? "仅关联工单" : "套用场景"));
+    fireEvent.change(screen.getByLabelText("任务说明"), {
+      target: { value: "仍可编辑的本机输入" },
+    });
+    if (type === "手改") {
+      fireEvent.click(button("编辑预览"));
+      const edit = screen.getByLabelText("临时编辑预览") as HTMLTextAreaElement;
+      fireEvent.change(edit, {
+        target: { value: edit.value + "本机的未提交修改" },
+      });
+    }
+    fireEvent.click(button("关联工单 · 1"));
+    expect(document.body.textContent).toContain("样例条目 1");
+    response.denied = true;
+    fireEvent.click(button("刷新任务和 Bug"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /管理已选/ })).toBeNull(),
+    );
+    expectNoTicketContent();
+    expect(screen.getByDisplayValue("仍可编辑的本机输入")).toBeTruthy();
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    expect(writeText).not.toHaveBeenCalled();
+    response.busy = true;
+    response.denied = false;
+    fireEvent.click(button("刷新任务和 Bug"));
+    expectNoTicketContent();
+    await act(async () => response.run!());
+    await screen.findByRole("button", { name: "关联工单 · 1" });
+    if (type === "手改")
+      expect(screen.getByLabelText("临时编辑预览")).toHaveProperty(
+        "value",
+        expect.stringContaining("本机的未提交修改"),
+      );
+    else
+      expect(document.querySelector(".preview-text")?.textContent).toContain(
+        "task-view-1",
+      );
+    expect(document.body.textContent).toContain("待核实备注");
+  },
+  15000,
+);
+
+it.each(["独立预览", "填写单项说明"])(
+  "已打开%s时失权隐藏旧信息，同一身份再次核实后继续",
+  async (action) => {
+    const response = await openTicketWorkspace();
+    const refresh = button("刷新");
+    if (action === "独立预览") fireEvent.click(button(action));
+    else {
+      const row = screen.getByRole("row", { name: /任务 #1 / });
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+      fireEvent.change(await screen.findByLabelText("本条补充说明"), {
+        target: { value: "独立窗口新说明" },
+      });
+    }
+    expect(screen.getByRole("dialog").textContent).toMatch(
+      /样例条目 1|task-view-1\.html/,
+    );
+    response.denied = true;
+    // 触发已有的同一加载器，模拟到期事件，不为测试新增产品入口。
+    fireEvent.click(refresh);
+    await screen.findByRole("button", { name: "刷新核实" });
+    expectNoTicketContent();
+    response.denied = false;
+    fireEvent.click(button("刷新核实"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").textContent).toMatch(
+        /样例条目 1|task-view-1\.html/,
+      ),
+    );
+    if (action !== "独立预览")
+      expect(screen.getByDisplayValue("独立窗口新说明")).toBeTruthy();
+  },
+  15000,
+);
+
+it("面板可见数按筛选计算，工作台的本次引用数随暂停变化，两边选择互不覆盖", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(screen.getByLabelText("选择 #2 · 任务"));
+  fireEvent.click(button("仅关联工单"));
+  expect(button("关联工单 · 2").getAttribute("aria-description")).toContain(
+    "本次引用 2 条",
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "本次引用" }));
+  expect(button("关联工单 · 2").getAttribute("aria-description")).toContain(
+    "本次引用 0 条",
+  );
+  fireEvent.click(button("我的禅道"));
+  fireEvent.change(screen.getByPlaceholderText("搜索编号或标题"), {
+    target: { value: "样例条目 2" },
+  });
+  await waitFor(() =>
+    expect(screen.queryByLabelText("选择 #1 · 任务")).toBeNull(),
+  );
+  expect(button(/已选 2 · 排序/).getAttribute("aria-description")).toContain(
+    "当前可见 1",
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: /取消全选当前显示/ }));
+  fireEvent.click(button("快捷组合"));
+  expect(button(/管理已选 1 条，当前可见 0/)).toBeTruthy();
+  expect(button("关联工单 · 2")).toBeTruthy();
+});
+
+/** 自动引用与用户手动追加的链接存在同一控件内，重新核实时不能截断、重排或假定用户选择。 */
+it.each(["同内容", "变化", "移出", "失权"])(
+  "追问遇到%s刷新，保留手填行并在有权使用时才复制",
+  async (scenario) => {
+    const data = structuredClone(defaults);
+    data.prompts.push({
+      id: "question",
+      name: "核对任务进度",
+      body: "链接 {{禅道链接}}\n{{核对范围}}",
+      star: false,
+      category: "复核",
+    });
+    data.shortcutIds = ["question"];
+    const response = await openTicketWorkspace(data);
+    fireEvent.click(button("仅关联工单"));
+    const refresh = button("刷新任务和 Bug");
+    fireEvent.click(button("核对任务进度"));
+    fireEvent.click(button("引用当前工单"));
+    const field = screen.getByLabelText("任务链接") as HTMLTextAreaElement;
+    const manual = "https://manual.invalid/task-view-108.html";
+    const value = field.value + "\n" + manual;
+    expect(value).toContain("task-view-1.html");
+    fireEvent.change(field, { target: { value } });
+    fireEvent.change(screen.getByLabelText("核对范围"), {
+      target: { value: "我手填的范围" },
+    });
+    if (scenario === "变化") response.firstTitle = "新标题";
+    response.denied = scenario === "失权";
+    response.two = scenario !== "移出";
+    response.busy = true;
+    fireEvent.click(refresh);
+    const submit = button(/复制追问/);
+    expect(submit.matches(":disabled")).toBe(true);
+    expect(field.value).toBe(value);
+    await act(async () => response.run!());
+    if (scenario === "变化") {
+      expect(submit.matches(":disabled")).toBe(true);
+      expect(screen.getByRole("dialog").textContent).toContain("新标题");
+      fireEvent.click(button("确认最新信息，保留手填链接"));
+    }
+    if (scenario === "移出" || scenario === "失权") {
+      expectNoTicketContent();
+      expect(submit.matches(":disabled")).toBe(true);
+      fireEvent.click(button("刷新核实"));
+      expectNoTicketContent();
+      response.denied = false;
+      await act(async () => response.run!());
+      if (scenario === "移出") {
+        expectNoTicketContent();
+        fireEvent.click(button("移除失效引用，保留手填链接"));
+      }
+    }
+    const expected = scenario === "移出" ? manual : value;
+    expect(screen.getByLabelText("任务链接")).toHaveProperty("value", expected);
+    expect(screen.getByLabelText("核对范围")).toHaveProperty(
+      "value",
+      "我手填的范围",
+    );
+    fireEvent.click(submit);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain(expected);
+    if (scenario === "移出")
+      expect(writeText.mock.calls[0][0]).not.toContain("task-view-1.html");
+  },
+  15000,
+);
+
+it("单条场景仅关联时合并备注冲突与未转入变量，取消后同内容刷新仍可确认", async () => {
+  const data = structuredClone(defaults);
+  data.prompts.find((p) => p.id === "develop")!.body += "\n对象 {{场景特有}}";
+  const response = await openTicketWorkspace(data);
+  fireEvent.click(button(/已选 1 · 排序/));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "面板原说明" },
+  });
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.click(button("关联工单 · 1"));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "工作台原说明" },
+  });
+  fireEvent.click(button("我的禅道"));
+  const refresh = button("刷新");
+  const row = screen.getByRole("row", { name: /任务 #1 / });
+  fireEvent.click(within(row).getByRole("button", { name: /选择使用场景/ }));
+  const field = await screen.findByLabelText("场景特有");
+  fireEvent.change(field, { target: { value: "单条场景输入" } });
+  expect(screen.getByLabelText("本条补充说明")).toHaveProperty(
+    "value",
+    "面板原说明",
+  );
+  fireEvent.click(button("仅关联工单"));
+  const risk = screen.getByRole("dialog");
+  expect(risk.textContent).toMatch(/场景特有.*本次所选的说明替换工作台/s);
+  fireEvent.click(button("取消"));
+  expect(field).toHaveProperty("value", "单条场景输入");
+  expect(screen.getByLabelText("本条补充说明")).toHaveProperty(
+    "value",
+    "面板原说明",
+  );
+  fireEvent.click(button("仅关联工单"));
+  response.busy = true;
+  fireEvent.click(refresh);
+  await act(async () => response.run!());
+  fireEvent.click(button("确认关联"));
+  await screen.findByRole("button", { name: "关联工单 · 1" });
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    "面板原说明",
+  );
+  expect(document.querySelector(".preview-text")?.textContent).not.toMatch(
+    /工作台原说明|单条场景输入/,
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+}, 15000);
+
+it("只有面板有说明时，草稿保存与恢复范围有区别，出厂重置取消不清空面板", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(button(/已选 1 · 排序/));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "仅面板的记录" },
+  });
+  fireEvent.change(screen.getByLabelText("本批补充说明"), {
+    target: { value: "不持久化的记录" },
+  });
+  fireEvent.click(button("快捷组合"));
+  fireEvent.click(button(/草稿 · /));
+  expect(screen.getByRole("dialog").textContent).toMatch(
+    /禅道面板.*单项说明、本批补充说明.*不随草稿保存/,
+  );
+  fireEvent.click(button("关闭"));
+  fireEvent.click(button(/^设置/));
+  fireEvent.click(button("数据"));
+  fireEvent.click(button("恢复默认设置"));
+  expect(screen.getByRole("dialog").textContent).not.toContain("本批补充说明");
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("恢复出厂设置"));
+  expect(screen.getByRole("dialog").textContent).toMatch(
+    /禅道面板.*单项说明、本批补充说明.*不会写入备份/,
+  );
+  fireEvent.click(button("取消"));
+  fireEvent.click(button("返回"));
+  fireEvent.click(button("我的禅道"));
+  expect(screen.getByDisplayValue("仅面板的记录")).toBeTruthy();
+  expect(screen.getByDisplayValue("不持久化的记录")).toBeTruthy();
+  expect(
+    ipc.mock.calls.filter(
+      ([cmd]) => cmd === "reset_library" || cmd === "save_library",
+    ),
+  ).toHaveLength(0);
+});
+
+it("面板备注保护只拦截退出，关闭到托盘与空白说明不触发确认", async () => {
+  const listen = vi
+    .fn<windowApi.Window["onCloseRequested"]>()
+    .mockResolvedValue(vi.fn());
+  const original = vi
+    .mocked(windowApi.getCurrentWindow)
+    .getMockImplementation();
+  vi.mocked(windowApi.getCurrentWindow).mockReturnValue({
+    onCloseRequested: listen,
+  } as unknown as windowApi.Window);
+  try {
+    await openTicketWorkspace();
+    let hidden = false;
+    const previous = ipc.getMockImplementation()!;
+    ipc.mockImplementation(async (cmd, args) =>
+      cmd === "desktop_close" ? hidden : previous(cmd, args),
+    );
+    const request = async () => {
+      const event = new windowApi.CloseRequestedEvent({
+        event: "tauri://close-requested",
+        id: 1,
+        payload: null,
+      });
+      await act(async () => {
+        await listen.mock.calls[0][0](event);
+      });
+      return event.isPreventDefault();
+    };
+    fireEvent.click(button(/已选 1 · 排序/));
+    const field = screen.getByLabelText("本批补充说明");
+    fireEvent.change(field, { target: { value: "  \n " } });
+    expect(await request()).toBe(false);
+    fireEvent.change(field, { target: { value: "本批有效说明" } });
+    hidden = true;
+    expect(await request()).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    hidden = false;
+    expect(await request()).toBe(true);
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "禅道面板的本批补充说明",
+    );
+    fireEvent.click(button("取消关闭"));
+    expect(screen.getByDisplayValue("本批有效说明")).toBeTruthy();
+  } finally {
+    if (original)
+      vi.mocked(windowApi.getCurrentWindow).mockImplementation(original);
+    else vi.mocked(windowApi.getCurrentWindow).mockReset();
+  }
+});
+
+/** 连删到空，首、中、末不一定按栈顺序恢复，不能按删除瞬间的数组下标重放。 */
+it.each(["abc", "bca", "cba"])(
+  "管理窗内连删三条后按 %s 撤销，保持最初顺序和正确写入次数",
+  async (order) => {
+    const combos = ["a", "b", "c"].map((id) => ({
+      ...defaults.combos[0],
+      id,
+      name: "组合" + id,
+    }));
+    localStorage.setItem(
+      "agent-tips.library.v1",
+      JSON.stringify({
+        revision: 1,
+        content: JSON.stringify({ ...defaults, combos }),
+      }),
+    );
+    start();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "管理常用组合" }),
+    );
+    const manager = within(
+      screen.getByRole("dialog", { name: "管理常用组合" }),
+    );
+    for (const { name } of combos) {
+      fireEvent.click(
+        manager.getByRole("button", { name: "删除组合 · " + name }),
+      );
+      // 限定当前目标的确认层，同时验证标题没有使用上一次删除的名称。
+      const confirmation = within(
+        screen.getByRole("dialog", { name: "删除「" + name + "」？" }),
+      );
+      fireEvent.click(confirmation.getByRole("button", { name: "删除" }));
+      await manager.findByRole("button", {
+        name: "撤销 · 已删除组合「" + name + "」",
+      });
+    }
+    expect((await loadLibrary()).data.combos).toEqual([]);
+    for (const id of order) {
+      fireEvent.click(
+        manager.getByRole("button", {
+          name: "撤销 · 已删除组合「组合" + id + "」",
+        }),
+      );
+      await manager.findByRole("button", { name: "组合" + id });
+    }
+    const saved = await loadLibrary();
+    expect(saved.revision).toBe(7);
+    expect(saved.data.combos).toEqual(combos);
+  },
+);
+it("管理窗撤销失败后在当前行重试，不关闭管理窗口或重复写库", async () => {
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: "管理常用组合" }));
+  const manager = within(screen.getByRole("dialog", { name: "管理常用组合" }));
+  fireEvent.click(manager.getByRole("button", { name: /删除组合/ }));
+  fireEvent.click(button("删除"));
+  const undo = await manager.findByRole("button", { name: /撤销/ });
+  const revision = (await loadLibrary()).revision;
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+  try {
+    fireEvent.click(undo);
+    expect((await manager.findByRole("alert")).textContent).toContain(
+      "恢复失败",
+    );
+    expect((await loadLibrary()).revision).toBe(revision);
+    fireEvent.click(undo);
+    await manager.findByRole("button", { name: "提交前检查" });
+    expect((await loadLibrary()).revision).toBe(revision + 1);
+    expect(manager.queryByRole("alert")).toBeNull();
+  } finally {
+    write.mockRestore();
+  }
+});
+it.each(["直接更新", "另存", "只改收藏", "停用"])(
+  "阶段提示词引用区分当前和历史，%s 不改变阶段绑定",
+  async (action) => {
+    const data = structuredClone(defaults);
+    const stage = data.organization.stages.find((s) => s.promptId === "quick")!;
+    const other = data.organization.flows.find((f) => f.id !== stage.flowId)!;
+    if (action === "停用") stage.enabled = false;
+    data.organization.stages.push(
+      { ...stage, id: "another", name: "共用步骤", flowId: other.id },
+      { ...stage, id: "removed", name: "已移除步骤", deleted: true },
+    );
+    localStorage.setItem(
+      "agent-tips.library.v1",
+      JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
+    );
+    start();
+    fireEvent.click(await screen.findByRole("button", { name: "提示词库" }));
+    await chooseAction("临时小需求与小问题的更多操作", "编辑");
+    const edit = within(screen.getByRole("dialog", { name: "编辑提示词" }));
+    const impact = edit.getByRole("status").textContent;
+    expect(impact).toContain(
+      (action === "停用" ? "未启用阶段" : "流程阶段") + " · 通用 → 小改动",
+    );
+    expect(impact).toContain(other.name + " → 共用步骤");
+    expect(impact).toContain("未启用阶段 · 通用 → 已移除步骤");
+    if (action === "只改收藏") fireEvent.click(edit.getByLabelText("收藏"));
+    else
+      fireEvent.change(edit.getByLabelText("提示词正文"), {
+        target: { value: "更新后的阶段正文" },
+      });
+    fireEvent.click(edit.getByRole("button", { name: "保存提示词" }));
+    if (action === "直接更新" || action === "另存") {
+      const choice = within(
+        screen.getByRole("dialog", { name: "提示词被引用，如何保存？" }),
+      );
+      expect(choice.getByText(/共用步骤/).textContent).not.toContain(
+        "已移除步骤",
+      );
+      fireEvent.click(choice.getByRole("button", { name: "取消" }));
+      expect((await loadLibrary()).revision).toBe(1);
+      fireEvent.click(edit.getByRole("button", { name: "保存提示词" }));
+      fireEvent.click(
+        button(action === "另存" ? "另存为新提示词" : "保存并更新引用"),
+      );
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const saved = (await loadLibrary()).data;
+    expect(saved.organization.stages).toEqual(data.organization.stages);
+    const original = saved.prompts.find((p) => p.id === "quick")!;
+    expect(original.body).toBe(
+      ["直接更新", "停用"].includes(action)
+        ? "更新后的阶段正文"
+        : data.prompts.find((p) => p.id === "quick")!.body,
+    );
+    expect(original.star).toBe(action === "只改收藏");
+    if (action === "另存")
+      expect(
+        saved.prompts.find((p) => p.body === "更新后的阶段正文")?.id,
+      ).not.toBe("quick");
+  },
+);
+
+/** 本地模板被删除后留下的独立快照和在线导入采用相同的数据结构，读名不能由是否存在快照推断来源。 */
+it("带本地快照的同名历史明确区分版本，按模板恢复不冒充在线来源", async () => {
+  const snapshot = {
+    ...defaults.prompts[0],
+    id: "local-snapshot",
+    name: "存档的本地模板",
+  };
+  const history = ["一", "二"].map((text, i) => ({
+    id: "history-" + i,
+    time: 10,
+    name: "同名任务",
+    text,
+    draft: {
+      ids: [snapshot.id],
+      snapshots: [snapshot],
+      values: { 补充需求: "历史输入" + text },
+    },
+  }));
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify({ ...defaults, remember: true, history }),
+    }),
+  );
+  start();
+  fireEvent.change(await screen.findByLabelText("任务说明"), {
+    target: { value: "当前工作" },
+  });
+  fireEvent.click(button("复制历史"));
+  const edit = button(/^继续编辑 · 按模板重新生成 · 同名任务.*第 2 条/);
+  expect(edit.getAttribute("aria-label")).toContain("历史快照");
+  fireEvent.click(edit);
+  const dialog = screen.getByRole("dialog", { name: "载入历史任务？" });
+  expect(dialog.textContent).not.toContain("在线");
+  expect(dialog.textContent).toContain("历史快照");
+  fireEvent.click(within(dialog).getByRole("button", { name: "载入" }));
+  const notes = await screen.findByLabelText("任务说明");
+  expect(notes).toHaveProperty("value", "历史输入二");
+  expect(document.activeElement).toBe(notes);
+});
+
+it("上一版复制后写历史失败且已改文，保留新输入并准确反馈，不重放任何写入", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  let rejectSave!: (err: string) => void;
+  const saving = new Promise<number>((_, reject) => (rejectSave = reject));
+  ipc.mockImplementation(async (cmd) => {
+    if (cmd === "load_library")
+      return {
+        revision: 1,
+        content: JSON.stringify({ ...defaults, remember: true }),
+      };
+    if (cmd === "save_library") return saving;
+    throw "测试未提供该功能";
+  });
+  start();
+  const notes = await screen.findByLabelText("任务说明");
+  fireEvent.change(notes, { target: { value: "已经复制的旧版" } });
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  await waitFor(() =>
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "save_library")).toBe(true),
+  );
+  fireEvent.change(notes, { target: { value: "待处理的新版本" } });
+  await act(async () => rejectSave("磁盘已满"));
+  expect(document.querySelector(".copy-foot")?.textContent).toContain(
+    "上一版已复制，未记入历史",
+  );
+  expect(document.querySelector(".copy-foot")?.textContent).toContain(
+    "磁盘已满",
+  );
+  expect(screen.queryByRole("button", { name: "补记历史" })).toBeNull();
+  expect(notes).toHaveProperty("value", "待处理的新版本");
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText.mock.calls[0][0]).toContain("已经复制的旧版");
+  expect(ipc.mock.calls.filter(([cmd]) => cmd === "save_library")).toHaveLength(
+    1,
+  );
+});
+
+/** 来源可能重用修订号。待确认操作要核实整套声明与有序依赖，也不能因为相同数据刷新吞掉试填。 */
+it.each(["成员交换", "取消勾选的依赖变化", "原样刷新"])(
+  "在线组合确认期间%s，只有对应版本能带入工作台",
+  async (change) => {
+    const db = mockOnlineWorkspace();
+    const next = structuredClone(onlineExample);
+    const combo = next.combinations[0];
+    await openOnlineRow(combo.name);
+    let release!: (catalog: typeof next) => void;
+    db.refresh = new Promise<typeof next>((resolve) => (release = resolve));
+    fireEvent.click(button("刷新当前来源"));
+    await waitFor(() =>
+      expect(
+        ipc.mock.calls.filter(([name]) => name === "online_refresh"),
+      ).toHaveLength(2),
+    );
+    fireEvent.click(
+      within(screen.getByRole("tabpanel", { name: "在线提示词库" })).getByText(
+        combo.name,
+      ),
+    );
+    fireEvent.change(screen.getByLabelText("检查范围"), {
+      target: { value: "确认时的填写" },
+    });
+    fireEvent.click(screen.getAllByRole("checkbox")[2]);
+    fireEvent.click(button("使用所选"));
+    expect(button("确认使用")).toBeTruthy();
+    if (change === "成员交换") combo.ids.reverse();
+    if (change === "取消勾选的依赖变化") next.prompts[1].body += "\n新增要求";
+    await act(async () => release(next));
+    if (change === "原样刷新") {
+      fireEvent.click(button("确认使用"));
+      expect(screen.getByLabelText("检查范围")).toHaveProperty(
+        "value",
+        "确认时的填写",
+      );
+      expect(screen.getByText("已选 1")).toBeTruthy();
+      expect(
+        document.querySelector(".preview-text")?.textContent,
+      ).not.toContain(next.prompts[1].body);
+    } else {
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "确认使用" })).toBeNull(),
+      );
+      expect(button("查看新版")).toBeTruthy();
+      expect(screen.getByLabelText("检查范围")).toHaveProperty(
+        "value",
+        "确认时的填写",
+      );
+      expect(screen.getAllByRole("checkbox")[2]).toHaveProperty(
+        "checked",
+        false,
+      );
+      expect(button("使用所选")).toHaveProperty("disabled", true);
+    }
+    expect(db.revision).toBe(0);
+    expect(writeText).not.toHaveBeenCalled();
+  },
+  15000,
+);
+
+it("同名模板从本地列表和统一搜索进入时，按钮按操作与对象区分，筛选后不串项", async () => {
+  const prompts = defaults.prompts.map((p, i) =>
+    i < 2
+      ? {
+          ...p,
+          name: "同名复核",
+          star: false,
+          body: i === 0 ? "第一套范围" : "另一套范围",
+        }
+      : p,
+  );
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify({ ...defaults, prompts }),
+    }),
+  );
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: "提示词库" }));
+  fireEvent.change(screen.getByPlaceholderText("搜索提示词名称、分类或正文"), {
+    target: { value: "同名复核" },
+  });
+  for (const i of [1, 2]) {
+    const name = "同名复核 · 第 " + i + " 项";
+    expect(button("排序 " + name)).toBeTruthy();
+    expect(button("编辑提示词 · " + name)).toBeTruthy();
+    expect(button("复制原文 · " + name + "，保留变量占位符")).toBeTruthy();
+    expect(button(name + "的更多操作")).toBeTruthy();
+  }
+  doubleShiftSearch(window);
+  const input = screen.getByPlaceholderText(
+    "搜索提示词、组合或快捷追问，支持多个关键词",
+  );
+  fireEvent.change(input, { target: { value: "同名复核" } });
+  expect(button("追加 · 同名复核 · 第 2 项")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "另一套范围" } });
+  fireEvent.click(button("复制「同名复核」"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("另一套范围"));
+  expect((await loadLibrary()).data.history[0].sourceId).toBe(prompts[1].id);
+}, 15000);
+
+it("片段最近明确历史和排序范围，主项和片段候选都能核对相隔较远的两处正文", async () => {
+  const library = structuredClone(defaults);
+  library.prompts[1].body = "确认交割" + "中间步骤".repeat(100) + "归集结算";
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(library) }),
+  );
+  start();
+  const find = await screen.findByPlaceholderText("搜索片段名称、分类或正文");
+  expect(button("最近").getAttribute("aria-description")).toMatch(
+    /复制历史.*收藏/,
+  );
+  fireEvent.change(find, { target: { value: "结算 交割" } });
+  expect(document.querySelector(".fragment-row")?.textContent).toMatch(
+    /交割.*结算/,
+  );
+  fireEvent.click(button("通用需求开发"));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.change(within(dialog).getByRole("textbox"), {
+    target: { value: "交割 结算" },
+  });
+  expect(dialog.querySelector(".pick-list")?.textContent).toMatch(/交割.*结算/);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+it("工作台聚焦按钮时只识别本层复制键，重复、组词和未声明的组合不触发隐式点击", async () => {
+  start();
+  const note = await screen.findByLabelText("任务说明");
+  fireEvent.change(note, { target: { value: "键盘复制校验" } });
+  const save = button("保存为常用组合");
+  act(() => save.focus());
+  for (const extra of [
+    { shiftKey: true },
+    { altKey: true },
+    { ctrlKey: true, shiftKey: true },
+    { ctrlKey: true, altKey: true },
+    { metaKey: true, ctrlKey: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { repeat: true },
+  ]) {
+    // jsdom 不执行隐式点击，所以同时检查 preventDefault，并在真实视口用 Shift+Enter 复验。
+    expect(fireEvent.keyDown(save, { key: "Enter", ...extra })).toBe(false);
+  }
+  expect(writeText).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(fireEvent.keyDown(note, { key: "Enter", shiftKey: true })).toBe(true);
+  expect(fireEvent.keyDown(note, { key: "Enter", repeat: true })).toBe(true);
+  expect(fireEvent.keyDown(save, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(save, { key: "Enter", ctrlKey: true })).toBe(false);
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("键盘复制校验"),
+    ),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("组合追加或整组替换在确认前若收到新的填写，旧选择不能自动继续", async () => {
+  start();
+  const note = await screen.findByLabelText("任务说明");
+  fireEvent.change(note, { target: { value: "第一次填写" } });
+  await chooseAction("提交前检查的更多操作", "追加到当前组合 · 1 项");
+  // 模拟打开确认前就已经在途的更新，不能在旧提示下悄悄改变选择或覆盖新值。
+  fireEvent.change(note, { target: { value: "后到的说明" } });
+  fireEvent.click(button("只追加兼容约束"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("已选 0")).toBeTruthy();
+  expect(note).toHaveProperty("value", "后到的说明");
+  fireEvent.click(button("范围控制与代码复用 规范"));
+  fireEvent.click(button("提交前检查"));
+  fireEvent.change(note, { target: { value: "再次修改后的说明" } });
+  fireEvent.click(button("使用此组合"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText("任务说明")).toHaveProperty(
+    "value",
+    "再次修改后的说明",
+  );
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    "再次修改后的说明",
+  );
+});
+
+it("空白草稿从搜索或侧栏追加整组时提前说明首项将成为主项", async () => {
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: "新建草稿" }));
+  fireEvent.change(screen.getByLabelText("任务说明"), {
+    target: { value: "暂存本地备注" },
+  });
+  fireEvent.keyDown(button("提交前检查的更多操作"), { key: "Enter" });
+  const menuItem = await screen.findByRole("menuitem", {
+    name: /首项.*主提示词/,
+  });
+  expect(menuItem.textContent).toContain("2 项");
+  fireEvent.keyDown(menuItem, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  doubleShiftSearch(window);
+  const input = screen.getByRole("textbox", {
+    name: "搜索提示词、组合或快捷追问，支持多个关键词",
+  });
+  fireEvent.change(input, { target: { value: "提交前检查" } });
+  const row = within(screen.getByRole("group", { name: "提交前检查" }));
+  const append = row.getByRole("button", { name: /追加 2 项/ });
+  expect(append.getAttribute("aria-description")).toMatch(/首项.*主提示词/);
+  expect(screen.getByRole("status").textContent).toMatch(/首项.*主提示词/);
+  fireEvent.keyDown(append, { key: "Enter", shiftKey: true });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: "本次引用说明" })).toHaveProperty(
+    "checked",
+    false,
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "本次引用说明" }));
+  expect(screen.getByLabelText("任务说明")).toHaveProperty(
+    "value",
+    "暂存本地备注",
+  );
+});
+
+it("组合副本在名称上限按完整字符截短，不产生无法写入本地库的半个字符", async () => {
+  const name = "同".repeat(75) + "🧪" + "复核";
+  const stored = structuredClone(defaults);
+  stored.combos[0].name = name;
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(stored) }),
+  );
+  start();
+  await screen.findByLabelText("任务说明");
+  await chooseAction(name + "的更多操作", "创建组合副本");
+  const copy = screen.getByLabelText<HTMLInputElement>("组合名称");
+  expect(copy.value).toBe("同".repeat(75) + "（副本）");
+  fireEvent.click(button("保存"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(
+    (await loadLibrary()).data.combos.some((c) => c.name === copy.value),
+  ).toBe(true);
+});
+
+it("工作台候选只会将同源快照原位换版时，鼠标和回车都在确认前说明不会新增片段", async () => {
+  const temp = snapshot(parseCatalog(onlineExample).prompts[1], "official");
+  const local = { ...temp, id: "local-revise", body: "本地修改稿", star: true };
+  const initial = structuredClone(defaults);
+  initial.prompts.push(local);
+  initial.workspaceDrafts = [
+    {
+      id: crypto.randomUUID(),
+      name: "换版前",
+      updatedAt: 42,
+      imported: {},
+      snapshots: [temp],
+      ids: [temp.id],
+      mode: "all",
+      include: false,
+      notesOn: true,
+      lastFlow: "通用",
+      values: {},
+    },
+  ];
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(initial) }),
+  );
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button(/草稿 · 当前草稿/));
+  fireEvent.click(button(/^换版前/));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const input = await screen.findByRole("textbox", {
+    name: "搜索片段名称、分类或正文",
+  });
+  act(() => input.focus());
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value: local.name } });
+  const row = within(screen.getByRole("group", { name: "待选片段" })).getByRole(
+    "button",
+    { name: local.name + " " + local.category },
+  );
+  expect(row.getAttribute("aria-description")).toMatch(/改用本地版本/);
+  expect(
+    document.querySelector(".fragment-toolbar [role=status]")?.textContent,
+  ).toContain("回车改用本地版本");
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(button("取消"));
+  expect(document.querySelector(".preview-text")?.textContent).not.toContain(
+    local.body,
+  );
+  fireEvent.click(row);
+  fireEvent.click(button("使用本地版本"));
+  expect(screen.getByText("已选 0")).toBeTruthy();
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    local.body,
+  );
+});
+
+// 失败重试要与成功写剪贴板分开。每个入口都用真实页面触发，仅存储与剪贴板采用隔离替身。
+it.each(["本地库", "在线试填", "完整预览", "历史详情"] as const)(
+  "%s 的历史保存失败在操作层可见，再失败保留入口，成功只补历史",
+  async (layer) => {
+    const history = [
+      { name: "曾复制", id: crypto.randomUUID(), time: 1, text: "历史原文" },
+    ];
+    const db = mockOnlineWorkspace(onlineExample, {
+      ...defaults,
+      remember: true,
+      history,
+    });
+    db.failSave = true;
+    if (layer === "在线试填") {
+      const name = onlineExample.combinations[0].name;
+      await openOnlineRow(name);
+      fireEvent.click(
+        within(
+          screen.getByRole("tabpanel", { name: "在线提示词库" }),
+        ).getByText(name),
+      );
+      fireEvent.change(screen.getByLabelText("检查范围"), {
+        target: { value: "保持试填" },
+      });
+      fireEvent.click(button("复制结果"));
+    } else {
+      start();
+      await screen.findByLabelText("任务说明");
+      if (layer === "本地库") {
+        fireEvent.click(button("提示词库"));
+        fireEvent.click(button(/^复制原文 · 通用需求开发/));
+      } else if (layer === "历史详情") {
+        fireEvent.click(button("复制历史"));
+        fireEvent.click(button(/^查看历史原文 · 曾复制/));
+        fireEvent.click(button("复制"));
+      } else {
+        fireEvent.click(button("展开预览"));
+        fireEvent.click(
+          within(screen.getByRole("dialog")).getByRole("button", {
+            name: "复制提示词",
+          }),
+        );
+      }
+    }
+    const view =
+      layer === "本地库"
+        ? screen.getByRole("main")
+        : screen.getByRole("dialog");
+    const status = within(view);
+    const retry = await status.findByRole("button", { name: "补记历史" });
+    expect(status.getByText(/已复制，未记入历史/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "补记历史" })).toHaveLength(1);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const count = () =>
+      ipc.mock.calls.filter(([cmd]) => cmd === "save_library").length;
+    expect(count()).toBe(1);
+    // 补记时可能遇到新的本机写入问题，更新当前原因，不能在按钮上方再盖一层错误。
+    expect(toast.getToasts()).not.toContainEqual(
+      expect.objectContaining({
+        title: expect.stringContaining("历史保存失败"),
+      }),
+    );
+    db.failSave = "存储空间仍不足";
+    fireEvent.click(retry);
+    await waitFor(() => expect(count()).toBe(2));
+    await waitFor(() => expect(retry).toHaveProperty("disabled", false));
+    expect(db.revision).toBe(0);
+    expect(status.getByText(/未记入历史。存储空间仍不足/)).toBeTruthy();
+    expect(toast.getToasts()).not.toContainEqual(
+      expect.objectContaining({
+        title: expect.stringContaining("存储空间仍不足"),
+      }),
+    );
+    db.failSave = false;
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(status.queryByRole("button", { name: "补记历史" })).toBeNull(),
+    );
+    expect(count()).toBe(3);
+    expect(db.revision).toBe(1);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect((await loadLibrary()).data.history[0].text).toBe(
+      writeText.mock.calls[0][0],
+    );
+    if (layer === "在线试填")
+      expect(screen.getByLabelText("检查范围")).toHaveProperty(
+        "value",
+        "保持试填",
+      );
+  },
+  15000,
+);
+
+it.each(["修改", "退出"])(
+  "在线试填历史保存失败，%s时撤下过期的补记入口且不重放剪贴板",
+  async (action) => {
+    const combo = onlineExample.combinations[0];
+    const db = mockOnlineWorkspace();
+    db.failSave = true;
+    await openOnlineRow(combo.name);
+    fireEvent.click(
+      within(screen.getByRole("tabpanel", { name: "在线提示词库" })).getByText(
+        combo.name,
+      ),
+    );
+    const field = screen.getByLabelText("检查范围");
+    fireEvent.change(field, { target: { value: "应该只复制一次" } });
+    fireEvent.click(button("复制结果"));
+    await screen.findByRole("button", { name: "补记历史" });
+    // 先让外层保存、错误提示及视图通知结束，再单独触发详情自己的输入事件。
+    await act(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+    if (action === "修改")
+      fireEvent.change(field, { target: { value: "继续本次试填" } });
+    else
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "关闭",
+        }),
+      );
+    expect(screen.queryByRole("button", { name: "补记历史" })).toBeNull();
+    if (action === "修改")
+      expect(field).toHaveProperty("value", "继续本次试填");
+    else expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText(/已复制，未记入历史/)).toBeTruthy();
+    expect(
+      ipc.mock.calls.filter(([cmd]) => cmd === "save_library"),
+    ).toHaveLength(1);
+    expect(writeText).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("禅道快捷面板只响应独立 Esc，先清搜索再收起并回到触发点", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(button("快捷组合"));
+  const opener = button(/任务待处理 2/);
+  act(() => opener.focus());
+  fireEvent.click(opener);
+  const field = await screen.findByPlaceholderText("搜索编号或标题");
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  for (const patch of [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { ctrlKey: true },
+    { shiftKey: true },
+    { altKey: true },
+    { metaKey: true },
+  ]) {
+    fireEvent.keyDown(field, { key: "Escape", ...patch });
+    expect(screen.getByRole("dialog", { name: "禅道快捷选择" })).toBeTruthy();
+  }
+  fireEvent.change(field, { target: { value: "#1" } });
+  fireEvent.keyDown(field, { key: "Escape", ctrlKey: true });
+  expect(field).toHaveProperty("value", "#1");
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(field).toHaveProperty("value", "");
+  expect(screen.getByRole("dialog", { name: "禅道快捷选择" })).toBeTruthy();
+  fireEvent.keyDown(field, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // 标题分段展开后让位给关闭按钮，收起时恢复同一业务入口，旧 DOM 节点已经被卸载。
+  expect(opener.isConnected).toBe(false);
+  await waitFor(() =>
+    expect(document.activeElement).toBe(button(/任务待处理 2/)),
+  );
+  expect(button(/管理已选 1 条/)).toBeTruthy();
+});
+
+it("工单编号可辨认，精确项不改变倒序和前缀匹配，不取未加载页，不影响另一类同号工单", async () => {
+  const initial = {
+    ...defaults,
+    remember: false,
+    integration: { ...config, enabled: true, remember: true },
+  };
+  mockOnlineWorkspace(onlineExample, initial);
+  const previous = ipc.getMockImplementation()!;
+  const row = (id: number, kind = "task") => ({
+    id,
+    title: id === 9 ? "标题内12" : "示例工单",
+    status: "doing",
+    priority: "1",
+    project: "示例",
+    execution: "",
+    product: "",
+    deadline: "",
+    link: config.server + "/" + kind + "-view-" + id + ".html",
+  });
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd === "zen_login")
+      return {
+        generation: 1,
+        name: "示例",
+        account: "demo",
+        server: config.server,
+      };
+    if (cmd === "zen_list")
+      return {
+        tasks: [12, 120, 123, 312, 9].map((id) => row(id)),
+        bugs: [row(12, "bug")],
+        task_total: 25,
+        bug_total: 1,
+      };
+    return previous(cmd, args);
+  });
+  start();
+  await screen.findByLabelText("任务说明");
+  fireEvent.click(button("我的禅道"));
+  await screen.findByLabelText("选择 #12 · 任务");
+  const field = screen.getByPlaceholderText("搜索编号或标题");
+  const check = async (value: string, expected: number[], target?: number) => {
+    fireEvent.change(field, { target: { value } });
+    await waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll<HTMLElement>(".ticket"), (r) =>
+          Number(r.dataset.issue),
+        ),
+      ).toEqual(expected),
+    );
+    const marks = document.querySelectorAll(".ticket mark");
+    expect(Array.from(marks, (m) => m.textContent)).toEqual(
+      target ? ["#" + target] : [],
+    );
+    if (target)
+      expect(
+        screen
+          .getByRole("row", {
+            name: new RegExp("#" + target + " · 编号完全匹配"),
+          })
+          .contains(marks[0]),
+      ).toBe(true);
+  };
+  await check("  12 ", [312, 123, 120, 12, 9], 12);
+  expect(screen.queryByText(/已选 1 · 排序/)).toBeNull();
+  fireEvent.click(screen.getByLabelText("选择 #9 · 任务"));
+  await check("#12", [123, 120, 12], 12);
+  const all = screen.getByLabelText("全选当前显示 (3)");
+  fireEvent.click(all);
+  expect(button(/已选 4 · 排序/)).toBeTruthy();
+  for (const id of [12, 120, 123])
+    expect(screen.getByLabelText("选择 #" + id + " · 任务")).toHaveProperty(
+      "checked",
+      true,
+    );
+  await check("#120", [120], 120);
+  await check("标题内12", [9]);
+  expect(screen.getByLabelText("选择 #9 · 任务")).toHaveProperty(
+    "checked",
+    true,
+  );
+  await check("#999", []);
+  fireEvent.click(button("Bug · 1"));
+  await check("#12", [12], 12);
+  expect(screen.getByLabelText("选择 #12 · Bug")).toHaveProperty(
+    "checked",
+    false,
+  );
+  expect(ipc.mock.calls.filter(([cmd]) => cmd === "zen_list")).toHaveLength(1);
+}, 15000);
+
+it("工作台内连续选片段由候选和已选区即时反馈，成功气泡不穿过下一项", async () => {
+  start();
+  const input = await screen.findByPlaceholderText("搜索片段名称、分类或正文");
+  act(() => input.focus());
+  const success = vi.spyOn(toast, "success");
+  try {
+    const previous = document
+      .querySelector(".fragment-row.active")
+      ?.getAttribute("data-row-id");
+    fireEvent.keyDown(input, { key: "Enter" });
+    const next = document.querySelector<HTMLButtonElement>(
+      ".fragment-row.active .option",
+    )!;
+    expect(next.closest(".fragment-row")?.getAttribute("data-row-id")).not.toBe(
+      previous,
+    );
+    fireEvent.click(next, { detail: 1 });
+    expect(screen.getByText("已选 2")).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    expect(
+      document.querySelector(".fragment-toolbar [role=status]")?.textContent,
+    ).toContain("回车添加片段");
+    expect(success).not.toHaveBeenCalled();
+  } finally {
+    success.mockRestore();
+  }
+});
+
+it("备份改名暂离数据页仍保留，继续编辑回原字段，明确取消和放弃都不写入磁盘", async () => {
+  mockOnlineWorkspace();
+  const execute = ipc.getMockImplementation()!;
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd === "backup_list")
+      return [
+        {
+          id: "before",
+          name: "核对副本",
+          kind: "auto",
+          protected: false,
+          valid: true,
+          bytes: 256,
+          createdAt: 1750000000000,
+        },
+      ];
+    return execute(cmd, args);
+  });
+  start();
+  await screen.findByLabelText("任务说明");
+  fireEvent.click(button("设置"));
+  fireEvent.click(button("数据"));
+  const edit = async () => {
+    const name = await screen.findByRole("button", {
+      name: "修改名称 · 核对副本",
+    });
+    act(() => name.focus());
+    fireEvent.click(name);
+    const field = screen.getByLabelText("备份名称");
+    fireEvent.change(field, { target: { value: "只在本次设置中保留" } });
+    expect(pendingEditors()).toContain("备份名称");
+  };
+  await edit();
+  fireEvent.click(button("通用"));
+  expect(pendingEditors()).toContain("备份名称");
+  fireEvent.click(button("数据"));
+  const back = await screen.findByDisplayValue("只在本次设置中保留");
+  fireEvent.click(button("返回"));
+  expect(screen.getByRole("dialog").textContent).toContain("备份名称");
+  fireEvent.click(button("继续编辑"));
+  await waitFor(() => expect(document.activeElement).toBe(back));
+  fireEvent.keyDown(back, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(pendingEditors()).not.toContain("备份名称");
+  await edit();
+  fireEvent.click(button("返回"));
+  fireEvent.click(button("放弃并返回"));
+  await screen.findByLabelText("任务说明");
+  expect(pendingEditors()).not.toContain("备份名称");
+  expect(ipc.mock.calls.some(([cmd]) => cmd === "backup_rename")).toBe(false);
+});
+
+it.each(["使用场景", "单项说明"])(
+  "单条%s编辑中标题变化要在原位置核实，继续时保留本条说明",
+  async (action) => {
+    const response = await openTicketWorkspace();
+    const refresh = button("刷新");
+    const row = screen.getByRole("row", { name: /任务 #1 / });
+    if (action === "使用场景")
+      fireEvent.click(
+        within(row).getByRole("button", { name: /选择使用场景/ }),
+      );
+    else {
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "填写单项说明" }),
+      );
+    }
+    const field = await screen.findByLabelText("本条补充说明");
+    fireEvent.change(field, { target: { value: "独立校对说明" } });
+    response.firstTitle = "已修订的标题";
+    response.busy = true;
+    fireEvent.click(refresh);
+    await act(async () => response.run!());
+    const dialog = screen.getByRole("dialog");
+    const next = button(action === "使用场景" ? "复制本条" : "保存到已选");
+    expect(next.matches(":disabled")).toBe(true);
+    expect(dialog.textContent).toContain("已修订的标题");
+    expect(writeText).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "确认最新信息" }),
+    );
+    expect(field).toHaveProperty("value", "独立校对说明");
+    expect(dialog.textContent).not.toContain("样例条目 1");
+    expect(next.matches(":disabled")).toBe(false);
+    fireEvent.click(next);
+    if (action === "使用场景") {
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(writeText.mock.calls[0][0]).toContain("独立校对说明");
+    } else {
+      expect(screen.getByLabelText("任务 #1 单项说明")).toHaveProperty(
+        "value",
+        "独立校对说明",
+      );
+      expect(button("仅关联工单").matches(":disabled")).toBe(false);
+    }
+  },
+  15000,
+);
+
+it("批量预览遇到标题修订，可在当前预览逐项核实后复制，无须放弃手填字段", async () => {
+  const data = structuredClone(defaults);
+  data.prompts.find((p) => p.id === "develop")!.body += "\n对象 {{场景特有}}";
+  const response = await openTicketWorkspace(data);
+  const refresh = button("刷新");
+  fireEvent.click(button("独立预览"));
+  const field = await screen.findByLabelText("场景特有");
+  fireEvent.change(field, { target: { value: "核实中请保留" } });
+  response.firstTitle = "待核实的新标题";
+  response.busy = true;
+  fireEvent.click(refresh);
+  await act(async () => response.run!());
+  const submit = button(/复制预览 · 1 条/);
+  expect(submit.matches(":disabled")).toBe(true);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain(response.firstTitle);
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认最新信息" }));
+  expect(field).toHaveProperty("value", "核实中请保留");
+  expect(document.activeElement).toBe(field);
+  fireEvent.click(submit);
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0][0]).toContain("核实中请保留");
+  fireEvent.click(button("返回选择"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+}, 15000);
+
+it("追问引用多条时旧列表网络失败可原地刷新，移除一条只清该来源，其他手写行保持原样", async () => {
+  const data = structuredClone(defaults);
+  data.prompts.push({
+    id: "follow-many",
+    name: "多条追问",
+    body: "链接 {{禅道链接}}",
+    star: false,
+    category: "复核",
+  });
+  data.shortcutIds = ["follow-many"];
+  const response = await openTicketWorkspace(data);
+  fireEvent.click(screen.getByLabelText("选择 #2 · 任务"));
+  fireEvent.click(button("仅关联工单"));
+  const refresh = button("刷新任务和 Bug");
+  fireEvent.click(button("多条追问"));
+  fireEvent.click(button("引用当前工单"));
+  const links = screen.getByLabelText("任务链接") as HTMLTextAreaElement;
+  const [first, second] = links.value.split("\n");
+  expect(first).toContain("task-view-1.html");
+  expect(second).toContain("task-view-2.html");
+  const manual = "  [手动保留](https://manual.invalid/task-view-99.html)  ";
+  fireEvent.change(links, {
+    target: { value: [first, manual, second].join("\n") },
+  });
+  response.fail = true;
+  response.busy = true;
+  fireEvent.click(refresh);
+  await act(async () => response.run!());
+  expect(button(/复制追问/).matches(":disabled")).toBe(true);
+  response.fail = false;
+  response.two = false;
+  fireEvent.click(button("刷新核实"));
+  await act(async () => response.run!());
+  fireEvent.click(button("移除失效引用，保留手填链接"));
+  expect(screen.getByLabelText("任务链接")).toHaveProperty(
+    "value",
+    manual + "\n" + second,
+  );
+  expect(document.activeElement).toBe(screen.getByLabelText("任务链接"));
+  fireEvent.click(button(/复制追问/));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  const text = writeText.mock.calls[0][0];
+  expect(text).not.toContain(first);
+  expect(text).toContain(second);
+  expect(text).toContain("https://manual.invalid/task-view-99.html");
+}, 15000);
+
+it("快捷追问未引用时同内容刷新保留入口和说明，不允许提前带入", async () => {
+  const data = structuredClone(defaults);
+  data.prompts.push({
+    id: "before-quote",
+    name: "核实前填写",
+    body: "链接 {{禅道链接}}",
+    star: false,
+    category: "复核",
+  });
+  data.shortcutIds = ["before-quote"];
+  const response = await openTicketWorkspace(data);
+  fireEvent.click(button("仅关联工单"));
+  const refresh = button("刷新任务和 Bug");
+  fireEvent.click(button("核实前填写"));
+  const quote = button("引用当前工单");
+  const detail = screen.getByText(/可引用 · 任务/);
+  response.busy = true;
+  fireEvent.click(refresh);
+  expect(quote.isConnected && detail.isConnected).toBe(true);
+  expect(quote.matches(":disabled")).toBe(true);
+  fireEvent.click(quote);
+  expect(screen.getByLabelText("任务链接")).toHaveProperty("value", "");
+  await act(async () => response.run!());
+  expect(quote.matches(":disabled")).toBe(false);
+  fireEvent.click(quote);
+  expect(screen.getByLabelText("任务链接")).toHaveProperty(
+    "value",
+    expect.stringContaining("task-view-1.html"),
+  );
+}, 15000);
+
+// 归属重核和场景选择是两个动作。核实远端信息不应暗中切换模板或清掉正在填写的变量。
+it.each(["单条", "批量"])(
+  "%s场景遇到项目归属变化，保留打开时的场景和填写并核实新的合并范围",
+  async (mode) => {
+    const data = structuredClone(defaults);
+    data.prompts.push({
+      id: "separate",
+      name: "项目独立场景",
+      body: "场景正文 {{核实对象}}",
+      star: false,
+      category: "复核",
+    });
+    data.combos.push({
+      id: "local-project",
+      name: "项目专用",
+      ids: ["separate"],
+    });
+    data.integration.rules = [
+      {
+        enabled: true,
+        match: "示例",
+        name: "示例场景",
+        exact: true,
+        task: "local-project",
+        bug: "",
+        materials: [],
+      },
+    ];
+    const response = await openTicketWorkspace(data);
+    const refresh = button("刷新");
+    if (mode === "批量") {
+      fireEvent.click(screen.getByLabelText("选择 #2 · 任务"));
+      fireEvent.click(button("独立预览"));
+    } else {
+      const row = screen.getByRole("row", { name: /任务 #1 / });
+      fireEvent.click(
+        within(row).getByRole("button", { name: /选择使用场景/ }),
+      );
+    }
+    const field = await screen.findByLabelText("核实对象");
+    fireEvent.change(field, { target: { value: "应留在当前场景" } });
+    response.firstProject = "新的归属";
+    response.busy = true;
+    fireEvent.click(refresh);
+    await act(async () => response.run!());
+    const dialog = screen.getByRole("dialog");
+    const submit = button(mode === "批量" ? /复制预览 · 2 条/ : "复制本条");
+    expect(submit.matches(":disabled")).toBe(true);
+    expect(dialog.textContent).toContain("新的归属");
+    const review = within(dialog).getByRole("button", { name: "确认最新信息" });
+    fireEvent.click(refresh);
+    expect(review.isConnected && review.matches(":disabled")).toBe(true);
+    expect(field.isConnected).toBe(true);
+    await act(async () => response.run!());
+    expect(review.isConnected && !review.matches(":disabled")).toBe(true);
+    fireEvent.click(review);
+    expect(within(dialog).getByLabelText("核实对象")).toHaveProperty(
+      "value",
+      "应留在当前场景",
+    );
+    if (mode === "批量") {
+      expect(submit.matches(":disabled")).toBe(true);
+      // 核实合并范围前，单段和整组都不可绕过确认，每个按钮都有独立的禁用说明。
+      const blocks = within(dialog).getAllByRole("button", {
+        name: /^复制本段/,
+      });
+      expect(blocks.every((block) => block.matches(":disabled"))).toBe(true);
+      expect(
+        within(dialog).getAllByRole("note", {
+          name: /暂不可用，.*核实合并范围/,
+        }),
+      ).toHaveLength(blocks.length + 1);
+      const approval = within(dialog).getByRole("checkbox", {
+        name: /跨项目或多项匹配/,
+      });
+      act(() => approval.focus());
+      fireEvent.click(approval);
+      expect(approval.isConnected).toBe(true);
+      expect(approval.getAttribute("aria-checked")).toBe("true");
+      expect(document.activeElement).toBe(approval);
+    }
+    expect(submit.matches(":disabled")).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain("场景正文 应留在当前场景");
+  },
+  15000,
+);
+
+it.each(["工作台", "已选面板"])(
+  "%s缺页工单从原行继续加载，核实前不能复制旧链接，保留说明且只发一轮",
+  async (origin) => {
+    const reply = await openTicketWorkspace();
+    const attached = origin === "工作台";
+    if (attached) {
+      fireEvent.click(button("仅关联工单"));
+      fireEvent.click(button("关联工单 · 1"));
+    } else fireEvent.click(button(/已选 1 · 排序/));
+    const note = screen.getByLabelText("任务 #1 单项说明");
+    fireEvent.change(note, { target: { value: "当前用户说明" } });
+    const row = note.closest<HTMLElement>(".ticket-edit")!;
+    const previous = ipc.getMockImplementation()!;
+    const pages: number[] = [];
+    ipc.mockImplementation(async (cmd, args) => {
+      const res = await previous(cmd, args);
+      if (cmd !== "zen_list") return res;
+      const value = (args as { page: number }).page;
+      pages.push(value);
+      const list = res as { tasks: { id: number }[]; bugs: unknown[] };
+      return {
+        ...list,
+        tasks: list.tasks.filter((t) => t.id === (value === 1 ? 2 : 1)),
+        bugs: value === 1 ? list.bugs : [],
+      };
+    });
+    fireEvent.click(button(attached ? "刷新任务和 Bug" : "刷新"));
+    const more = await within(row).findByRole("button", {
+      name: /继续加载核实/,
+    });
+    const link = () =>
+      within(row).getByRole("button", { name: /复制工单链接/ });
+    expect(link().matches(":disabled")).toBe(true);
+    fireEvent.click(link());
+    expect(writeText).not.toHaveBeenCalled();
+    reply.busy = true;
+    fireEvent.click(more);
+    fireEvent.click(more);
+    expect(more.matches(":disabled")).toBe(true);
+    fireEvent.change(note, { target: { value: "加载中保留新说明" } });
+    await act(async () => reply.run!());
+    expect(pages).toEqual([1, 2]);
+    expect(note).toHaveProperty("value", "加载中保留新说明");
+    expect(more.isConnected).toBe(false);
+    expect(link().matches(":disabled")).toBe(false);
+  },
+  15000,
+);
+
+// 使用实际工作台和模拟登录。单纯更新时间不改变任务，撤权或手动切换引用后旧撤销失效。
+it.each(["同内容刷新", "撤权", "撤权后恢复"])(
+  "重复使用主提示词后%s，撤销须核实完整编辑上下文",
+  async (kind) => {
+    const reply = await openTicketWorkspace();
+    fireEvent.click(button("仅关联工单"));
+    fireEvent.click(button("范围控制与代码复用 规范"));
+    fireEvent.click(button("提示词库"));
+    fireEvent.click(button(/仅用这条，替换当前组.*通用需求开发/));
+    const notice = (await screen.findByText("已移除 1 个附加片段")).closest(
+      "li",
+    )!;
+    expect(screen.getByText("已选 0")).toBeTruthy();
+    reply.denied = kind !== "同内容刷新";
+    reply.busy = true;
+    const reload = async () => {
+      fireEvent.click(button("刷新任务和 Bug"));
+      await act(async () => reply.run!());
+    };
+    await reload();
+    if (reply.denied) expectNoTicketContent();
+    if (kind === "撤权后恢复") {
+      reply.denied = false;
+      await reload();
+      expect(button("关联工单 · 1")).toBeTruthy();
+    }
+    fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
+    expect(
+      screen.getByText(kind === "同内容刷新" ? "已选 1" : "已选 0"),
+    ).toBeTruthy();
+    if (reply.denied) expectNoTicketContent();
+  },
+  15000,
+);
+it("清空后切换引用再切回，旧撤销不能跨过本轮编辑恢复旧手填", async () => {
+  await openTicketWorkspace();
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.change(screen.getByLabelText("任务说明"), {
+    target: { value: "过时的说明" },
+  });
+  fireEvent.click(button("清空输入"));
+  fireEvent.click(button("清空"));
+  const notice = (await screen.findByText("已清空输入")).closest("li")!;
+  const include = screen.getByRole("checkbox", { name: "本次引用" });
+  fireEvent.click(include);
+  fireEvent.click(include);
+  fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
+  expect(screen.getByLabelText("任务说明")).toHaveProperty("value", "");
+  expect(include).toHaveProperty("checked", true);
+  expect(button("关联工单 · 1")).toBeTruthy();
+}, 15000);
+
+it("主动从当前组移除临时片段后再撤销删除，只恢复库记录", async () => {
+  start();
+  await screen.findByLabelText("任务说明");
+  const name = "范围控制与代码复用";
+  fireEvent.click(button(name + " 规范"));
+  fireEvent.click(button("提示词库"));
+  await chooseAction(name + "的更多操作", "删除提示词");
+  fireEvent.click(button("删除"));
+  const notice = (
+    await screen.findByText("已删除提示词「" + name + "」")
+  ).closest("li")!;
+  fireEvent.click(button("快捷组合"));
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  fireEvent.click(button("清空附加片段"));
+  fireEvent.click(button("按说明文档开发 文档"));
+  const previous = document.querySelector(".preview-text")?.textContent;
+  fireEvent.click(within(notice).getByRole("button", { name: "撤销" }));
+  await screen.findByText("已恢复库中提示词，当前组合保持不变");
+  expect(screen.getByText("已选 1")).toBeTruthy();
+  expect(screen.getByLabelText("说明文档路径")).toBeTruthy();
+  expect(button(name + " 规范")).toBeTruthy();
+  expect(document.querySelector(".preview-text")?.textContent).toBe(previous);
+}, 15000);
+
+/** 只有工单映射决定的一键填入需要重验，网络等待不撤回本次手填值或暂停本机编辑。 */
+it.each(["同内容", "变更项目", "失败", "失权"])(
+  "项目资料遇到%s重验，不得在核实前沿用旧归属填入",
+  async (scenario) => {
+    const data = structuredClone(defaults);
+    const main = data.prompts.find((p) => p.id === "develop")!;
+    main.body += "\n{{资料}}";
+    data.integration.rules = ["示例", "新归属"].map((match) => ({
+      enabled: true,
+      match,
+      name: match,
+      exact: true,
+      task: "",
+      bug: "",
+      materials: [
+        {
+          id: crypto.randomUUID(),
+          name: match + "资料",
+          variable: "资料",
+          value: "D:/合成/" + match + ".md",
+        },
+      ],
+    }));
+    const response = await openTicketWorkspace(data);
+    fireEvent.click(button(/^套用场景(并预览)?$/));
+    const field = screen.getByLabelText("资料");
+    fireEvent.change(field, { target: { value: "  " } });
+    const initial = button("填入「示例资料」");
+    const refresh = button("刷新任务和 Bug");
+    response.busy = true;
+    response.fail = scenario === "失败";
+    response.denied = scenario === "失权";
+    if (scenario === "变更项目") response.firstProject = "新归属";
+    initial.focus();
+    fireEvent.click(refresh);
+    expect(button("填入「示例资料」")).toBe(initial);
+    expect(document.activeElement).toBe(initial);
+    expect(initial.getAttribute("aria-busy")).toBe("true");
+    expect(initial.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(initial);
+    expect(field).toHaveProperty("value", "  ");
+    await act(async () => response.run!());
+    if (scenario === "失权") {
+      expect(screen.queryByRole("button", { name: /^填入「/ })).toBeNull();
+      expect(field).toHaveProperty("value", "  ");
+      return;
+    }
+    const target = scenario === "变更项目" ? "新归属" : "示例";
+    const suggested = () => button("填入「" + target + "资料」");
+    if (scenario === "变更项目" || scenario === "失败") {
+      expect(suggested().getAttribute("aria-disabled")).toBe("true");
+      expect(suggested().getAttribute("aria-description")).toContain("核实");
+      fireEvent.click(suggested());
+      expect(field).toHaveProperty("value", "  ");
+      if (scenario === "变更项目") {
+        fireEvent.click(button("关联工单 · 1"));
+        fireEvent.click(button("确认最新信息"));
+      } else {
+        fireEvent.change(field, { target: { value: "我的手填资料" } });
+        response.fail = false;
+        response.busy = false;
+        fireEvent.click(refresh);
+        await waitFor(() =>
+          expect(refresh.getAttribute("aria-busy")).not.toBe("true"),
+        );
+        expect(field).toHaveProperty("value", "我的手填资料");
+        expect(screen.queryByRole("button", { name: /^填入「/ })).toBeNull();
+        return;
+      }
+    }
+    expect(suggested().getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(suggested());
+    expect(field).toHaveProperty("value", "D:/合成/" + target + ".md");
+    expect(document.querySelector(".preview-text")?.textContent).toContain(
+      "D:/合成/" + target + ".md",
+    );
+  },
+  15000,
+);
+
+/** 复制时只在能修正的字段和原状态区报告。浮动层会盖住右侧的主动填入或本地选择按钮。 */
+it("套用场景和复制缺项就地说明，不用同文浮层挡住资料入口", async () => {
+  const data = structuredClone(defaults);
+  data.prompts.find((p) => p.id === "develop")!.body +=
+    "\n{{资料}}\n{{核对人}}";
+  await openTicketWorkspace(data);
+  fireEvent.click(button(/^套用场景(并预览)?$/));
+  const first = screen.getByLabelText("资料");
+  const next = screen.getByLabelText("核对人");
+  await waitFor(() => expect(document.activeElement).toBe(first));
+  expect(first.getAttribute("aria-invalid")).toBe("false");
+  expect(
+    document.querySelector(".preview-head [role=status]")?.textContent,
+  ).toBe("缺少资料");
+  expect(toast.getToasts()).not.toContainEqual(
+    expect.objectContaining({
+      title: expect.stringMatching(/(请填写|缺少)资料/),
+    }),
+  );
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  expect(document.activeElement).toBe(first);
+  expect(first.getAttribute("aria-invalid")).toBe("true");
+  expect(first.closest(".group-field")?.textContent).toContain("请填写资料");
+  expect(toast.getToasts()).not.toContainEqual(
+    expect.objectContaining({ title: "缺少资料" }),
+  );
+  fireEvent.change(first, { target: { value: "用户填写" } });
+  expect(first.getAttribute("aria-invalid")).toBe("false");
+  expect(next.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.keyDown(first, { key: "Enter", ctrlKey: true });
+  expect(document.activeElement).toBe(next);
+  expect(next.getAttribute("aria-invalid")).toBe("true");
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.change(next, { target: { value: "张三" } });
+  fireEvent.keyDown(next, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0][0]).toBe(
+    document.querySelector(".preview-text")?.textContent,
+  );
+}, 15000);
+
+it("追问缺项落在实际字段，不让反馈气泡挡住就地引用", async () => {
+  const data = structuredClone(defaults);
+  data.prompts.push({
+    id: "qa",
+    name: "检查已填",
+    category: "复核",
+    body: "核对 {{本次范围}}",
+    star: false,
+  });
+  data.shortcutIds = ["qa"];
+  await openTicketWorkspace(data);
+  fireEvent.click(button("快捷组合"));
+  fireEvent.click(button("检查已填"));
+  const field = screen.getByLabelText("本次范围");
+  expect(field.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.click(button(/复制追问/));
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(field);
+  expect(field.closest(".group-field")?.textContent).toContain(
+    "请填写本次范围",
+  );
+  expect(toast.getToasts()).not.toContainEqual(
+    expect.objectContaining({ title: "请填写本次范围" }),
+  );
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+/** 本地选择没有变化，只有原生属性在预览与点击复制之间改变。不能用旧的“文件”标记误导下一次操作。 */
+it.each(["folder", "missing", "failure"])(
+  "复制复核返回 %s 后原字段显示最新状态，修复后只写一次",
+  async (result) => {
+    mockOnlineWorkspace();
+    const previous = ipc.getMockImplementation()!;
+    const path = "D:/隔离/说明.md";
+    let state = "file";
+    ipc.mockImplementation(async (cmd, args) => {
+      if (cmd !== "check_references") return previous(cmd, args);
+      if (state === "failure") throw "存储位置暂不可用";
+      return [state];
+    });
+    start();
+    await screen.findByText("主提示词");
+    fireEvent.click(button("按说明文档开发 文档"));
+    const field = screen.getByLabelText("说明文档路径");
+    const group = within(field.closest<HTMLElement>(".group-field")!);
+    fireEvent.change(field, { target: { value: path } });
+    await group.findByText("文件");
+    const queries = () =>
+      ipc.mock.calls.filter(([cmd]) => cmd === "check_references");
+    expect(queries()).toEqual([["check_references", { paths: [path] }]]);
+    state = result;
+    fireEvent.click(button(/复制提示词 Ctrl/));
+    if (result === "folder") {
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      expect(group.getByText("请选择文件")).toBeTruthy();
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(toast.getToasts()).not.toContainEqual(
+        expect.objectContaining({ title: "说明文档路径 · 请选择文件" }),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } else {
+      await screen.findByText("部分文件引用需要检查");
+      fireEvent.click(button("取消"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (result === "failure") {
+        expect(group.getByText("存储位置暂不可用")).toBeTruthy();
+        expect(
+          group.getByRole("button", { name: /说明.md.*检查失败/ }),
+        ).toBeTruthy();
+      } else
+        expect(
+          group.getByRole("button", { name: /说明.md.*重新关联/ }),
+        ).toBeTruthy();
+    }
+    expect(writeText).not.toHaveBeenCalled();
+    expect(field).toHaveProperty("value", path);
+    expect(group.queryByText("文件")).toBeNull();
+    expect(queries()).toHaveLength(2);
+    state = "file";
+    fireEvent.click(group.getByRole("button", { name: "检查文件状态" }));
+    await group.findByText("文件");
+    expect(field.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain(path);
+    expect(queries()).toEqual(
+      Array.from({ length: 4 }, () => ["check_references", { paths: [path] }]),
+    );
+  },
+  15000,
+);
+
+/** 独立待办页的提交按钮会被卸载。交给可展开的关联摘要，用户能够立即继续写单项说明。 */
+it.each(["仅关联工单", "套用场景"])(
+  "从待办页%s后可直接展开核对，不被普通成功遮挡",
+  async (action) => {
+    await openTicketWorkspace();
+    const send = button(
+      action === "仅关联工单" ? action : /^套用场景(并预览)?$/,
+    );
+    send.focus();
+    fireEvent.click(send);
+    const target = button("关联工单 · 1");
+    expect(target.getAttribute("aria-description")).toContain("本次引用 1 条");
+    expect(document.activeElement).toBe(target);
+    expect(toast.getToasts()).not.toContainEqual(
+      expect.objectContaining({
+        title: expect.stringMatching(/(已追加|已关联) 1 条工单/),
+      }),
+    );
+    fireEvent.click(target);
+    expect(screen.getByLabelText("任务 #1 单项说明")).toBeTruthy();
+  },
+);
+
+/** 写入前的文件检查不可取消。若用户已主动聚焦任务说明，留在原字段解释错误，不抢走下一次输入。 */
+it("复制复核期间焦点已移到任务说明，类型变化不抢焦点", async () => {
+  mockOnlineWorkspace();
+  const previous = ipc.getMockImplementation()!;
+  let complete!: (states: string[]) => void;
+  let checks = 0;
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd !== "check_references") return previous(cmd, args);
+    if (++checks === 1) return ["file"];
+    return new Promise<string[]>((resolve) => {
+      complete = resolve;
+    });
+  });
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("按说明文档开发 文档"));
+  const path = screen.getByLabelText("说明文档路径");
+  const group = within(path.closest<HTMLElement>(".group-field")!);
+  fireEvent.change(path, { target: { value: "D:/合成/原文件.md" } });
+  await group.findByText("文件");
+  const submit = button(/复制提示词 Ctrl/);
+  submit.focus();
+  fireEvent.click(submit);
+  await waitFor(() => expect(checks).toBe(2));
+  const notes = screen.getByLabelText("任务说明");
+  notes.focus();
+  await act(async () => complete(["folder"]));
+  expect(group.getByText("请选择文件")).toBeTruthy();
+  expect(document.activeElement).toBe(notes);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+/** 可见区域合计过多时不派发超限检查，但复制只核对本次的实际一条。原字段不能给出结论时不能静默失败。 */
+it("复制复核遇到可见区超限时仍说明实际文件类型问题", async () => {
+  mockOnlineWorkspace();
+  const previous = ipc.getMockImplementation()!;
+  ipc.mockImplementation(async (cmd, args) =>
+    cmd === "check_references" ? ["folder"] : previous(cmd, args),
+  );
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("按说明文档开发 文档"));
+  const extra = Array.from(
+    { length: 256 },
+    (_, index) => "D:/合成/额外" + index + ".md",
+  );
+  const neighbor = renderHook(() => useReferences(extra));
+  const field = screen.getByLabelText("说明文档路径");
+  const path = "D:/合成/原文件.md";
+  fireEvent.change(field, { target: { value: path } });
+  expect(neighbor.result.current.limited).toBe(true);
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  await waitFor(() =>
+    expect(toast.getToasts()).toContainEqual(
+      expect.objectContaining({ title: "说明文档路径 · 请选择文件" }),
+    ),
+  );
+  expect(ipc.mock.calls.filter(([cmd]) => cmd === "check_references")).toEqual([
+    ["check_references", { paths: [path] }],
+  ]);
+  expect(writeText).not.toHaveBeenCalled();
+  expect(field).toHaveProperty("value", path);
+});
+
+/** 用户在当前重绘后已经选定下一栏时，不能再用上一帧登记的错误定位覆盖这次输入。 */
+it.each(["套用场景", "完整预览"])(
+  "%s切回工作台后继续填写，不被上一轮自动定位打断",
+  async (entry) => {
+    const data = structuredClone(defaults);
+    data.prompts.find((p) => p.id === "develop")!.body +=
+      "\n{{资料}}\n{{核对人}}";
+    await openTicketWorkspace(data);
+    fireEvent.click(button(/^套用场景(并预览)?$/));
+    if (entry === "完整预览") {
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByLabelText("资料")),
+      );
+      fireEvent.click(button("展开预览"));
+      fireEvent.click(
+        within(screen.getByRole("dialog", { name: "完整预览" })).getByRole(
+          "button",
+          { name: "复制提示词" },
+        ),
+      );
+    }
+    const next = screen.getByLabelText("核对人");
+    next.focus();
+    fireEvent.change(next, { target: { value: "继续填写" } });
+    await act(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+    expect(document.activeElement).toBe(next);
+    expect(next).toHaveProperty("value", "继续填写");
+    expect(writeText).not.toHaveBeenCalled();
+  },
+);
+
+/** 文件被还原到原目录时，即使选择结果与手填路径逐字相同，也要重新检查。取消选择保留原焦点和错误。 */
+it("专用字段重新选择原路径，只在明确选中后重查且保留键盘位置", async () => {
+  mockOnlineWorkspace();
+  const previous = ipc.getMockImplementation()!;
+  const path = "D:/合成/说明.md";
+  let calls = 0,
+    resolve!: (result: { path: string; kind: string }[]) => void;
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd === "check_references") return [++calls === 1 ? "missing" : "file"];
+    if (cmd === "choose_materials")
+      return new Promise((done) => {
+        resolve = done;
+      });
+    return previous(cmd, args);
+  });
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("按说明文档开发 文档"));
+  const field = screen.getByLabelText("说明文档路径");
+  const group = within(field.closest<HTMLElement>(".group-field")!);
+  const chooser = () => group.getByRole("button", { name: "重新关联资料" });
+  await act(async () => fireEvent.change(field, { target: { value: path } }));
+  await group.findByText(/文件不存在/, { selector: "p" });
+  const action = chooser();
+  action.focus();
+  fireEvent.click(action);
+  fireEvent.click(action);
+  expect(action).toHaveProperty("disabled", false);
+  expect(action.getAttribute("aria-busy")).toBe("true");
+  await act(async () => resolve([]));
+  expect(document.activeElement).toBe(action);
+  expect(chooser()).toBe(action);
+  expect(calls).toBe(1);
+  fireEvent.click(action);
+  await act(async () => resolve([{ path, kind: "file" }]));
+  expect(await group.findByText("文件")).toBeTruthy();
+  expect(field).toHaveProperty("value", path);
+  expect(calls).toBe(2);
+  expect(document.activeElement).toBe(action);
+  expect(
+    ipc.mock.calls.filter(([cmd]) => cmd === "choose_materials"),
+  ).toHaveLength(2);
+});
+
+/** 同一链接字段的语法错误和模板用途冲突，能修正它们的控件不同。 */
+it("工作台错误链接定位输入，完整链接与模板类型冲突时定位主提示词", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("通用需求开发"));
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "选择主提示词" })).getByRole(
+      "button",
+      { name: "新需求开发与验证 需求" },
+    ),
+  );
+  const links = screen.getByLabelText("任务链接");
+  fireEvent.change(links, { target: { value: "不是地址" } });
+  fireEvent.click(button(/复制提示词 Ctrl/));
+  expect(document.activeElement).toBe(links);
+  const url = "https://issues.example.invalid/bug-view-321.html";
+  fireEvent.change(links, { target: { value: url } });
+  fireEvent.keyDown(links, { key: "Enter", ctrlKey: true });
+  expect(document.activeElement).toBe(button("新需求开发与验证"));
+  expect(links).toHaveProperty("value", url);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+/** 场景仅允许修复用户能编辑的字段。地址来自工单本身，失权后不能借助键盘复制旧正文。 */
+it.each(["单条", "批量"])(
+  "%s工单的资料错误由点击与键盘定位，不绕过待核实和失权保护",
+  async (mode) => {
+    const data = structuredClone(defaults);
+    data.prompts.find((p) => p.id === "develop")!.body +=
+      "\n阅读 {{说明文档路径}}\n核对 {{场景范围}}";
+    const response = await openTicketWorkspace(data);
+    const refresh = button("刷新");
+    if (mode === "批量") fireEvent.click(button("独立预览"));
+    else
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /选择使用场景/ })[0],
+      );
+    const field = await screen.findByLabelText("说明文档路径");
+    const scope = screen.getByLabelText("场景范围");
+    const submit = button(mode === "批量" ? /复制预览 · 1 条/ : "复制本条");
+    expect(field.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.change(field, {
+      target: { value: "https://example.invalid/资料" },
+    });
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    scope.focus();
+    fireEvent.click(submit);
+    expect(document.activeElement === field).toBe(true);
+    expect(scope.getAttribute("aria-invalid")).toBe("false");
+    scope.focus();
+    fireEvent.keyDown(scope, { key: "Enter", ctrlKey: true });
+    expect(document.activeElement === field).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "write_clipboard_text")).toBe(
+      false,
+    );
+    if (mode === "单条")
+      expect(
+        within(screen.getByRole("dialog"))
+          .getByRole("button", { name: "套用场景" })
+          .matches(":disabled"),
+      ).toBe(true);
+    fireEvent.change(field, { target: { value: "相对位置/说明.md" } });
+    fireEvent.click(submit);
+    expect(document.activeElement === scope).toBe(true);
+    expect(scope.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.change(scope, { target: { value: "本批需检查" } });
+    fireEvent.keyDown(scope, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain("相对位置/说明.md");
+    expect(writeText.mock.calls[0][0]).toContain("本批需检查");
+    if (mode === "批量") {
+      fireEvent.change(field, {
+        target: { value: "https://example.invalid/失效" },
+      });
+      response.busy = true;
+      response.denied = true;
+      fireEvent.click(refresh);
+      expect(submit.matches(":disabled")).toBe(true);
+      fireEvent.keyDown(scope, { key: "Enter", ctrlKey: true });
+      await act(async () => response.run!());
+      expect(submit.matches(":disabled")).toBe(true);
+      fireEvent.keyDown(scope, { key: "Enter", ctrlKey: true });
+      expect(writeText).toHaveBeenCalledTimes(1);
+    }
+  },
+  15000,
+);
+
+/** 模拟提交时已经发起的核实，分别覆盖快捷键重入、切换操作、新确认打开和确认前的迟到输入。 */
+it.each(["连续复制", "切换阶段", "新建草稿", "取消新建", "确认前修改"])(
+  "复制等待期间%s，迟到检查不覆盖用户选择也不重复写入",
+  async (mode) => {
+    mockOnlineWorkspace(onlineExample, { ...defaults, remember: true });
+    const previous = ipc.getMockImplementation()!;
+    let resolve!: (v: string[]) => void;
+    const pending = new Promise<string[]>((finish) => {
+      resolve = finish;
+    });
+    ipc.mockImplementation(async (cmd, args) => {
+      if (cmd === "check_references") return pending;
+      return previous(cmd, args);
+    });
+    start();
+    const note = await screen.findByLabelText("任务说明");
+    const first = "D:/隔离/独有说明.md";
+    fireEvent.change(note, { target: { value: first } });
+    const submit = button(/复制提示词 Ctrl/);
+    fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "check_references")).toBe(
+      true,
+    );
+    if (mode === "连续复制") {
+      fireEvent.keyDown(note, { key: "Enter", ctrlKey: true, repeat: true });
+      fireEvent.click(submit);
+      fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+    } else if (mode === "切换阶段") fireEvent.click(button("小改动"));
+    else if (mode === "新建草稿" || mode === "取消新建") {
+      fireEvent.click(button("新建草稿"));
+      expect(screen.getByText("新建空白草稿？")).toBeTruthy();
+    }
+    await act(async () => resolve([mode === "连续复制" ? "file" : "denied"]));
+    const submitted = () =>
+      ipc.mock.calls.filter(([cmd]) => cmd === "write_clipboard_text");
+    if (mode === "连续复制") {
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(submitted()).toHaveLength(1);
+      const { data } = await loadLibrary();
+      expect(data.history).toHaveLength(1);
+      expect(data.history[0].text).toBe(writeText.mock.calls[0][0]);
+      expect(data.history[0].text).toContain(first);
+      return;
+    }
+    if (mode === "新建草稿" || mode === "取消新建") {
+      expect(screen.queryByText("部分文件引用需要检查")).toBeNull();
+      fireEvent.click(button(mode === "取消新建" ? "取消" : "放弃并新建"));
+      expect(screen.getByLabelText("任务说明")).toHaveProperty(
+        "value",
+        mode === "取消新建" ? first : "",
+      );
+    } else if (mode === "确认前修改") {
+      await screen.findByText("部分文件引用需要检查");
+      // 旧系统选择器的回执可能在弹窗确认前到达，旧确认不能再授权已经变化的结果。
+      fireEvent.change(note, { target: { value: "核实后的手动说明" } });
+      fireEvent.click(button("仍然复制"));
+      expect(note).toHaveProperty("value", "核实后的手动说明");
+      await screen.findByText(/预览已变化，请重新复制/);
+    } else {
+      await screen.findByText(/预览已变化，请重新复制/);
+      expect(screen.getByLabelText("任务说明")).toHaveProperty("value", first);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(submitted()).toHaveLength(0);
+    expect(writeText).not.toHaveBeenCalled();
+    expect((await loadLibrary()).data.history).toHaveLength(0);
+  },
+  15000,
+);
+
+/** 文本菜单的触发器在应用根部，编辑器通过 Portal 挂到独立层。WebView 不合成右键事件时也应支持菜单键。 */
+it.each([{ key: "ContextMenu" }, { key: "F10", shiftKey: true }])(
+  "弹窗里的编辑框用 $key 打开当前选区菜单，Esc 只退出菜单",
+  async (keys) => {
+    start();
+    await screen.findByLabelText("任务说明");
+    fireEvent.click(button("提示词库"));
+    fireEvent.click(button("新建提示词"));
+    const field = screen.getByLabelText<HTMLInputElement>("名称");
+    fireEvent.change(field, { target: { value: "前本次后" } });
+    field.focus();
+    field.setSelectionRange(1, 3);
+    fireEvent.keyDown(field, { ...keys, repeat: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(fireEvent.keyDown(field, keys)).toBe(false);
+    const menu = await screen.findByRole("menu", { name: "文本操作" });
+    expect(within(menu).getByRole("menuitem", { name: /剪切/ })).toBeTruthy();
+    expect(
+      within(menu).getAllByRole("menuitem", { name: /保存为/ }),
+    ).toHaveLength(2);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(screen.getByRole("dialog", { name: "新建提示词" })).toBeTruthy();
+    expect([field.value, field.selectionStart, field.selectionEnd]).toEqual([
+      "前本次后",
+      1,
+      3,
+    ]);
+    expect(writeText).not.toHaveBeenCalled();
+  },
+);
+
+/** 菜单会先于确认卸载。重复选区取消后仍要回到原字段，既不创建副本也不写入剪贴板。 */
+it("相同提示词确认取消后回到任务说明并保留选区", async () => {
+  start();
+  const field = await screen.findByLabelText<HTMLTextAreaElement>("任务说明");
+  const body = defaults.prompts.find((p) => p.id === "changes")!.body;
+  fireEvent.change(field, { target: { value: body } });
+  field.focus();
+  field.select();
+  fireEvent.contextMenu(field);
+  const save = await screen.findByRole("menuitem", { name: "保存为提示词" });
+  save.focus();
+  fireEvent.click(save);
+  const dialog = await screen.findByRole("dialog", { name: "检查相同提示词" });
+  expect(document.activeElement).toBe(within(dialog).getByText("取消"));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  expect([field.value, field.selectionStart, field.selectionEnd]).toEqual([
+    body,
+    0,
+    body.length,
+  ]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(writeText).not.toHaveBeenCalled();
+  expect((await loadLibrary()).data.prompts).toEqual(defaults.prompts);
+});
+
+it("放弃草稿名称的确认先保护输入，退出只回到草稿窗口", async () => {
+  start();
+  const open = await screen.findByRole("button", { name: /草稿 · 当前草稿/ });
+  open.focus();
+  fireEvent.click(open);
+  const name = screen.getByLabelText("暂存名称");
+  fireEvent.change(name, { target: { value: "本轮草稿" } });
+  name.focus();
+  fireEvent.keyDown(name, { key: "Escape" });
+  const cancel = screen.getByRole("button", { name: "继续编辑" });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: "Escape", repeat: true });
+  expect(cancel.isConnected).toBe(true);
+  fireEvent.keyDown(cancel, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(name));
+  expect(name).toHaveProperty("value", "本轮草稿");
+  fireEvent.click(button("完成"));
+  fireEvent.click(button("放弃"));
+  await waitFor(() => expect(document.activeElement).toBe(open));
+  expect((await loadLibrary()).data.workspaceDrafts).toHaveLength(0);
+});
+
+it("内置版本只在主动采用时替换编辑正文，关闭回到实际入口", async () => {
+  start();
+  fireEvent.click(await screen.findByRole("button", { name: "提示词库" }));
+  await chooseAction("临时小需求与小问题的更多操作", "编辑");
+  const body = screen.getByLabelText("提示词正文");
+  fireEvent.change(body, { target: { value: "仅在编辑器中修改" } });
+  const compare = button("查看内置版本");
+  compare.focus();
+  fireEvent.click(compare);
+  const back = button("返回编辑");
+  expect(document.activeElement).toBe(back);
+  fireEvent.keyDown(back, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(compare));
+  expect(body).toHaveProperty("value", "仅在编辑器中修改");
+  fireEvent.click(compare);
+  fireEvent.click(button("采用内置正文"));
+  const original = defaults.prompts.find((p) => p.id === "quick")!.body;
+  expect(body).toHaveProperty("value", original);
+  await waitFor(() => expect(document.activeElement).toBe(body));
+  expect((await loadLibrary()).data.prompts).toEqual(defaults.prompts);
+});
+
+/** 折叠侧栏也必须以真实条目决定复制对象，不能把同名追问理解成同一个操作。 */
+it("折叠侧栏与展开列表共用同名追问的顺序读名，第二项只复制自己的正文", async () => {
+  const data = structuredClone(defaults);
+  const items = ["甲", "乙"].map((text) => ({
+    ...data.prompts[0],
+    id: crypto.randomUUID(),
+    name: "同名追问",
+    body: "请继续核对" + text,
+  }));
+  data.prompts.push(...items);
+  data.shortcutIds = items.map((item) => item.id);
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({
+      revision: 1,
+      content: JSON.stringify(data),
+    }),
+  );
+  start();
+  const name = "同名追问 · 第 2 项";
+  const second = await screen.findByRole("button", { name });
+  const hint = second.getAttribute("aria-description");
+  expect(hint).toContain("直接复制");
+  fireEvent.click(button("收起侧栏"));
+  fireEvent.keyDown(button("快捷追问"), { key: "Enter" });
+  const action = await screen.findByRole("menuitem", { name });
+  expect(action.getAttribute("aria-description")).toBe(hint);
+  fireEvent.click(action);
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText).toHaveBeenCalledWith(items[1].body);
+});
+
+it("快捷追问筛选排序跨收藏状态，仅调整可见追问并同步管理入口", async () => {
+  const data = structuredClone(legacy);
+  data.prompts.find((p) => p.id === "changes")!.star = true;
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
+  );
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("提示词库"));
+  fireEvent.click(button("快捷追问"));
+  fireEvent.change(screen.getByPlaceholderText("搜索提示词名称、分类或正文"), {
+    target: { value: "请按仓库" },
+  });
+  await keyboardMoveUp(button("排序 确认业务提交文件"));
+  await waitFor(async () =>
+    expect((await loadLibrary()).data.shortcutIds).toEqual([
+      "files",
+      "remaining",
+      "changes",
+      "message",
+    ]),
+  );
+  expect((await loadLibrary()).data.prompts.map((p) => p.id)).toEqual(
+    data.prompts.map((p) => p.id),
+  );
+  fireEvent.click(button("管理快捷追问"));
+  expect(
+    within(screen.getByRole("dialog"))
+      .getAllByRole("button", { name: /^排序 / })[0]
+      .getAttribute("aria-label"),
+  ).toBe("排序 确认业务提交文件");
+}, 15000);
+
+it("工作台未选择模板仍能从分享打开导入，不能导出空组合", async () => {
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("移除"));
+  fireEvent.keyDown(button("分享"), { key: "Enter" });
+  expect(
+    (await screen.findByRole("menuitem", { name: /导出工作台/ })).getAttribute(
+      "aria-disabled",
+    ),
+  ).toBe("true");
+  fireEvent.click(screen.getByRole("menuitem", { name: "导入分享内容" }));
+  expect(
+    await screen.findByRole("dialog", { name: "导入提示词及组合" }),
+  ).toBeTruthy();
+});
+
+it("切换常用组合保留仅关联工单、说明、顺序和面板勾选", async () => {
+  await openTicketWorkspace(legacy);
+  fireEvent.click(screen.getByLabelText(/^选择 #2 · (任务|Bug)$/));
+  fireEvent.click(button(/已选 2 · 排序/));
+  fireEvent.change(screen.getByLabelText("任务 #1 单项说明"), {
+    target: { value: "工单私有说明" },
+  });
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.click(button("项目开发约束"));
+  if (screen.queryByRole("dialog")) fireEvent.click(button("使用此组合"));
+  expect(button("关联工单 · 2")).toBeTruthy();
+  expect(button(/管理已选 2 条/)).toBeTruthy();
+  const text = document.querySelector(".preview-text")!.textContent!;
+  expect(text).toContain("工单私有说明");
+  expect(text.indexOf("task-view-1")).toBeGreaterThan(-1);
+  expect(text.indexOf("task-view-2")).toBeGreaterThan(
+    text.indexOf("task-view-1"),
+  );
+}, 15000);
+
+/** 仅关联不会把工单填进模板，真正套用时才要求同组。两条路径都不能丢失原工单。 */
+it.each([true, false])(
+  "跨用途组合按实际工单来源判断，直接关联 %s",
+  async (onlyReference) => {
+    const data = structuredClone(defaults);
+    data.combos.unshift({
+      id: "mixed-roles",
+      name: "跨用途核对",
+      ids: ["develop", "fix"],
+    });
+    await openTicketWorkspace(data);
+    fireEvent.click(
+      onlyReference ? button("仅关联工单") : button(/^套用场景(并预览)?$/),
+    );
+    const preview = () => document.querySelector(".preview-text")!.textContent!;
+    const original = preview();
+    fireEvent.click(button("跨用途核对"));
+    if (onlyReference) {
+      if (screen.queryByRole("dialog")) fireEvent.click(button("使用此组合"));
+      expect(preview()).not.toBe(original);
+      expect(preview()).toContain("task-view-1");
+    } else {
+      expect(
+        await screen.findByText(/不能共用工单，请分开选择模板/),
+      ).toBeTruthy();
+      expect(preview()).toBe(original);
+    }
+    expect(button("关联工单 · 1")).toBeTruthy();
+  },
+  15000,
+);
+
+/** 主项未填时仍可复用独立片段。历史只归属该片段，不能恢复出未经复制的任务或主项。 */
+it("实时和完整预览仅复制选中段的实际填写，不带来源标题、相邻段或整套草稿", async () => {
+  const data = structuredClone(legacy);
+  data.remember = true;
+  data.prompts.find((p) => p.id === "general")!.body = "主项 {{项目名称}}";
+  const extra = data.prompts.find((p) => p.name === "范围控制与代码复用")!;
+  extra.body = "  规范\n{{复核依据}}\n";
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
+  );
+  start();
+  await screen.findByText("主提示词");
+  expect(button(/^复制本段 · 主提示词/)).toHaveProperty("disabled", true);
+  fireEvent.click(button("范围控制与代码复用 规范"));
+  const action = /^复制本段 · 附加片段 1 · 范围控制与代码复用/;
+  expect(button(action)).toHaveProperty("disabled", true);
+  const value = "  {{原文}} 🧩\n    第二行";
+  fireEvent.change(screen.getByLabelText("复核依据"), { target: { value } });
+  const expected = "  规范\n" + value + "\n";
+  expect(button(/^复制本段 · 主提示词/)).toHaveProperty("disabled", true);
+  fireEvent.click(button(action));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected));
+  await waitFor(async () =>
+    expect((await loadLibrary()).data.history[0]?.text).toBe(expected),
+  );
+  const entry = (await loadLibrary()).data.history[0];
+  expect(entry.promptIds).toEqual([extra.id]);
+  expect(entry.draft).toBeUndefined();
+  fireEvent.click(button("展开预览"));
+  const modal = await screen.findByRole("dialog");
+  fireEvent.click(within(modal).getByRole("button", { name: action }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+  expect(writeText).toHaveBeenLastCalledWith(expected);
+  expect(modal.isConnected).toBe(true);
+}, 15000);
+
+it("缺少必填项时从预览右键定位附加片段路径，取消不改模板", async () => {
+  const data = structuredClone(legacy);
+  const path = "D:/失效/资料.md";
+  const extra = data.prompts.find((p) => p.name === "范围控制与代码复用")!;
+  extra.body = "原始资料【" + path + "】";
+  data.prompts.find((p) => p.id === "general")!.body = "必填 {{项目名称}}";
+  localStorage.setItem(
+    "agent-tips.library.v1",
+    JSON.stringify({ revision: 1, content: JSON.stringify(data) }),
+  );
+  start();
+  await screen.findByText("主提示词");
+  fireEvent.click(button("范围控制与代码复用 规范"));
+  expect(button("编辑预览")).toHaveProperty("disabled", true);
+  const link = screen.getByRole("button", { name: path });
+  fireEvent.keyDown(link, { key: "ContextMenu" });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "编辑提示词中的路径" }),
+  );
+  const field = (await screen.findByLabelText(
+    "提示词正文",
+  )) as HTMLTextAreaElement;
+  await waitFor(() =>
+    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(
+      path,
+    ),
+  );
+  fireEvent.click(button("取消"));
+  expect(
+    (await loadLibrary()).data.prompts.find((p) => p.id === extra.id)?.body,
+  ).toBe(extra.body);
+}, 15000);
+
+/** 两个工单可填写相同资料，预览操作只应修改工作台中命中的那条单项说明。 */
+it("右键重连单项说明只修改对应的关联工单", async () => {
+  await openTicketWorkspace();
+  const previous = ipc.getMockImplementation()!;
+  const path = "D:/失效/示例.md",
+    next = "D:/恢复/示例.md";
+  ipc.mockImplementation(async (cmd, args) => {
+    if (cmd === "choose_materials") return [{ path: next, kind: "file" }];
+    if (cmd === "check_references") return ["missing", "file"];
+    return previous(cmd, args);
+  });
+  fireEvent.click(screen.getByLabelText(/^选择 #2 · (任务|Bug)$/));
+  fireEvent.click(button("仅关联工单"));
+  fireEvent.click(button("关联工单 · 2"));
+  const first = screen.getByLabelText("任务 #1 单项说明");
+  const second = screen.getByLabelText("任务 #2 单项说明");
+  for (const f of [first, second])
+    fireEvent.change(f, { target: { value: "资料【" + path + "】" } });
+  const links = within(
+    document.querySelector(".preview-text") as HTMLElement,
+  ).getAllByRole("button", { name: path });
+  fireEvent.keyDown(links[1], { key: "ContextMenu" });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "重新关联资料" }),
+  );
+  await waitFor(() =>
+    expect(second).toHaveProperty("value", "资料【" + next + "】"),
+  );
+  expect(first).toHaveProperty("value", "资料【" + path + "】");
+  expect(
+    ipc.mock.calls.filter(([cmd]) => cmd === "choose_materials"),
+  ).toHaveLength(1);
+}, 15000);

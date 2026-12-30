@@ -3,9 +3,11 @@
  * @author ahui
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Check,
+  X,
   TriangleAlert,
   Copy,
   Download,
@@ -24,6 +26,7 @@ import {
 import { PrivacyChanges } from "../transfer/PrivacyChanges";
 import { useUnsaved } from "../../hooks/useUnsaved";
 import {
+  backupNameProblem,
   capacities,
   counts,
   formatBytes,
@@ -33,7 +36,11 @@ import {
   type BackupPolicy,
 } from "../../lib/backups";
 import { writeClipboardText } from "../../lib/clipboard";
-import { Actions, FieldLabel, Modal } from "../ui";
+import { FieldLabel, Modal } from "../ui";
+import { revealConfirmError } from "../ui/scroll";
+import { useListFocus } from "../../hooks/useRowAnchor";
+import { rowLabels } from "../ui/row-labels";
+import { guardLayerEscape } from "../ui/menu-keys";
 import { HelpTip } from "../ui/HelpTip";
 import { HoverTip, IconButton } from "../ui/HoverTip";
 import { Select } from "../ui/select";
@@ -43,22 +50,28 @@ import "../../styles/backups.css";
 type Folder = "data" | "backups";
 const locations = { data: "数据目录", backups: "备份目录" } as const;
 
-// 系统打开位置时仅传用途和受控 ID，显示出来的路径不能反向交给原生层执行。
-async function reveal(target: Folder | "entry", id?: string) {
-  try {
-    await invoke("backup_open", { target, id });
-  } catch (error) {
-    toast.error(
-      typeof error === "string"
-        ? error
-        : "无法打开所在位置，请检查目录和访问权限。",
-    );
-  }
+// 打开位置只提交用途与受控 ID，不接受展示路径；系统尚未完成派发时同一目标只打开一次。
+const opening = new Map<string, Promise<void>>();
+function reveal(target: Folder | "entry", id?: string) {
+  const key = target === "entry" ? "entry:" + id : target;
+  const pending = opening.get(key);
+  if (pending) return pending;
+  const request = invoke<void>("backup_open", { target, id }).finally(() =>
+    opening.delete(key),
+  );
+  opening.set(key, request);
+  return request;
+}
+
+function openFailure(reason: unknown) {
+  return typeof reason === "string"
+    ? reason
+    : "无法打开所在位置，请检查目录和访问权限。";
 }
 
 /** 路径使用可展开按钮，避免悬浮摘要自动展示本机隐私信息，复制失败仍可手动选择。 */
 export function BackupStorageSection({ manager }: { manager: BackupManager }) {
-  const { data, error, refetch } = useQuery({
+  const { data, error, refetch, isFetching } = useQuery({
     queryKey: ["backup-locations"],
     queryFn: () => invoke<Record<Folder, string>>("backup_locations"),
     enabled: manager.desktop,
@@ -66,23 +79,50 @@ export function BackupStorageSection({ manager }: { manager: BackupManager }) {
     gcTime: 0,
   });
   const [expanded, setExpanded] = useState<Folder>();
+  const [issue, setIssue] = useState<{ folder: Folder; message: string }>();
+  const [copying, setCopying] = useState(false);
+  const copyLock = useRef(false);
+  // 切换展开位置后不再因较早的剪贴板失败展开上一条私有路径。
+  const interaction = useRef(0);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      interaction.current++;
     };
   }, []);
   if (!manager.desktop) return null;
-  const copy = async (folder: Folder) => {
-    if (!data) return;
+  const open = async (folder: Folder) => {
+    const attempt = ++interaction.current;
+    setIssue(undefined);
     try {
-      await writeClipboardText(data[folder], () => mounted.current);
-      if (mounted.current) toast.success("已复制" + locations[folder] + "路径");
+      await reveal(folder);
+    } catch (reason) {
+      if (mounted.current && attempt === interaction.current)
+        setIssue({ folder, message: openFailure(reason) });
+    }
+  };
+  const copy = async (folder: Folder) => {
+    if (!data || copyLock.current) return;
+    copyLock.current = true;
+    setCopying(true);
+    setIssue(undefined);
+    const attempt = ++interaction.current;
+    try {
+      await writeClipboardText(
+        data[folder],
+        () => mounted.current && attempt === interaction.current,
+      );
+      if (mounted.current && attempt === interaction.current)
+        toast.success("已复制" + locations[folder] + "路径");
     } catch {
-      if (!mounted.current) return;
+      if (!mounted.current || attempt !== interaction.current) return;
       setExpanded(folder);
-      toast.error("无法写入剪贴板，请手动选择路径复制。");
+      setIssue({ folder, message: "无法写入剪贴板，请手动选择路径复制。" });
+    } finally {
+      copyLock.current = false;
+      if (mounted.current) setCopying(false);
     }
   };
   return (
@@ -92,7 +132,12 @@ export function BackupStorageSection({ manager }: { manager: BackupManager }) {
           <p className="danger grow" role="alert">
             本机目录读取失败，请检查访问权限。
           </p>
-          <button className="btn" onClick={() => void refetch()}>
+          <button
+            className="btn"
+            aria-busy={isFetching}
+            disabled={isFetching}
+            onClick={() => void refetch({ cancelRefetch: false })}
+          >
             重新读取
           </button>
         </div>
@@ -116,23 +161,31 @@ export function BackupStorageSection({ manager }: { manager: BackupManager }) {
                     onClick={(event) => {
                       if (!window.getSelection()?.isCollapsed && event.detail)
                         return;
+                      interaction.current++;
                       setExpanded(show ? undefined : folder);
                     }}
                   >
                     {data[folder]}
                   </button>
                 </HoverTip>
+                {issue?.folder === folder && (
+                  <p className="danger text-caption" role="alert">
+                    {issue.message}
+                  </p>
+                )}
               </div>
               <div className="flex gap-1 shrink-0">
                 <IconButton
                   title={"复制" + title + "路径"}
+                  disabled={copying}
+                  disabledHint="正在复制路径"
                   onClick={() => void copy(folder)}
                 >
                   <Copy />
                 </IconButton>
                 <IconButton
                   title={"打开" + title}
-                  onClick={() => void reveal(folder)}
+                  onClick={() => void open(folder)}
                 >
                   <FolderOpen />
                 </IconButton>
@@ -162,14 +215,13 @@ function displayName(entry: BackupEntry) {
 }
 const actions = {
   create: ["创建本机安全备份？", "确认备份"],
-  rename: ["修改备份名称", "保存名称"],
   remove: ["删除这份备份？", "确认删除"],
   restore: ["恢复本机备份？", "备份并恢复"],
   policy: ["更改自动清理范围？", "确认更改"],
 };
 type Action =
   | { kind: "create" }
-  | { kind: "rename" | "remove"; entry: BackupEntry }
+  | { kind: "remove"; entry: BackupEntry }
   | { kind: "restore"; entry: BackupEntry; plan: RestorePlan }
   | { kind: "policy"; next: BackupPolicy };
 
@@ -179,23 +231,17 @@ function BackupDialog({
   action,
   close,
   busy,
-  entries,
 }: {
   manager: BackupManager;
   action: Action;
-  close: (created?: string, removed?: boolean) => void;
+  close: (result?: { created?: string }) => void;
   busy: boolean;
-  entries: BackupEntry[];
 }) {
   const [error, setError] = useState("");
   const entry = "entry" in action ? action.entry : undefined;
-  const originalName = entry ? displayName(entry) : "";
-  const [name, setName] = useState(originalName);
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
-  const renaming = action.kind === "rename";
   const [title, submit] = actions[action.kind];
-  useUnsaved(renaming && name !== originalName, "备份名称");
   const apply = async () => {
     if (lock.current || busy) return;
     lock.current = true;
@@ -209,27 +255,10 @@ function BackupDialog({
           if (!result.id) throw Error("未能创建新备份，请刷新列表后重试。");
           created = result.id;
           if (result.warning) toast.warning(result.warning);
-          else toast.success("本机备份已创建");
-          break;
-        }
-        case "rename": {
-          const next = name.trim();
-          if (!next) throw Error("请填写备份名称。");
-          if (
-            entries.some(
-              (item) =>
-                item.id !== action.entry.id &&
-                displayName(item).toLowerCase() === next.toLowerCase(),
-            )
-          )
-            throw Error("此名称已使用，请换一个名称。");
-          await manager.rename(action.entry.id, next);
-          toast.success("备份名称已保存");
           break;
         }
         case "remove":
           await manager.remove(action.entry.id);
-          toast.success("备份已删除");
           break;
         case "restore":
           await manager.restore(action.plan);
@@ -238,15 +267,15 @@ function BackupDialog({
           if (!manager.changePolicy(action.next))
             throw Error("无法保存清理设置，请检查本机存储。");
       }
-      close(created, action.kind === "remove");
+      close({ created });
     } catch (reason) {
-      setError(
+      const message =
         typeof reason === "string"
           ? reason
           : reason instanceof Error && reason.name === "Error"
             ? reason.message
-            : "操作未完成，请检查备份和磁盘空间。",
-      );
+            : "操作未完成，请检查备份和磁盘空间。";
+      setError(message);
     } finally {
       lock.current = false;
       setSaving(false);
@@ -254,13 +283,18 @@ function BackupDialog({
   };
   return (
     <Modal
+      confirmation={
+        action.kind === "remove" || action.kind === "restore"
+          ? "danger"
+          : "info"
+      }
       title={title}
       locked={saving}
       close={() => close()}
       dismissOnOutsideClick={false}
     >
       <div className="scroll reset-impact" aria-busy={saving}>
-        {entry && !renaming && (
+        {entry && (
           <p>
             <strong>{displayName(entry)}</strong> · {kindLabel[entry.kind]} ·{" "}
             {new Date(entry.createdAt).toLocaleString("zh-CN")} ·{" "}
@@ -274,46 +308,6 @@ function BackupDialog({
             </p>
             <p>
               备份可能含明文需求、工单和内部路径。私有缓存保持加密，系统凭据不写入备份。请妥善保管。
-            </p>
-          </>
-        )}
-        {action.kind === "rename" && (
-          <>
-            <div>
-              <FieldLabel htmlFor="backup-name" required>
-                备份名称
-              </FieldLabel>
-              <input
-                className="field mt-2"
-                id="backup-name"
-                value={name}
-                aria-required="true"
-                maxLength={80}
-                disabled={saving}
-                aria-invalid={!!error}
-                aria-describedby={error ? "backup-form-error" : undefined}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setError("");
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    !event.repeat &&
-                    !event.nativeEvent.isComposing &&
-                    event.keyCode !== 229
-                  ) {
-                    event.preventDefault();
-                    void apply();
-                  }
-                }}
-              />
-            </div>
-            <p className="muted text-caption">
-              只修改列表中的显示名称，不更改原文件的位置。
-              {action.entry.kind === "auto" &&
-                !action.entry.protected &&
-                "重命名后将保留这份备份，不再自动清理。"}
             </p>
           </>
         )}
@@ -368,7 +362,12 @@ function BackupDialog({
           </>
         )}
         {error && (
-          <p className="danger" id="backup-form-error" role="alert">
+          <p
+            ref={revealConfirmError}
+            className="danger"
+            id="backup-form-error"
+            role="alert"
+          >
             {error}
           </p>
         )}
@@ -377,7 +376,7 @@ function BackupDialog({
         <button
           className="btn"
           disabled={saving}
-          data-initial-focus={renaming ? undefined : true}
+          data-initial-focus
           onClick={() => close()}
         >
           取消
@@ -523,20 +522,228 @@ function AutomaticBackup({
   );
 }
 
+/**
+ * 名称编辑和写后核实由设置页持有。暂时切换设置分组时不丢输入，不把未保存的别名写入库或设备偏好。
+ * @returns 仅本次设置会话的编辑对象、实际改动标志及已提交但尚未核实的列表操作。
+ */
+export function useBackupListState() {
+  const [edit, setEdit] = useState<{
+    entry: BackupEntry;
+    original: string;
+    name: string;
+  }>();
+  const [receipt, setReceipt] = useState<{ message: string; target: string }>();
+  const changed = !!edit && edit.name.trim() !== edit.original;
+  useUnsaved(changed, "备份名称");
+  return { edit, setEdit, changed, receipt, setReceipt };
+}
+
+/** 改名只写显示别名。默认名也是有效的展示值，原样提交会无意让自动副本退出轮换。 */
+function BackupNameEditor({
+  state,
+  entries,
+  manager,
+  blocked,
+  onCancel,
+}: {
+  state: ReturnType<typeof useBackupListState>;
+  entries: BackupEntry[];
+  manager: BackupManager;
+  blocked: boolean;
+  onCancel: () => void;
+}) {
+  const { edit, changed, setEdit, setReceipt } = state;
+  const [saving, setSaving] = useState(false);
+  const [issue, setIssue] = useState<{ message: string; field: boolean }>();
+  const input = useRef<HTMLInputElement>(null);
+  const lock = useRef(false);
+  // 同一控件连续输入和刷新不重置光标。临时切换分组后只在本编辑器重新挂载时定位到原条目。
+  useLayoutEffect(() => {
+    if (!input.current || document.querySelector('[role="dialog"]')) return;
+    const active = document.activeElement;
+    // 切回数据页后等待目录的过程中可能已去操作其他控件，这种情况下不要把焦点夺回来。
+    if (
+      active !== document.body &&
+      !active?.matches(".settings aside .nav.selected,[data-rename-id]")
+    )
+      return;
+    input.current.focus({ preventScroll: true });
+    input.current
+      .closest(".backup-item")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, []);
+  useLayoutEffect(() => {
+    if (issue && !saving && document.activeElement === document.body)
+      input.current?.focus();
+  }, [issue, saving]);
+  if (!edit) return null;
+  const { entry, name } = edit;
+  const current = entries.find((item) => item.id === entry.id);
+  const stale =
+    !current?.valid ||
+    current.name !== entry.name ||
+    current.protected !== entry.protected;
+  const next = name.trim();
+  const cancel = () => {
+    if (!lock.current) onCancel();
+  };
+  const save = async () => {
+    if (!changed || blocked || stale || lock.current) return;
+    const key = next.toLowerCase();
+    const problem =
+      backupNameProblem(next) ||
+      (entries.some(
+        (item) =>
+          item.id !== entry.id &&
+          (displayName(item).toLowerCase() === key ||
+            item.name.toLowerCase() === key),
+      )
+        ? "此名称已使用，请换一个名称。"
+        : "");
+    if (problem) {
+      setIssue({ message: problem, field: true });
+      input.current?.focus();
+      return;
+    }
+    lock.current = true;
+    setSaving(true);
+    setIssue(undefined);
+    try {
+      await manager.rename(entry.id, next);
+      setReceipt({ message: "备份名称已保存", target: entry.id });
+      setEdit(undefined);
+    } catch (reason) {
+      // 目录和权限失败与名称无效分开。保留合法输入，原生只对已知的名称错误标红。
+      const message =
+        typeof reason === "string"
+          ? reason
+          : reason instanceof Error
+            ? reason.message
+            : "未能保存，请检查备份目录及可用空间。";
+      const field =
+        message === "已有同名备份，请使用其他名称" ||
+        message.startsWith("名称须为 1 至 80 个字符");
+      setIssue({ message, field });
+    } finally {
+      lock.current = false;
+      setSaving(false);
+    }
+  };
+  const feedback = stale
+    ? "原备份已变化或已移除。保留了当前输入，请核对列表后重新选择。"
+    : issue?.message;
+  return (
+    <div
+      className="backup-editor grow"
+      aria-busy={saving}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          !guardLayerEscape(event.nativeEvent)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          cancel();
+        }
+      }}
+    >
+      <div className="flex items-center">
+        <input
+          id="backup-name"
+          ref={input}
+          aria-label="备份名称"
+          aria-required="true"
+          className="field text-caption"
+          maxLength={80}
+          disabled={saving}
+          value={name}
+          aria-invalid={!stale && !!issue?.field}
+          aria-describedby={
+            feedback ? "backup-form-error backup-name-hint" : "backup-name-hint"
+          }
+          onChange={(event) => {
+            setIssue(undefined);
+            setEdit({ ...edit, name: event.target.value });
+          }}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Enter" ||
+              event.defaultPrevented ||
+              event.shiftKey ||
+              event.ctrlKey ||
+              event.altKey ||
+              event.metaKey ||
+              event.repeat ||
+              event.nativeEvent.isComposing ||
+              event.keyCode === 229
+            )
+              return;
+            event.preventDefault();
+            void save();
+          }}
+        />
+        <IconButton
+          title="保存名称"
+          disabled={saving || blocked || !changed || !next || stale}
+          disabledHint={
+            stale
+              ? "请重新核对原备份"
+              : !next
+                ? "请填写备份名称"
+                : !changed
+                  ? "仅名称有变化时可保存"
+                  : "正在处理，请稍候"
+          }
+          onClick={() => void save()}
+        >
+          <Check />
+        </IconButton>
+        <IconButton
+          title="取消改名"
+          disabled={saving}
+          disabledHint="正在保存名称"
+          onClick={cancel}
+        >
+          <X />
+        </IconButton>
+      </div>
+      <p className="muted text-caption" id="backup-name-hint">
+        仅修改显示名称，不移动原文件。
+        {entry.kind === "auto" &&
+          !entry.protected &&
+          "重命名后将保留这份备份，不再自动清理。"}
+      </p>
+      {feedback && (
+        <p id="backup-form-error" className="danger text-caption" role="alert">
+          {feedback}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** 列表按需读取，恢复前重新检查文件。读取失败和空目录分开呈现，禁止凭过期列表删除。 */
 export function BackupListSection({
+  state,
   manager,
   busy,
   dirty,
+  panelNotes,
 }: {
+  state: ReturnType<typeof useBackupListState>;
   manager: BackupManager;
+  /** 双库恢复阻止所有未保存编辑，提前点名面板中的具体内容，避免校验后才发现无法提交。 */
+  panelNotes?: string;
   busy: boolean;
   dirty: boolean;
 }) {
+  const client = useQueryClient();
   const {
-    data: entries = [],
+    data: listing,
     isFetching,
     error,
+    refetch,
   } = useQuery({
     queryKey: backupListKey,
     queryFn: () => invoke<BackupEntry[]>("backup_list"),
@@ -545,31 +752,101 @@ export function BackupListSection({
     staleTime: 0,
     gcTime: 0,
   });
+  const entries = listing ?? [];
   const [action, setAction] = useState<Action>();
   const [issue, setIssue] = useState("");
-  const [created, setCreated] = useState<string>();
   const inspecting = useRef(false);
   const heading = useRef<HTMLButtonElement>(null);
-  const focusAfterDelete = useRef(false);
-  const newRow = useRef<HTMLDivElement>(null);
+  // 操作已提交与列表已核实分开记录。读取失败只补读目录，避免成功提示挡住真正需要处理的失败。
+  const { edit, setEdit, receipt, setReceipt } = state;
+  const pendingRow = useRef<HTMLSpanElement>(null);
+  const refresh = useRef<HTMLButtonElement>(null);
+  const failure = useRef<HTMLParagraphElement>(null);
+  const returnFocus = useListFocus();
+  const list = useRef<HTMLDivElement>(null);
+  const interaction = useRef(0);
+  const manual = useRef(false);
+  useLayoutEffect(
+    () => () => {
+      interaction.current++;
+    },
+    [],
+  );
   useEffect(() => {
-    if (isFetching || busy) return;
-    if (focusAfterDelete.current) {
-      // 已删除行的菜单触发器不再存在，回到列表上方的可操作位置。
-      focusAfterDelete.current = false;
-      heading.current?.focus();
-    } else if (created) {
-      newRow.current?.scrollIntoView?.({ block: "nearest" });
-      newRow.current
-        ?.querySelector<HTMLElement>(".truncate")
-        ?.focus({ preventScroll: true });
-      setCreated(undefined);
+    if (isFetching || busy || action || (!receipt && !manual.current)) return;
+    // 原生提交触发失效后，观察者可能还没收到新结果。缓存和界面一致时才转交焦点与更新反馈。
+    const query = client.getQueryState(backupListKey);
+    if (
+      query?.fetchStatus !== "idle" ||
+      query.data !== listing ||
+      query.error !== error
+    )
+      return;
+    const owned =
+      document.activeElement === document.body ||
+      document.activeElement === heading.current ||
+      document.activeElement === refresh.current;
+    if (owned) {
+      const next =
+        error || !receipt
+          ? refresh.current
+          : (pendingRow.current ?? heading.current);
+      next?.focus({ preventScroll: true });
+      // 新行可能刚好出现在滚动区最底边。将整行带入可读位置，避免通知擦过名称或下一次操作。
+      const row = next?.closest(".backup-item");
+      (row ?? next)?.scrollIntoView?.({ block: row ? "center" : "nearest" });
+      if (error) failure.current?.scrollIntoView?.({ block: "nearest" });
     }
-  }, [action, busy, created, isFetching]);
+    if (receipt && !error) {
+      // 用户在补读前已经知道写入成功，或已经离开该操作，不再重复弹出相同的成功结果。
+      if (owned && !manual.current) toast.success(receipt.message);
+      setReceipt(undefined);
+    }
+    manual.current = false;
+  }, [action, busy, client, receipt, setReceipt, isFetching, error, listing]);
   if (!manager.desktop) return null;
+  const named = entries.map((entry) => ({ entry, name: displayName(entry) }));
+  const describe = rowLabels(named);
+  const blocked = busy || isFetching || !!error;
+  const changing = blocked || !!edit;
+  const reason = error
+    ? "请先刷新备份列表"
+    : edit
+      ? "请先保存或取消改名"
+      : "正在处理，请稍候";
+  const editor = edit && (
+    <BackupNameEditor
+      state={state}
+      entries={entries}
+      manager={manager}
+      blocked={blocked}
+      onCancel={() => {
+        // 被刷新移除时没有原按钮，退回列表刷新，不把焦点给同名副本或相邻删除键。
+        returnFocus(
+          () =>
+            Array.from(
+              list.current?.querySelectorAll<HTMLButtonElement>(
+                "[data-rename-id]:not(:disabled)",
+              ) ?? [],
+            ).find((button) => button.dataset.renameId === edit.entry.id) ??
+            refresh.current,
+        );
+        setEdit(undefined);
+      }}
+    />
+  );
   const total = entries.reduce((sum, item) => sum + item.bytes, 0);
   const inspect = async (entry: BackupEntry) => {
-    if (inspecting.current || busy) return;
+    if (inspecting.current || changing) return;
+    interaction.current++;
+    if (panelNotes && entry.kind !== "safety") {
+      setIssue(
+        "禅道面板还有" +
+          panelNotes +
+          "未带入，请先返回「管理已选」保留内容或清空选择，再恢复。",
+      );
+      return;
+    }
     if (dirty) {
       setIssue(
         "禅道地址或项目规则尚未保存，请先保存修改，或退出设置并放弃修改。",
@@ -593,7 +870,6 @@ export function BackupListSection({
       inspecting.current = false;
     }
   };
-  const blocked = busy || isFetching;
   const notice = error ? "" : retentionNotice(entries, manager.policy);
   return (
     <section className="settings-card" aria-label="本机安全备份">
@@ -611,8 +887,9 @@ export function BackupListSection({
         <button
           ref={heading}
           className="btn shrink-0"
-          disabled={blocked}
+          disabled={changing}
           onClick={() => {
+            interaction.current++;
             setIssue("");
             setAction({ kind: "create" });
           }}
@@ -651,21 +928,27 @@ export function BackupListSection({
       <div>
         <div className="setting-row">
           <strong className="grow">历史备份</strong>
-          {!error && !isFetching && (
+          {listing && (
             <span className="muted text-caption">
               {entries.length} 份 · {formatBytes(total)}
             </span>
           )}
           <IconButton
             title="刷新备份列表"
-            disabled={blocked}
+            ref={refresh}
+            aria-describedby={error ? "backup-read-error" : undefined}
+            aria-busy={isFetching}
+            disabled={busy || isFetching}
             disabledHint="正在处理，请稍候"
             onClick={() => {
               setIssue("");
-              manager.refresh();
+              interaction.current++;
+              manual.current = document.activeElement === refresh.current;
+              // 手动连点合并在途请求；写入后的强制失效仍由管理器负责。
+              void refetch({ cancelRefetch: false });
             }}
           >
-            <RefreshCw />
+            <RefreshCw className={isFetching ? "animate-spin" : undefined} />
           </IconButton>
         </div>
         {issue && (
@@ -673,55 +956,63 @@ export function BackupListSection({
             {issue}
           </p>
         )}
-        {error ? (
-          <p className="danger" role="alert">
+        {error && (
+          <p
+            id="backup-read-error"
+            ref={failure}
+            className="danger"
+            role="alert"
+          >
+            {receipt && receipt.message + "。"}
             {typeof error === "string"
               ? error
-              : "读取备份失败，请检查权限后刷新列表。"}
+              : "读取备份失败，请检查目录和权限"}
+            {listing
+              ? "。列表尚未更新，请刷新备份列表。"
+              : "。请刷新备份列表。"}
           </p>
+        )}
+        {edit &&
+          !isFetching &&
+          !entries.some((entry) => entry.id === edit.entry.id) && (
+            <div className="backup-item">{editor}</div>
+          )}
+        {!listing ? (
+          !error && (
+            <p className="muted" role="status">
+              正在读取备份…
+            </p>
+          )
         ) : !entries.length ? (
-          <p className="muted">
-            {isFetching ? "正在读取备份…" : "暂无本机备份"}
-          </p>
+          <p className="muted">暂无本机备份</p>
         ) : (
-          <div className="backup-list scroll" aria-busy={isFetching}>
-            {entries.map((entry) => {
-              const name = displayName(entry);
-              const items: React.ComponentProps<typeof Actions>["items"] = [
-                [
-                  "打开所在位置",
-                  FolderOpen,
-                  () => void reveal("entry", entry.id),
-                ],
-              ];
-              if (entry.valid)
-                items.push(
-                  [
-                    "修改名称",
-                    Pencil,
-                    () => {
-                      setIssue("");
-                      setAction({ kind: "rename", entry });
-                    },
-                  ],
-                  [
-                    "删除备份",
-                    Trash2,
-                    () => {
-                      setIssue("");
-                      setAction({ kind: "remove", entry });
-                    },
-                  ],
+          <div
+            className="backup-list scroll"
+            data-notice-region
+            aria-busy={isFetching}
+            ref={list}
+          >
+            {named.map((row) => {
+              const { entry, name } = row;
+              const target = describe(row);
+              if (edit?.entry.id === entry.id)
+                return (
+                  <div key={entry.id} className="setting-row backup-item">
+                    {editor}
+                  </div>
                 );
               return (
-                <div
-                  className="setting-row backup-item"
-                  key={entry.id}
-                  ref={created === entry.id ? newRow : undefined}
-                >
+                <div className="setting-row backup-item" key={entry.id}>
                   <div className="grow">
                     <HoverTip content={name} overflowOnly>
-                      <span tabIndex={0} className="truncate block">
+                      <span
+                        ref={
+                          receipt?.target === entry.id ? pendingRow : undefined
+                        }
+                        tabIndex={0}
+                        className="truncate block"
+                        aria-label={target !== name ? target : undefined}
+                      >
                         {name}
                       </span>
                     </HoverTip>
@@ -737,19 +1028,67 @@ export function BackupListSection({
                       )}
                     </p>
                   </div>
-                  <div className="flex items-center shrink-0 gap-1">
+                  <div className="backup-actions flex items-center shrink-0 gap-1">
+                    {/* 只传受控 ID 打开目录。即使某一份无法恢复，也保留在磁盘中检查它的入口。 */}
+                    <IconButton
+                      title="打开所在位置"
+                      aria-label={"打开所在位置 · " + target}
+                      disabled={blocked}
+                      disabledHint={reason}
+                      onClick={() => {
+                        const request = ++interaction.current;
+                        setIssue("");
+                        void reveal("entry", entry.id).catch((reason) => {
+                          if (request === interaction.current)
+                            setIssue(openFailure(reason));
+                        });
+                      }}
+                    >
+                      <FolderOpen />
+                    </IconButton>
                     {entry.valid && (
-                      <button
-                        className="btn"
-                        disabled={blocked}
-                        aria-label={"恢复「" + name + "」"}
-                        onClick={() => void inspect(entry)}
-                      >
-                        <RotateCcw />
-                        恢复
-                      </button>
+                      <>
+                        <IconButton
+                          title="修改名称"
+                          aria-label={"修改名称 · " + target}
+                          disabled={changing}
+                          disabledHint={reason}
+                          data-rename-id={entry.id}
+                          onClick={() => {
+                            interaction.current++;
+                            setIssue("");
+                            setEdit({ entry, original: name, name });
+                          }}
+                        >
+                          <Pencil />
+                        </IconButton>
+                        <IconButton
+                          title="删除备份"
+                          className="icon danger"
+                          aria-label={"删除备份 · " + target}
+                          aria-haspopup="dialog"
+                          disabled={changing}
+                          disabledHint={reason}
+                          onClick={() => {
+                            interaction.current++;
+                            setIssue("");
+                            setAction({ kind: "remove", entry });
+                          }}
+                        >
+                          <Trash2 />
+                        </IconButton>
+                        <button
+                          className="btn ghost"
+                          disabled={changing}
+                          aria-label={"恢复「" + target + "」"}
+                          aria-haspopup="dialog"
+                          onClick={() => void inspect(entry)}
+                        >
+                          <RotateCcw />
+                          恢复
+                        </button>
+                      </>
                     )}
-                    <Actions name={name} items={items} disabled={blocked} />
                   </div>
                 </div>
               );
@@ -761,12 +1100,30 @@ export function BackupListSection({
         <BackupDialog
           manager={manager}
           action={action}
-          entries={entries}
           busy={busy}
-          close={(id, removed) => {
-            focusAfterDelete.current = !!removed;
+          close={(result) => {
+            if (result) {
+              if (action.kind === "create" && result.created)
+                setReceipt({
+                  message: "本机备份已创建",
+                  target: result.created,
+                });
+              if (action.kind === "remove") {
+                const index = entries.findIndex(
+                  (item) => item.id === action.entry.id,
+                );
+                const neighbor =
+                  index < 0
+                    ? undefined
+                    : (entries[index + 1] ?? entries[index - 1]);
+                // 按打开对话框时的相邻 ID 回到可读位置，无剩余项才回到列表上方。
+                setReceipt({
+                  message: "备份已删除",
+                  target: neighbor?.id ?? "",
+                });
+              }
+            }
             setAction(undefined);
-            if (id) setCreated(id);
           }}
         />
       )}

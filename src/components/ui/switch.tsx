@@ -7,12 +7,15 @@ import * as Primitive from "@radix-ui/react-switch";
 export function Switch({
   id,
   label,
+  describedBy,
   checked,
   disabled,
   onChange,
 }: {
   id?: string;
   label: string;
+  /** 无法读取状态等需要区别于「已关闭」的说明，引用同一行或本组已有的错误元素。 */
+  describedBy?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
@@ -21,6 +24,7 @@ export function Switch({
     <Primitive.Root
       id={id}
       aria-label={label}
+      aria-describedby={describedBy}
       className="ui-switch"
       checked={checked}
       disabled={disabled}

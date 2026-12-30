@@ -6,6 +6,7 @@ import {
   changeInterface,
   levels,
   useInterfacePrefs,
+  useZoomNotice,
   zoomTo,
 } from "../../lib/interfacePrefs";
 import { HelpTip } from "../ui/HelpTip";
@@ -16,6 +17,7 @@ import { WindowPreferences } from "./WindowPreferences";
 /** 系统登记由原生入口核实，不从个人备份读入托盘或开机启动状态。 */
 export function InterfaceRows({ busy }: { busy: boolean }) {
   const prefs = useInterfacePrefs();
+  const notice = useZoomNotice();
   return (
     <>
       <div className="setting-row">
@@ -27,6 +29,7 @@ export function InterfaceRows({ busy }: { busy: boolean }) {
         </div>
         <SegmentedControl
           label="界面密度"
+          size="sm"
           className="filters"
           value={prefs.density}
           items={
@@ -39,21 +42,34 @@ export function InterfaceRows({ busy }: { busy: boolean }) {
         />
       </div>
       <div className="setting-row">
-        <div className="grow flex gap-1 items-center">
-          <strong>界面缩放</strong>
-          <HelpTip title="界面缩放">
-            只缩放本应用，可与 Windows 显示缩放叠加。按 Ctrl + 0 恢复 100%。
-          </HelpTip>
+        <div className="grow">
+          <div className="flex gap-1 items-center">
+            <strong>界面缩放</strong>
+            <HelpTip title="界面缩放">
+              只缩放本应用，可与 Windows 显示缩放叠加。按 Ctrl + 0 恢复 100%。
+            </HelpTip>
+          </div>
+          {notice && (
+            <p role="status" className="danger text-caption">
+              {notice}
+            </p>
+          )}
         </div>
-        <Select
-          className="interface-choice"
+        <SegmentedControl
+          size="sm"
+          className="filters"
           label="界面缩放"
-          disabled={busy}
           value={String(prefs.zoom)}
-          options={levels.map((v) => [String(v), v + "%"])}
-          onChange={(v) =>
-            void zoomTo(levels.find((x) => x === Number(v)) ?? 100)
-          }
+          items={levels.map((value) => ({
+            value: String(value),
+            label: value + "%",
+            disabled: busy,
+          }))}
+          onValueChange={(value) => {
+            const target = levels.find((level) => String(level) === value);
+            if (target) void zoomTo(target);
+          }}
+          onRepeat={() => void zoomTo(prefs.zoom)}
         />
       </div>
       <div className="setting-row">

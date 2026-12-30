@@ -152,22 +152,49 @@ export function findFragments(
     .map((item) => item.p);
 }
 
-/** 悬停展示原模板摘要，不拼入本次填写值。正文匹配时优先展示命中位置附近的文字。 */
+/**
+ * 截取当前列表所展示的原文。多个词相距较远时，以正文顺序展示摘录，不因查询先后改变核对位置。
+ * @param body 模板原文或已经选中的历史正文，不能从工作台补入实时填写。
+ * @param query 已完成交集匹配的查询；标题、分类等命中词可能不在正文。
+ * @returns 合并空白的一行。保留原有单段长度，多段共享同一空间，只截短展示，不参与排序与匹配。
+ */
 export function excerpt(body: string, query: string) {
-  if (!query.trim()) return body.slice(0, 150).replace(/\s+/g, " ").trim();
-  const text = body;
-  const lower = text.toLowerCase();
-  const hit =
-    query
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .map((word) => lower.indexOf(word))
-      .find((index) => index >= 0) ?? 0;
-  const start = Math.max(0, hit - 6);
+  // 按原有 UTF-16 预算截取。不得拆开表情或生僻字的代理对，也不为短摘要展开整个长正文。
+  const segment = (start: number, end: number) =>
+    body
+      .slice(start, end)
+      .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "")
+      .replace(/\s+/g, " ");
+  if (!query.trim()) return segment(0, 150).trim();
+  const lower = body.toLowerCase();
+  const positions = [...new Set(query.toLowerCase().trim().split(/\s+/))]
+    .map((word) => ({ index: lower.indexOf(word), size: word.length }))
+    .filter((hit) => hit.index >= 0)
+    .sort((a, b) => a.index - b.index || b.size - a.size);
+  const first = positions[0]?.index ?? 0;
+  const length = 120;
+  const start = Math.max(0, first - 6);
+  const starts = [start];
+  // 大多数结果仍使用原来的一整段。远距离命中最多展示三段，避免单个摘要挤占整行。
+  if (positions.some((hit) => hit.index + hit.size > start + length)) {
+    for (const hit of positions) {
+      if (starts.length === 3) break;
+      const previous = starts[starts.length - 1];
+      if (
+        hit.index + hit.size > previous + length / 3 &&
+        hit.index > previous + 6
+      )
+        starts.push(hit.index - 6);
+    }
+  }
+  const part = Math.floor(length / starts.length);
+  const sections = starts.map((from, i) => {
+    const end = Math.min(from + part, starts[i + 1] ?? body.length);
+    return segment(from, end);
+  });
   return (
     (start ? "…" : "") +
-    text.slice(start, start + 120).replace(/\s+/g, " ") +
-    (text.length > start + 120 ? "…" : "")
+    sections.join("…") +
+    (body.length > starts[starts.length - 1] + part ? "…" : "")
   );
 }

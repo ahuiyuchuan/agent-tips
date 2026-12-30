@@ -10,6 +10,9 @@ import {
   matchManual,
   combinePage,
   reconcile,
+  removedTicket,
+  pendingTicket,
+  changedTicket,
   recommend,
   renderBatch,
   mergeTickets,
@@ -88,6 +91,28 @@ describe("工单导入与增量数据", () => {
     )[0];
     expect(changed.warning).toContain("信息变化");
     expect(changed.note).toBe("保留");
+  });
+  it("未确认的信息变化经过分页缺失后仍须确认，已移出的标题不因只取到前一页而重新展示", () => {
+    const complete = combinePage(undefined, page, 1);
+    const partial = { ...complete, tasks: [] };
+    const absent = { ...partial, task_total: 0 };
+    const updated = reconcile(
+      [{ ...task, title: "上次已确认", note: "原说明" }],
+      complete,
+    );
+    const next = reconcile(updated, partial);
+    expect(pendingTicket(next[0])).toBe(true);
+    expect(changedTicket(next[0])).toBe(false);
+    expect(changedTicket(reconcile(next, complete)[0])).toBe(true);
+    const hidden = reconcile(updated, absent);
+    const later = reconcile(hidden, partial);
+    expect(removedTicket(later[0])).toBe(true);
+    expect(later[0].note).toBe("原说明");
+    expect(changedTicket(reconcile(later, complete)[0])).toBe(true);
+    // 普通翻页后内容和确认范围都没有变化，无须二次确认。
+    expect(
+      reconcile(reconcile([task], partial), complete)[0].warning,
+    ).toBeUndefined();
   });
   it("精确匹配优先、多义和跨项目都不决定代码归属", () => {
     const r = { ...demoRule, name: "a" };

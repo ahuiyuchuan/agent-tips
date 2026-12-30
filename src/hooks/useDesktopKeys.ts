@@ -5,6 +5,48 @@
 import { useEffect, useRef } from "react";
 import { stepZoom } from "../lib/interfacePrefs";
 
+/**
+ * 只有实际移动焦点的导航键才切换到键盘模式，中文选字和文本域的光标编辑沿用原生提示。
+ * 每个窗口由 App 注册一次，切换设置页时不重置；根组件卸载时解除捕获监听。
+ */
+export function useInputModality() {
+  useEffect(() => {
+    const root = document.documentElement;
+    const keys = new Set([
+      "Tab",
+      "ArrowUp",
+      "ArrowDown",
+      "ArrowLeft",
+      "ArrowRight",
+      "Home",
+      "End",
+      "PageUp",
+      "PageDown",
+    ]);
+    const keyboard = (event: KeyboardEvent) => {
+      if (
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        keys.has(event.key)
+      )
+        root.dataset.keyboard = "";
+    };
+    const pointer = () => {
+      delete root.dataset.keyboard;
+    };
+    window.addEventListener("keydown", keyboard, true);
+    window.addEventListener("pointerdown", pointer, true);
+    return () => {
+      pointer();
+      window.removeEventListener("keydown", keyboard, true);
+      window.removeEventListener("pointerdown", pointer, true);
+    };
+  }, []);
+}
+
 /** 按物理键兼容小键盘及不同布局，优先使用实际字符。 */
 export function useDesktopKeys(
   general: () => void,
@@ -23,6 +65,36 @@ export function useDesktopKeys(
       controlTarget = null;
     };
     const track = (event: KeyboardEvent) => {
+      // WebView 仍会将 Shift+Enter 或持续按住的回车转换为按钮点击，光靠业务快捷键判断挡不住。
+      // 仅保护可激活控件。编辑框保留换行、选区与组词，标准复制键仍交给当前工作台或顶层弹窗。
+      const target = event.target;
+      if (
+        (event.key === "Enter" || event.key === " ") &&
+        target instanceof Element &&
+        target.closest(
+          'button,a[href],summary,[role="button"],[role="switch"],[role="checkbox"]',
+        ) &&
+        !target.closest("input,textarea,[contenteditable=true]")
+      ) {
+        const append =
+          event.key === "Enter" &&
+          event.shiftKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !!target.closest('[aria-keyshortcuts~="Shift+Enter"]');
+        if (
+          event.repeat ||
+          event.keyCode === 229 ||
+          event.isComposing ||
+          event.altKey ||
+          (event.shiftKey && !append) ||
+          (event.ctrlKey && event.metaKey) ||
+          (event.key === " " && (event.ctrlKey || event.metaKey))
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }
       controlTarget =
         event.key === "Control" &&
         !event.repeat &&
@@ -40,7 +112,12 @@ export function useDesktopKeys(
         disarm();
         if (!armed || !event.ctrlKey) return;
       }
-      if (event.defaultPrevented || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        (event.ctrlKey && event.metaKey)
+      )
+        return;
       const ctrl = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       const escape = key === "escape" && !ctrl && !event.shiftKey;

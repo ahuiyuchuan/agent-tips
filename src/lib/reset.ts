@@ -39,7 +39,12 @@ export function checkedSession(session: ResetSession) {
   return result.data;
 }
 
-/** 补缺前按 ID 比对，在同一作用域避开重名。所有后缀只加在本次补入的内容上。 */
+/**
+ * 补缺前按 ID 比对，在同一作用域避开重名。所有后缀只加在本次补入的内容上。
+ * @param current 已验证的原库快照，使用保存顺序，不能是按收藏、搜索或工作台临时项排序的视图
+ * @returns 预览与提交共用的计划。没有实际新增、恢复及阶段回绑时沿用原快照，不触发重置
+ * @throws 补齐结果包含不合法引用时终止，原快照保持不变
+ */
 export function fillMissing(current: Library) {
   const additions: string[] = [],
     conflicts: string[] = [];
@@ -96,8 +101,13 @@ export function fillMissing(current: Library) {
       s.role &&
       !current.prompts.some((p) => p.id === s.role) &&
       prompts.some((p) => p.id === s.role)
-    )
+    ) {
+      const parent = flows.find((f) => f.id === s.flowId);
+      additions.push(
+        "阶段关联 · " + (parent ? parent.name + " → " : "") + s.name,
+      );
       return { ...s, promptId: s.role };
+    }
     return s;
   });
   const shortcuts = defaults.shortcutIds.filter(
@@ -108,6 +118,16 @@ export function fillMissing(current: Library) {
       (id) => "快捷追问 · " + prompts.find((p) => p.id === id)!.name,
     ),
   );
+  // 所有可能改变内容的操作都已加入计划，包括有原 ID 但被逻辑删除的项与阶段回绑。
+  // 没有缺项时不要为序列化顺序或历史默认字段创建一次无效写入。
+  if (!additions.length)
+    return {
+      source: current,
+      data: current,
+      additions,
+      conflicts,
+      changed: false,
+    };
   const data = librarySchema.parse({
     ...current,
     prompts,
@@ -115,8 +135,9 @@ export function fillMissing(current: Library) {
     shortcutIds: [...current.shortcutIds, ...shortcuts],
     organization: { ...original, categories, flows, stages },
   });
-  return { data, additions, conflicts };
+  return { source: current, data, additions, conflicts, changed: true };
 }
+export type BuiltinsPlan = ReturnType<typeof fillMissing>;
 
 /**
  * 只按稳定 ID 还原内置项，名称相同的自定义内容保留原 ID。历史版本迁出的模板也按用户内容处理。
@@ -124,6 +145,7 @@ export function fillMissing(current: Library) {
  * @param kind 本次明确确认的恢复范围。
  * @param drafts 当前窗口暂存的草稿。恢复偏好重新开启保存时需要一并接回。
  * @param savedWorkspace 最近一次保存的工作台，默认取本机版本。恢复偏好时也接回仅本次会话的保存点。
+ * @param preview 恢复内置内容时传回已展示的同一份计划，版本改变须重新确认
  * @returns 完整数据与暂存草稿。已有 ID 和引用不需要重写。
  * @throws 数据结构或组合依赖无效时抛出校验错误，原快照不变。
  */
@@ -132,22 +154,25 @@ export function planReset(
   kind: ResetKind,
   drafts: WorkspaceDraft[],
   savedWorkspace = current.savedWorkspace,
+  preview?: BuiltinsPlan,
 ) {
+  if (kind === "builtins") {
+    const plan = preview ?? fillMissing(current);
+    if (plan.source !== current)
+      throw Error("提示词库已变化，请重新查看要补齐的内容。");
+    return { data: plan.data, drafts };
+  }
   const base = librarySchema.parse(defaults);
   if (kind === "factory") return { data: base, drafts: [] };
-  if (kind === "settings") {
-    const data = librarySchema.parse({
-      ...current,
-      theme: base.theme,
-      remember: base.remember,
-      dismissStar: base.dismissStar,
-      globalSearch: base.globalSearch,
-      persistDrafts: base.persistDrafts,
-      workspaceDrafts: drafts,
-      savedWorkspace,
-    });
-    return { data, drafts };
-  }
-
-  return { data: fillMissing(current).data, drafts };
+  const data = librarySchema.parse({
+    ...current,
+    theme: base.theme,
+    remember: base.remember,
+    dismissStar: base.dismissStar,
+    globalSearch: base.globalSearch,
+    persistDrafts: base.persistDrafts,
+    workspaceDrafts: drafts,
+    savedWorkspace,
+  });
+  return { data, drafts };
 }

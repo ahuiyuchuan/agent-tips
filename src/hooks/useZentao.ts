@@ -23,6 +23,10 @@ interface Session {
   warning?: string;
 }
 type Config = Library["integration"];
+/** 当前窗口内尚未完成的设置步骤。只保留重试所需的偏好或失败标识，不携带口令、不持久化、不自动重试。 */
+type ConnectionIssue =
+  | { kind: "save"; patch: Pick<Config, "server" | "remember" | "binding"> }
+  | { kind: "forget"; preference: boolean; credentials: boolean };
 const ttl = 120000;
 export type Sort = "id" | "priority" | "deadline";
 const initialView = () => ({
@@ -65,18 +69,43 @@ export async function desktop<T>(
  */
 export function useZentao(config: Config, detach: () => void) {
   const [session, setSession] = useState<Session>();
+  // 连接表单随设置页卸载，部分成功的补救入口仍须在同一窗口再次进入时可用。
+  const [connectionIssue, setConnectionIssue] = useState<ConnectionIssue>();
   const [data, setData] = useState<Results>();
   const [selected, setSelected] = useState<Ticket[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expired, setExpired] = useState(false);
+  // 到期重验只是暂时忙碌。明确拒绝访问或登录过期后，重试期间也不得再显示旧的远端内容。
+  const [restricted, setRestricted] = useState(false);
+  const [restored, setRestored] = useState(false);
   const [choices, setChoices] = useState({ task: "", bug: "" });
   const [prefs] = useState(preferences);
   const [kind, setKind] = useState<Kind>(prefs.kind);
   const [sort, setSort] = useState<Sort>(prefs.sort);
   const [views, setViews] = useState(initialViews);
   const [showSelected, setShowSelected] = useState(false);
+  // 只在新增异常或异常内容变化时提示一次。编辑备注和同一轮重验不反复顶开已收起的列表。
+  const previousWarnings = useRef(new Set<string>());
+  useEffect(() => {
+    const next = new Set(
+      selected
+        .filter((t) => t.warning)
+        .map((t) =>
+          JSON.stringify([t.link, t.kind, t.id, t.warning, t.title, t.status]),
+        ),
+    );
+    if (
+      !restricted &&
+      [...next].some((key) => !previousWarnings.current.has(key))
+    )
+      setShowSelected(true);
+    previousWarnings.current = next;
+  }, [selected, restricted]);
   const [supplement, setSupplement] = useState("");
+  // 只记住确实套用过的本批说明。单条动作、仅关联和独立复制都不能替用户确认这段填写。
+  const appliedSupplement = useRef("");
+  const browsedPages = useRef(1);
   const [approved, setApproved] = useState("");
   const [connecting, setConnecting] = useState(false);
   const connectingLock = useRef(false);
@@ -101,6 +130,7 @@ export function useZentao(config: Config, detach: () => void) {
     setApproved("");
     setShowSelected(false);
     setSupplement("");
+    appliedSupplement.current = "";
     setChoices({ task: "", bug: "" });
   };
   const serial = useRef(0),
@@ -108,6 +138,12 @@ export function useZentao(config: Config, detach: () => void) {
   const restoreAttempted = useRef("");
   // 一次主动使用只允许一次自动更新。窗口闲置、隐藏或失败时不连续请求。
   const armed = useRef(false);
+  // 新身份不沿用上个账号的关键字、筛选、滚动、错误或已浏览页数。
+  const resetViews = () => {
+    browsedPages.current = 1;
+    scrolls.current = { task: 0, bug: 0 };
+    setViews(initialViews());
+  };
   const reset = () => {
     loginSerial.current++;
     connectingLock.current = false;
@@ -119,19 +155,31 @@ export function useZentao(config: Config, detach: () => void) {
     setError("");
     setData(undefined);
     clearSelection();
-    scrolls.current = { task: 0, bug: 0 };
-    setViews(initialViews());
+    resetViews();
     lastEnter.current = 0;
     setConnecting(false);
     setExpired(false);
+    setRestricted(false);
+    setRestored(false);
     detach();
   };
   const logout = async (preserveCredentials = false) => {
     // 阻止退出后因 session 清空而再次触发同地址启动恢复。
     restoreAttempted.current = config.server.trim();
     reset();
-    if (isTauri())
+    // 已结束的会话不能再补写绑定。只退出会话时，未完成的关闭记忆操作仍由用户决定何时重试。
+    setConnectionIssue((issue) =>
+      issue?.kind === "forget" ? issue : undefined,
+    );
+    if (isTauri()) {
       await desktop(preserveCredentials ? "zen_sign_out" : "zen_logout");
+      if (!preserveCredentials)
+        setConnectionIssue((issue) =>
+          issue?.kind === "forget" && issue.preference
+            ? { ...issue, credentials: false }
+            : undefined,
+        );
+    }
   };
   const login = async (input: {
     account: string;
@@ -164,13 +212,17 @@ export function useZentao(config: Config, detach: () => void) {
         loading.current = false;
         setBusy(false);
         if (!sameIdentity) {
+          resetViews();
           clearSelection();
           setData(undefined);
           detach();
         }
         setError("");
         setExpired(false);
+        setRestored(input.restore);
         restoreAttempted.current = (input.server ?? config.server).trim();
+        // 新认证已决定系统凭据的处理方式，不能让上次账号的清理动作作用于新绑定。
+        setConnectionIssue(undefined);
         setSession(user);
         // 手动登录由表单汇总地址和系统凭据的保存结果，避免同时报成功和失败。
         if (input.restore && user.warning) toast.warning(user.warning);
@@ -253,8 +305,9 @@ export function useZentao(config: Config, detach: () => void) {
       return;
     const epoch = serial.current;
     const page = action === "more" && data ? data.page + 1 : 1;
-    // 自动刷新一次取回已浏览范围，避免重刷首屏后把后续页的关联误判为未核实。
-    const pages = action === "auto" && data ? Math.min(data.page, 100) : 1;
+    // 手动、自动和失败重试都按已浏览范围一次核实。禁用缓存时失败可能清空 data，
+    // 页数只在身份变更或实际重读后调整，不逐页重放请求。
+    const pages = action === "more" ? 1 : Math.min(browsedPages.current, 100);
     lastEnter.current = Date.now();
     loading.current = true;
     setBusy(true);
@@ -268,14 +321,20 @@ export function useZentao(config: Config, detach: () => void) {
       if (epoch !== serial.current) return;
       const next = combinePage(data, result, page);
       if (pages > 1) next.page = pages;
+      browsedPages.current = next.page;
       setData(next);
+      setRestricted(false);
       setExpired(Date.now() - next.time >= ttl);
       setSelected((items) => reconcile(items, next));
     } catch (e) {
       if (epoch !== serial.current) return;
       const msg = message(e);
-      if (msg.includes("禅道登录已过期")) setExpired(true);
-      else if (!config.cache || msg.includes("权限")) setData(undefined);
+      const denied = msg.includes("禅道登录已过期") || msg.includes("权限");
+      if (denied) {
+        setRestricted(true);
+        setExpired(true);
+      }
+      if (denied || !config.cache) setData(undefined);
       setError(msg);
       // 列表仍保留失效原因，避免短暂提示消失后误用旧工单。
       toast.error(msg);
@@ -323,9 +382,12 @@ export function useZentao(config: Config, detach: () => void) {
     clearSelection,
     supplement,
     setSupplement,
+    appliedSupplement,
     approved,
     setApproved,
     session,
+    connectionIssue,
+    setConnectionIssue,
     login,
     logout,
     load,
@@ -338,6 +400,8 @@ export function useZentao(config: Config, detach: () => void) {
       else clearSelection();
     },
     expired,
+    restricted,
+    restored,
     choices,
     setChoices,
     kind,

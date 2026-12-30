@@ -61,7 +61,8 @@ const summary = {
   skipped: 0,
   updatedAt: "2026-01-01",
 };
-const test = vi.fn(),
+const removeSource = vi.fn(),
+  test = vi.fn(),
   save = vi.fn(),
   cancel = vi.fn(),
   view = vi.fn(),
@@ -120,7 +121,7 @@ function panel(id?: string, initial = defaults) {
           testSource: test,
           cancelTest: cancel,
           configure,
-          deleteSource: vi.fn(),
+          deleteSource: removeSource,
         }}
       />
     </TooltipProvider>
@@ -716,6 +717,7 @@ it("真实查询缓存成功变更后才显示抽屉内立即查看，可键盘�
   click("保存并选择");
   const action = await screen.findByRole("button", { name: "立即查看" });
   expect(action.closest(".source-panel")).toBeTruthy();
+  expect(document.activeElement).toBe(button("已选择新来源"));
   action.focus();
   expect(document.activeElement).toBe(action);
   fireEvent.click(action);
@@ -753,4 +755,123 @@ it("停止重试保留上一次明确失败和输入，旧响应不能覆盖随�
   expect(screen.queryByText("迟到的失败")).toBeNull();
   expect(button("保存并选择").hasAttribute("disabled")).toBe(false);
   expect(save).not.toHaveBeenCalled();
+});
+
+it("来源抽屉外点关闭，组合输入、键码229、长按不会把编辑或列表一起关掉", async () => {
+  panel();
+  await waitFor(() => expect(document.querySelector(".shade")).toBeTruthy());
+  expect(button("关闭来源管理")).toBeTruthy();
+  const mask = document.querySelector(".shade")!;
+  // Radix 在打开事件结束后才监听外点，避免打开面板的同一次点击关闭它。
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  fireEvent.pointerDown(mask, { pointerType: "mouse", button: 0 });
+  fireEvent.click(mask);
+  expect(close).toHaveBeenCalledTimes(1);
+  close.mockClear();
+  click("添加来源");
+  const url = element("目录文件地址");
+  for (const mod of [
+    { isComposing: true },
+    { keyCode: 229 },
+    { repeat: true },
+    { altKey: true },
+  ]) {
+    fireEvent.keyDown(url, { key: "Escape", ...mod });
+    expect(element("目录文件地址")).toBe(url);
+  }
+  fireEvent.keyDown(url, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(button("添加来源")));
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(button("添加来源"), { key: "Escape" });
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("删除来源成功后定位下一个来源，不额外切换来源", async () => {
+  const replace = panel();
+  const menu = button("开发团队的更多操作");
+  menu.focus();
+  fireEvent.keyDown(menu, { key: "Enter" });
+  const action = await screen.findByRole("menuitem", { name: "删除来源" });
+  action.focus();
+  fireEvent.keyDown(action, { key: "Enter" });
+  const confirm = await screen.findByRole("button", { name: "删除来源" });
+  removeSource.mockImplementationOnce(async () =>
+    replace({
+      ...defaults,
+      current: publicSource.id,
+      sources: [builtIn, publicSource],
+    }),
+  );
+  confirm.focus();
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(document.activeElement).toBe(button("已选择内部规范")),
+  );
+  expect(removeSource).toHaveBeenCalledExactlyOnceWith(privateSource.id);
+  expect(configure).not.toHaveBeenCalled();
+});
+
+// 保存 Promise 可以早于查询订阅返回。旧列表还没有新行时，不能把回焦请求当成普通取消提前消费。
+it("添加来源的成功回执先于列表发布时，按本次真实来源定位一次", async () => {
+  const publish = panel();
+  click("添加来源");
+  fill("https://demo.example/d");
+  patch("来源名称", "新来源");
+  click("保存并选择");
+  await screen.findByText("管理来源");
+  expect(screen.queryByText("立即查看")).toBeNull();
+  publish(next);
+  expect(document.activeElement).toBe(button("已选择新来源"));
+  button("添加来源").focus();
+  publish({ ...next });
+  expect(document.activeElement).toBe(button("添加来源"));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(configure).not.toHaveBeenCalled();
+});
+
+it("保存回执尚未出现在列表时先收到外部配置，不再对另一份同 ID 记录回焦", async () => {
+  const publish = panel();
+  click("添加来源");
+  fill("https://demo.example/d");
+  patch("来源名称", "新来源");
+  click("保存并选择");
+  await screen.findByText("管理来源");
+  button("完成").focus();
+  publish({ ...next });
+  expect(document.activeElement).toBe(button("完成"));
+  expect(screen.queryByText("立即查看")).toBeNull();
+  expect(configure).not.toHaveBeenCalled();
+});
+
+it("来源查询先刷新、保存后完成时只定位本次发布的新行", async () => {
+  let resolve!: (value: Settings) => void;
+  const receipt = new Promise<Settings>((done) => {
+    resolve = done;
+  });
+  save.mockReturnValueOnce(receipt);
+  const publish = panel();
+  click("添加来源");
+  fill("https://demo.example/d");
+  patch("来源名称", "新来源");
+  click("保存并选择");
+  publish(next);
+  expect(element("目录文件地址").matches(":disabled")).toBe(true);
+  await act(async () => resolve(next));
+  expect(document.activeElement).toBe(button("已选择新来源"));
+  expect(configure).not.toHaveBeenCalled();
+});
+
+it("等待来源发布时已用键盘移到其他操作，晚到的新行不能夺回焦点", async () => {
+  const publish = panel();
+  click("添加来源");
+  fill("https://demo.example/d");
+  patch("来源名称", "新来源");
+  click("保存并选择");
+  await screen.findByText("管理来源");
+  button("完成").focus();
+  publish(next);
+  expect(document.activeElement).toBe(button("完成"));
+  expect(button("立即查看")).toBeTruthy();
 });

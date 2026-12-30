@@ -334,6 +334,40 @@ fn unusable_periodic_backup_cannot_suppress_replacement_or_lose_unknown_files() 
     }
 }
 
+/// 自动副本只有真正写入别名后才退出轮换。关闭两库后重开，清理统计仍以磁盘记录为准。
+#[test]
+fn renamed_auto_remains_protected_across_reopen_and_second_rename() {
+    let dir = Temp::new();
+    let (db, online, root) = dir.db();
+    let id = create(&db, &online, &root, 1, None, Some(policy()))
+        .unwrap()
+        .id
+        .unwrap();
+    let before = list(&root).unwrap();
+    assert!(!before[0].protected);
+    assert_eq!(usage(&before), (1, before[0].bytes));
+
+    assert!(rename(&root, &id, "COM¹.txt").is_err());
+    assert!(!name_file(&root, &id).exists());
+    rename(&root, &id, "  发布前  ").unwrap();
+    assert_eq!(read_name(&name_file(&root, &id), &id).unwrap(), "发布前");
+    assert_eq!(usage(&list(&root).unwrap()), (0, 0));
+    rename(&root, &id, "二次核对").unwrap();
+    drop((db, online));
+
+    let _db = Library::open(dir.0.join("library.db")).unwrap();
+    let _online = Online::new(dir.0.join("online-prompts.db"));
+    let reopened = directory(&dir.0).unwrap();
+    let entries = list(&reopened).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, id);
+    assert_eq!(entries[0].name, "二次核对");
+    assert!(entries[0].protected && entries[0].valid);
+    assert_eq!(usage(&entries), (0, 0));
+    assert!(remove(&reopened, &id, true).is_err());
+    assert!(inspect(&reopened, &id).is_ok());
+}
+
 #[test]
 fn retention_preserves_renamed_manual_and_newest_even_over_budget() {
     let dir = Temp::new();

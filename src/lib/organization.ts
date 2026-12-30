@@ -48,7 +48,8 @@ export const organizationSchema = z
   })
   .strict()
   .superRefine((config, ctx) => {
-    for (const rows of [config.categories, config.flows, config.stages]) {
+    for (const key of ["categories", "flows", "stages"] as const) {
+      const rows = config[key];
       if (!distinct(rows.map((row) => row.id)))
         ctx.addIssue({ code: "custom", message: "配置 ID 重复" });
       const names = rows
@@ -60,7 +61,12 @@ export const organizationSchema = z
           ]),
         );
       if (!distinct(names))
-        ctx.addIssue({ code: "custom", message: "同一范围内的名称重复" });
+        // 表单按字段路径决定回焦，避免错误提示改字后丢失定位。不同流程允许重名。
+        ctx.addIssue({
+          code: "custom",
+          path: [key, "name"],
+          message: "同一范围内的名称重复",
+        });
     }
     if (
       !config.categories.some((c) => c.id === config.fallbackId && available(c))
@@ -115,12 +121,13 @@ export function seedOrganization(): Organization {
 }
 
 /**
- * 只在首次迁移时从旧分类字符串提取默认用途。缺失的已绑定 ID 回退到兜底，绝不按同名重新认领。
- * @param prompts 本地模板，不包含历史副本和临时在线试填。
- * @param saved 已解析配置，旧版本没有此字段。
- * @returns 无副作用的配置与模板快照。旧分类确定性分配 ID，重读或重试不会增殖。
+ * 为模板解析分类，不检查流程阶段。编辑器预览单份旧版本时也使用这套规则，
+ * 避免用不完整的提示词集合推算整份组织的阶段关联。
+ * @param prompts 本地模板或待比对的旧版本，不修改输入。
+ * @param saved 已校验的本机组织配置；首次迁移未提供时才从旧分类提取默认用途。
+ * @returns 解析后的模板及分类副本。已绑定的 ID 失效时退到兜底，不按同名认领。
  */
-export function organize(prompts: Prompt[], saved?: Organization) {
+export function bindCategories(prompts: Prompt[], saved?: Organization) {
   const config = saved ?? seedOrganization();
   const categories = [...config.categories];
   const byId = new Map(
@@ -152,11 +159,25 @@ export function organize(prompts: Prompt[], saved?: Organization) {
       constraint: p.constraint ?? (!saved && p.category === "规范"),
     };
   });
+  return { organization: { ...config, categories }, prompts: mapped };
+}
+
+/**
+ * 主库读取时按完整模板集合校正组织配置，旧分类确定性分配 ID，重读或重试不会增殖。
+ * @param prompts 本地库完整模板，不包含历史副本或临时在线试填。
+ * @param saved 已解析配置，旧版本没有此字段。
+ * @returns 不修改输入的组织配置与模板快照，失效的阶段关联置空。
+ */
+export function organize(prompts: Prompt[], saved?: Organization) {
+  const { organization: config, prompts: mapped } = bindCategories(
+    prompts,
+    saved,
+  );
   const present = new Set(prompts.map((p) => p.id));
   const stages = config.stages.map((s) =>
     s.promptId && !present.has(s.promptId) ? { ...s, promptId: null } : s,
   );
-  return { organization: { ...config, categories, stages }, prompts: mapped };
+  return { organization: { ...config, stages }, prompts: mapped };
 }
 
 /** 已删除的模板保留空关联，等待显式重新关联或补齐原种子。 */

@@ -4,8 +4,12 @@
  * @author ahui
  */
 import { roles, roleOf } from "./workflow";
-import { isMaterialField } from "./material-fields";
-import { references as fileReferences, pathsIn } from "./references";
+import { isMaterialField, materialFieldKinds } from "./material-fields";
+import {
+  references as fileReferences,
+  pathsIn,
+  type FileState,
+} from "./references";
 import { z } from "zod";
 import integration from "../data/integration.json";
 import {
@@ -256,6 +260,10 @@ export type PreviewSourceSegment = {
   end: number;
   kind: string;
   label: string;
+  /** 只在实际写入的变量片段标记原键。字段覆盖、资料核实均按来源判断，不从标签或相同文字猜测。 */
+  field?: string;
+  /** 仅在内存中定位当前会话的工单说明。不根据标题、数字编号或相同路径推断来源。 */
+  ticketLink?: string;
   promptId?: string;
   /** 无模板归属的独立来源。范围内的空行沿用本组底色，组间空行不指定此字段。 */
   standalone?: "tickets" | "input";
@@ -263,6 +271,8 @@ export type PreviewSourceSegment = {
   section?: string;
   /** 去重后的模板顺序，0 为主提示词，正整数为附加片段。独立输入和组间分隔符缺省。 */
   promptIndex?: number;
+  /** 仅供预览分段复制定位本模板首个未填项，不重新解析用户填入的花括号或其他模板。 */
+  missingField?: string;
 };
 type PreviewChunk = Omit<PreviewSourceSegment, "start" | "end"> & {
   text: string;
@@ -306,6 +316,69 @@ export function issueType(input: string) {
       : undefined;
 }
 
+/** 生成错误须定位到修复入口。手填链接、提示词分组、待核实工单并不共用一个输入框。 */
+export type PreviewIssue =
+  | {
+      target: "field";
+      field: string;
+      message: string;
+      /** 主模板与手填链接类型不相容。工作台可调整模板，独立填写只能修正链接。 */
+      templateConflict?: boolean;
+    }
+  | { target: "main"; group?: "task" | "bug"; message: string }
+  | { target: "tickets"; message: string };
+
+/**
+ * 资料字段与复制共用的明确类型错误。只看白名单字段和已经核实的属性；
+ * 普通说明、相对位置和未知属性不在此处阻断，未核实路径继续沿用复制前的风险确认。
+ * @param name 模板变量的规范名称。
+ * @param value 该变量实际填写的原文。
+ * @param states 当前批次的本地路径属性，不存在时仅校验网址。
+ * @returns 空串代表没有确定的类型错误。
+ */
+export function materialTypeError(
+  name: string,
+  value: string,
+  states?: ReadonlyMap<string, FileState>,
+) {
+  if (!isMaterialField(name) || !value.trim()) return "";
+  const kind = materialFieldKinds[name];
+  const url = /^https?:/i.test(value.trim());
+  const paths = states ? pathsIn(value) : [];
+  if (
+    kind === "file" &&
+    (url || paths.some((path) => states?.get(path) === "folder"))
+  )
+    return "请选择文件";
+  if (
+    kind === "folder" &&
+    (url ||
+      paths.some((path) =>
+        ["file", "locationOnly"].includes(states?.get(path) ?? ""),
+      ))
+  )
+    return "请选择文件夹";
+  if (url && !validUrl(value.trim())) return "请填写完整的 HTTP 或 HTTPS 网址";
+  return "";
+}
+
+/** 在当前生成结果中核对实际写入的字段，不检查被取消的成员或在线目录的静态正文。 */
+export function materialIssue(
+  result: { text: string; segments: PreviewSourceSegment[] },
+  states?: ReadonlyMap<string, FileState>,
+): PreviewIssue | undefined {
+  for (const { field, start, end } of result.segments) {
+    if (!field || !isMaterialField(field)) continue;
+    const error = materialTypeError(
+      field,
+      result.text.slice(start, end),
+      states,
+    );
+    if (error)
+      return { target: "field", field, message: field + " · " + error };
+  }
+}
+
 /**
  * 解析选中的提示词。重复 ID 仅保留首次出现的位置，多个模板共享同名输入。
  * @param prompts 按组合顺序排列的提示词，允许为空。
@@ -346,6 +419,7 @@ export function compose(
     const pattern =
       /^[ \t]*(?:[^{}\r\n：:]{1,28}[：:][ \t]*)?\{\{[ \t]*([^{}\r\n]+?)[ \t]*\}\}[ \t]*(?:\r?\n|$)|\{\{([^{}\r\n]+)\}\}/gm;
     const parts: PreviewChunk[] = [];
+    let missingField: string | undefined;
     let cursor = 0,
       tail = "",
       omitted = false;
@@ -376,7 +450,10 @@ export function compose(
       else fields.add(name);
       if (!optional) mandatory.add(name);
       const input = value(name);
-      if (!input && !optional) continue;
+      if (!input && !optional) {
+        missingField ??= name;
+        continue;
+      }
       tail += p.body.slice(cursor, match.index);
       cursor = match.index + raw.length;
       if (
@@ -393,6 +470,7 @@ export function compose(
         {
           text: input,
           kind: "variable",
+          field: name,
           label: (isMaterialField(name) ? "参考资料 · " : "模板变量 · ") + name,
           promptId: p.id,
         },
@@ -432,6 +510,7 @@ export function compose(
                 text: references.slice(segment.start, segment.end),
                 kind: segment.kind,
                 label: segment.label,
+                ticketLink: segment.ticketLink,
                 promptId: p.id,
               }))
             : [
@@ -454,7 +533,12 @@ export function compose(
       parts[last].text = parts[last].text.replace(/(?:\r?\n)+$/, "");
     }
     // 变量、说明和工单仍属于写入它们的模板。展示层据此分组，不根据内容或来源种类猜测。
-    return parts.map((part) => ({ ...part, section, promptIndex }));
+    return parts.map((part) => ({
+      ...part,
+      section,
+      promptIndex,
+      missingField,
+    }));
   });
   const notes = value(notesKey);
   if (!noted && notes)
@@ -496,11 +580,14 @@ export function compose(
         start,
         end: text.length,
         kind: chunk.kind,
+        ...(chunk.field ? { field: chunk.field } : {}),
+        ...(chunk.ticketLink ? { ticketLink: chunk.ticketLink } : {}),
         standalone: chunk.standalone,
         label: chunk.label,
         promptId: chunk.promptId,
         section: chunk.section,
         promptIndex: chunk.promptIndex,
+        ...(chunk.missingField ? { missingField: chunk.missingField } : {}),
       });
     }
   };
@@ -516,11 +603,23 @@ export function compose(
     errors.push("链接不能为空");
   if (links && links.split("\n").some((url) => !validUrl(url)))
     errors.push("任务链接请每行填写一个完整的 HTTP(S) 地址");
-  if (
+  const templateConflict =
     (kinds.includes("Bug") && prompts.some((p) => issueKind(p) === "task")) ||
-    (kinds.includes("需求") && prompts.some((p) => issueKind(p) === "bug"))
-  )
+    (kinds.includes("需求") && prompts.some((p) => issueKind(p) === "bug"));
+  if (templateConflict)
     errors.push("链接类型与提示词冲突，请将任务和 Bug 分组");
+  const issue: PreviewIssue | undefined = errors.length
+    ? {
+        target: "field",
+        field: linkKey,
+        message: errors[0],
+        // 同时有格式错误时先允许在原处改写地址。模板冲突只接管格式正确的手动链接。
+        ...(templateConflict && errors.length === 1
+          ? { templateConflict: true }
+          : {}),
+      }
+    : materialIssue({ text, segments });
+  if (issue && !errors.length) errors.push(issue.message);
   const conflict =
     prompts.some((p) =>
       [
@@ -559,6 +658,7 @@ export function compose(
     usesNotes,
     required,
     missing: required.filter((name) => !value(name)),
+    issue,
     errors,
     conflict,
   };
@@ -647,28 +747,111 @@ export function appendPromptIds(current: string[], incoming: string[]) {
   ];
 }
 
-/** 恢复误删提示词时只合并该提示词及其直接引用，不回滚之后保存的其他数据。 */
+/**
+ * 新列表的顺序优先。旧列表里暂时消失的项按原相邻关系留在下一个仍存在的 ID 前面。
+ * 没有后邻时紧随最后的前邻，连删到空再恢复时仍能从短期位置记录辨认先后。
+ */
+function withMissingIds(current: string[], previous?: string[]) {
+  if (!previous?.length) return current;
+  const live = new Set(current);
+  const groups = new Map<string, string[]>();
+  let gap: string[] = [];
+  let last: string | undefined;
+  for (const id of previous) {
+    if (!live.has(id)) gap.push(id);
+    else {
+      if (gap.length) groups.set(id, gap);
+      gap = [];
+      last = id;
+    }
+  }
+  if (!last) return [...gap, ...current];
+  return current.flatMap((id) => [
+    ...(groups.get(id) ?? []),
+    id,
+    ...(id === last ? gap : []),
+  ]);
+}
+
+/**
+ * 为连续删除保留临时的相邻顺序，不存正文，也不跨过当前撤销窗口、重置或恢复。
+ * @param data 本次删除前已提交的库。
+ * @param previous 仍能撤销的最近一次删除所见的顺序，可为空。
+ * @returns 只含 ID 的相对顺序，不能据此复原任何其他已删除的条目。
+ */
+export function removalOrder(
+  data: Library,
+  previous?: RemovalOrder,
+): RemovalOrder {
+  return {
+    combos: withMissingIds(
+      data.combos.map((c) => c.id),
+      previous?.combos,
+    ),
+    prompts: withMissingIds(
+      data.prompts.map((p) => p.id),
+      previous?.prompts,
+    ),
+    shortcuts: withMissingIds(data.shortcutIds, previous?.shortcuts),
+  };
+}
+type RemovalOrder = {
+  combos: string[];
+  prompts: string[];
+  shortcuts: string[];
+};
+
+/** 只计算当前要插入的一项，其余缺口由各自尚未过期的撤销动作负责。 */
+function restoreIndex(ids: string[], order: string[], id: string) {
+  const visible = new Set(ids);
+  const neighbors = order.filter((key) => key === id || visible.has(key));
+  return withMissingIds(ids, neighbors).indexOf(id);
+}
+
+/**
+ * 恢复误删提示词时只合并该提示词及其直接引用，不回滚之后保存的其他数据。
+ * @param current 目标库的最新已保存快照。
+ * @param before 本次删除前的原始引用。
+ * @param id 待恢复的提示词 ID，已存在或缺失原件时拒绝覆盖。
+ * @param order 可选的连续删除相对顺序。
+ * @returns 校验后的新快照；实际保存仍需使用当前版本号。
+ */
 export function restoreRemovedPrompt(
   current: Library,
   before: Library,
   id: string,
+  order = removalOrder(before),
 ): Library {
   if (current.prompts.some((p) => p.id === id))
     throw Error("提示词已存在，无法安全撤销");
   const original = before.prompts.find((p) => p.id === id);
   if (!original) throw Error("找不到待恢复的提示词");
-  const promptIndex = before.prompts.findIndex((p) => p.id === id);
   const prompts = [...current.prompts];
-  prompts.splice(Math.min(promptIndex, prompts.length), 0, original);
+  prompts.splice(
+    restoreIndex(
+      prompts.map((p) => p.id),
+      order.prompts,
+      id,
+    ),
+    0,
+    original,
+  );
   const combos = [...current.combos];
   for (const old of before.combos.filter((c) => c.ids.includes(id))) {
-    const index = before.combos.findIndex((c) => c.id === old.id);
     const found = combos.findIndex((c) => c.id === old.id);
     // 只撤回本次删除造成的变化，后来改名、重排、删除或成员变化都具有更高优先级。
     const expected = old.ids.filter((key) => key !== id);
     if (found < 0) {
       if (!expected.length)
-        combos.splice(Math.min(index, combos.length), 0, old);
+        combos.splice(
+          restoreIndex(
+            combos.map((c) => c.id),
+            order.combos,
+            old.id,
+          ),
+          0,
+          old,
+        );
     } else if (
       JSON.stringify(combos[found]) ===
       JSON.stringify({ ...old, ids: expected })
@@ -690,11 +873,9 @@ export function restoreRemovedPrompt(
       )
       .map((c) => c.id),
   );
-  const originalRule = new Map(
-    before.integration.rules.map((rule) => [ruleKey(rule), rule]),
-  );
+  const prior = priorRules(current, before);
   const rules = current.integration.rules.map((rule) => {
-    const old = originalRule.get(ruleKey(rule));
+    const old = prior.get(rule);
     if (!old) return rule;
     const expected = {
       ...old,
@@ -706,7 +887,7 @@ export function restoreRemovedPrompt(
   const shortcutIndex = before.shortcutIds.indexOf(id);
   const shortcutIds = [...current.shortcutIds];
   if (shortcutIndex >= 0 && !shortcutIds.includes(id))
-    shortcutIds.splice(Math.min(shortcutIndex, shortcutIds.length), 0, id);
+    shortcutIds.splice(restoreIndex(shortcutIds, order.shortcuts, id), 0, id);
   const previous = before.previousPrompts.filter(
     (entry) => entry.prompt.id === id,
   );
@@ -719,7 +900,10 @@ export function restoreRemovedPrompt(
       ...current.organization,
       stages: current.organization.stages.map((s) => {
         const old = before.organization.stages.find((row) => row.id === s.id);
-        return !s.promptId && old?.promptId === id && !s.deleted
+        // 原本已归档的阶段仍可恢复；删除之后才解除、改绑或归档的阶段不替用户做决定。
+        return !s.promptId &&
+          old?.promptId === id &&
+          JSON.stringify(s) === JSON.stringify({ ...old, promptId: null })
           ? { ...s, promptId: id }
           : s;
       }),
@@ -732,24 +916,37 @@ export function restoreRemovedPrompt(
   });
 }
 
-/** 删除组合后撤销仅恢复该组合和仍为空缺的默认映射。 */
+/**
+ * 删除组合后撤销仅恢复该组合和仍为空缺的默认映射。
+ * @param current 最新保存的库。组合 ID 冲突或原成员不存在时不写入。
+ * @param before 本次删除前的组合和映射。
+ * @param id 显式删除的组合 ID。
+ * @param order 可选的连续删除相对顺序。
+ * @returns 待写入的完整合法快照，不会恢复其他删除或覆盖后来的排序。
+ */
 export function restoreRemovedCombo(
   current: Library,
   before: Library,
   id: string,
+  order = removalOrder(before),
 ): Library {
   if (current.combos.some((c) => c.id === id))
     throw Error("组合已存在，无法安全撤销");
   const combo = before.combos.find((c) => c.id === id);
   if (!combo) throw Error("找不到待恢复的组合");
-  const index = before.combos.findIndex((c) => c.id === id);
   const combos = [...current.combos];
-  combos.splice(Math.min(index, combos.length), 0, combo);
-  const priorRules = new Map(
-    before.integration.rules.map((rule) => [ruleKey(rule), rule]),
+  combos.splice(
+    restoreIndex(
+      combos.map((c) => c.id),
+      order.combos,
+      id,
+    ),
+    0,
+    combo,
   );
+  const prior = priorRules(current, before);
   const rules = current.integration.rules.map((rule) => {
-    const old = priorRules.get(ruleKey(rule));
+    const old = prior.get(rule);
     if (!old) return rule;
     return {
       ...rule,
@@ -764,9 +961,40 @@ export function restoreRemovedCombo(
   });
 }
 
-/** 项目规则没有独立 ID，用可编辑的匹配字段定位撤销需要恢复的映射。 */
-function ruleKey(rule: Library["integration"]["rules"][number]) {
-  return JSON.stringify([rule.name, rule.match, rule.exact]);
+/**
+ * 项目规则没有独立 ID。旧库可能有同名同条件的重复项，不能把最后一项套给整组。
+ * 单一匹配按原有业务键恢复；重名只在数量及每项非映射字段均与删除前一致时按组内原序恢复。
+ * 关联无法辨认时保留当前配置，不凭名称猜测默认组合。
+ */
+function priorRules(current: Library, before: Library) {
+  type Rule = Library["integration"]["rules"][number];
+  const group = (data: Library) => {
+    const result = new Map<string, Rule[]>();
+    for (const rule of data.integration.rules) {
+      const key = JSON.stringify([rule.name, rule.match, rule.exact]);
+      const rows = result.get(key) ?? [];
+      rows.push(rule);
+      result.set(key, rows);
+    }
+    return result;
+  };
+  const original = group(before);
+  const matches = new Map<Rule, Rule>();
+  for (const [key, rows] of group(current)) {
+    const old = original.get(key);
+    if (!old || old.length !== rows.length) continue;
+    if (
+      rows.length > 1 &&
+      rows.some(
+        (row, index) =>
+          JSON.stringify(row) !==
+          JSON.stringify({ ...old[index], task: row.task, bug: row.bug }),
+      )
+    )
+      continue;
+    rows.forEach((row, i) => matches.set(row, old[i]));
+  }
+  return matches;
 }
 
 /**
@@ -952,11 +1180,14 @@ export function reorderGroup<T extends { id: string; star?: boolean }>(
   );
 }
 
-/** 同名模板允许存在。仅建议名称，不改变用户已编辑的名称或原有引用。
- * 按存储校验的 UTF-16 长度预留后缀，避免截断代理对。
+/**
+ * 同名模板和组合允许存在。仅建议名称，不改变用户已编辑的名称或原有引用。
+ * @param name 被复制对象的完整名称。
+ * @param items 对应库中同类对象，提示词与组合各自查重。
+ * @returns 按存储校验的 UTF-16 长度预留副本后缀，避免截断代理对。
  */
-export function copyName(name: string, prompts: Prompt[]) {
-  const used = new Set(prompts.map((p) => p.name));
+export function copyName(name: string, items: readonly Pick<Prompt, "name">[]) {
+  const used = new Set(items.map((item) => item.name));
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? "（副本）" : "（副本 " + n + "）";
     const stem = name

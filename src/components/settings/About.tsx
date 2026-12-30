@@ -11,8 +11,7 @@ import {
   Github,
   MessageSquarePlus,
 } from "lucide-react";
-import { toast } from "sonner";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { openProjectLink } from "../../lib/projectLinks";
 import logo from "../../../src-tauri/icons/icon.png";
 import { version } from "../../../package.json";
 import { WhatsNewDialog } from "../WhatsNewDialog";
@@ -41,15 +40,6 @@ export function About({
   const { busy, checkWithFeedback, release, error } = updates;
   const testPackage = import.meta.env.VITE_TEST_PACKAGE === "true";
   const [history, setHistory] = useState(false);
-  const open = (target: "home" | "release" | "releases" | "issues") => {
-    if (!isTauri()) return toast.info("请在桌面应用中打开项目链接");
-    void invoke(
-      "open_link",
-      target === "release"
-        ? { target, tag: release?.tag ?? "v" + release?.version }
-        : { target },
-    ).catch(() => toast.error("无法打开浏览器，请检查默认浏览器设置"));
-  };
   const message = busy
     ? "正在检查更新…"
     : error ||
@@ -72,16 +62,24 @@ export function About({
   return (
     <section className="settings-card about-card">
       <div className="setting-row about-identity">
-        <img src={logo} width={40} height={40} alt="" />
+        <img src={logo} width={40} height={40} draggable={false} alt="" />
         <div className="grow">
-          <strong className="text-[16px]">Agent Tips</strong>
-          <div className="muted text-badge">
+          <div className="text-title font-semibold">Agent Tips</div>
+          <div className="text-caption">
             版本 v{version}
             {testPackage ? "（测试包）" : ""}
           </div>
         </div>
         {release?.newer ? (
-          <button className="btn primary" onClick={() => open("release")}>
+          <button
+            className="btn primary"
+            onClick={() =>
+              void openProjectLink({
+                target: "release",
+                tag: release.tag ?? "v" + release.version,
+              })
+            }
+          >
             <Download />
             下载 v{release.version}
           </button>
@@ -124,20 +122,33 @@ export function About({
         </div>
       )}
       <div className="setting-row links">
-        <button className="btn" onClick={() => setHistory(true)}>
-          <Sparkles />
-          版本变化
-        </button>
-        {history && <WhatsNewDialog manualClose={() => setHistory(false)} />}
-        <button className="btn" onClick={() => open("home")}>
+        <button
+          className="btn"
+          onClick={() => void openProjectLink({ target: "home" })}
+        >
           <Github />
           项目主页
         </button>
-        <button className="btn" onClick={() => open("releases")}>
+        <button
+          className="btn"
+          onClick={() => void openProjectLink({ target: "releases" })}
+        >
           <ExternalLink />
           更新日志
         </button>
-        <button className="btn" onClick={() => open("issues")}>
+        <button
+          className="btn"
+          aria-haspopup="dialog"
+          onClick={() => setHistory(true)}
+        >
+          <Sparkles />
+          近期更新
+        </button>
+        {history && <WhatsNewDialog manualClose={() => setHistory(false)} />}
+        <button
+          className="btn"
+          onClick={() => void openProjectLink({ target: "issues" })}
+        >
           <MessageSquarePlus />
           问题反馈
         </button>

@@ -6,7 +6,15 @@ import { privacyChanges } from "../../lib/backups";
 import { PrivacyChanges } from "./PrivacyChanges";
 import { restoreImpact } from "../../lib/drafts";
 import { Checkbox } from "../ui/checkbox";
-import { useMemo, useRef, useState } from "react";
+import { useUnsaved } from "../../hooks/useUnsaved";
+import {
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   FolderOpen,
@@ -18,6 +26,7 @@ import {
 import { loadLibrary } from "../../lib/api";
 import {
   importPlan,
+  importTargets,
   promptDetail,
   type Decision,
   type PlanRow,
@@ -32,11 +41,13 @@ import { type Library } from "../../lib/prompts";
 import { roleOf } from "../../lib/workflow";
 import {
   openPackage,
+  useTransferStep,
   reason,
   safetyBackup,
   saveLocal,
 } from "../../hooks/useImportExport";
 import { Select } from "../ui/select";
+import { HoverTip } from "../ui/HoverTip";
 import { HelpTip } from "../ui/HelpTip";
 import { Modal } from "../ui";
 import type { PanelProps } from "./ExportPanel";
@@ -46,11 +57,18 @@ export interface ImportProps extends PanelProps {
   active: string[];
   drafts?: Library["workspaceDrafts"];
   hasDraft: boolean;
+  /** 面板仅持有未转入的说明时，个人恢复同样会清空它们，且安全副本不包含这些内容。 */
+  panelNotes?: string;
+  /** 标题栏和 Esc 必须与正文的取消按钮走同一份编辑保护。 */
+  requestClose?: Ref<() => void>;
   create: (body: string) => void;
   /** 等待完整写入再释放导入锁。仅写入成功后调用 done，失败由工作台反馈并保留导入预览。 */
   save: (data: Library, restore: boolean, done: () => void) => Promise<boolean>;
-  /** 不带参数时查看本地库，使用时传入本次提交映射出的提示词 ID，顺序与组合一致。 */
-  view: (ids?: string[]) => void;
+  /** 使用时传入实际落库的有序成员，明确查看时只定位本次写入的目标。 */
+  view: (
+    ids?: string[],
+    reveal?: { prompts: string[]; combos: string[] },
+  ) => void;
 }
 const labels: Record<Decision, string> = {
   keep: "使用本地",
@@ -190,12 +208,18 @@ export function ImportPanel({
   active,
   drafts,
   hasDraft,
+  panelNotes,
   view,
   create,
+  requestClose,
 }: ImportProps) {
   const restoring = transfer.mode === "restore";
   const [text, setText] = useState(transfer.raw ?? "");
   const [raw, setRaw] = useState(transfer.raw ?? "");
+  // 主动选择文件和剪贴板读取建立可丢弃的起点。输入框里粘贴、手写与后续改动仅留在本次会话。
+  const [original, setOriginal] = useState(transfer.raw ?? "");
+  const [previousPreview, setPreviousPreview] = useState(transfer.raw ?? "");
+  const [discard, setDiscard] = useState<{ replacement?: string }>();
   const [error, setError] = useState("");
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, Decision>>({});
@@ -232,6 +256,18 @@ export function ImportPanel({
     }
   }, [raw, restoring, data]);
   const { share, backup, review } = parsed;
+  // 换包以成功解析为准。临时粘贴了不完整的内容、选错个人备份或读文件失败时，
+  // 不能让上次已取消的快捷追问默默变回勾选。新包也不能使用上一份冲突选择生成计划。
+  const changingPack = !!share && previousPreview !== raw;
+  useLayoutEffect(() => {
+    if (!changingPack) return;
+    setChoices({});
+    setAssignments({});
+    setPin(true);
+    setOnly(false);
+    setConfirm(false);
+    setPreviousPreview(raw);
+  }, [changingPack, raw]);
   const impact = useMemo(
     () =>
       parsed.restored
@@ -241,11 +277,12 @@ export function ImportPanel({
   );
   const plan = useMemo(
     () =>
-      share
+      share && !changingPack
         ? importPlan(data, share, choices, pin, active, undefined, assignments)
         : undefined,
-    [share, data, choices, pin, active, assignments],
+    [share, changingPack, data, choices, pin, active, assignments],
   );
+  const step = useTransferStep(!!(plan || backup), busy);
   const conflicts =
     plan?.rows.filter((r) => r.conflict && r.decision !== "blocked") ?? [];
   const skipped = plan?.rows.filter(
@@ -253,22 +290,30 @@ export function ImportPanel({
   ).length;
   const overwritten = !!plan?.overwritten;
   const [done, setDone] = useState<{
-    ids?: string[];
-    combo: boolean;
+    use?: { ids: string[]; label: string };
+    reveal?: { prompts: string[]; combos: string[] };
     msg: string;
   }>();
-  const accept = (value: string) => {
+  // 提交控件在完成时会卸载。将焦点交给安全的“完成”，继续按回车不会直接替换工作台。
+  const finish = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (done && !busy) finish.current?.focus({ preventScroll: true });
+  }, [done, busy]);
+  const dirty = !restoring && !done && !!text.trim() && text !== original;
+  useUnsaved(dirty, "导入正文");
+  const cancel = () => {
+    if (busy) return;
+    if (dirty) setDiscard({});
+    else close();
+  };
+  useImperativeHandle(requestClose, () => cancel);
+  const accept = (value: string, loaded = false) => {
     setError("");
     if (!value.trim()) {
       setError("没有可读取的内容");
       return;
     }
-    if (value !== text) {
-      setChoices({});
-      setAssignments({});
-      setPin(true);
-      setOnly(false);
-    }
+    if (loaded) setOriginal(value);
     setText(value);
     setRaw(value);
   };
@@ -277,7 +322,9 @@ export function ImportPanel({
       setError("");
       try {
         const v = await action();
-        if (v !== null) accept(v);
+        if (v === null) return;
+        if (dirty && v.trim() && v !== text) setDiscard({ replacement: v });
+        else accept(v, true);
       } catch (e) {
         setError(reason(e));
       }
@@ -312,16 +359,9 @@ export function ImportPanel({
           throw Error("本地数据已变化，请关闭后重新加载并检查冲突。");
         const next = parsed.restored ?? plan?.next;
         if (!next || plan?.issues.length) return;
-        let path = "";
-        if (backup) {
-          path = await safetyBackup(data);
-          setSafe(path);
-        }
-        const combo = plan?.rows.find((r) => r.kind === "组合" && r.target);
-        const ids = combo
-          ? next.combos.find((c) => c.id === combo.target)?.ids
-          : plan?.rows.find((r) => r.target && r.kind === "提示词")?.target;
-        await save(next, !!backup, () => {
+        // 相同库版本的安全副本已创建时，写库失败后只重试写入。每次仍须校验文件和库版本。
+        if (backup && !safe) setSafe(await safetyBackup(data));
+        const saved = await save(next, !!backup, () => {
           const msg = backup
             ? "已恢复备份，安全副本已保留"
             : "导入完成 · 新增 " +
@@ -332,50 +372,73 @@ export function ImportPanel({
               plan!.shortcutCount +
               (plan!.notices.length ? " · " + plan!.notices.join("，") : "");
           // 结果与后续操作同处对话框，避免再发一份相同通知。
-          setDone({
-            ids: typeof ids === "string" ? [ids] : ids,
-            combo: !!combo,
-            msg,
-          });
+          setDone({ msg, ...(plan ? importTargets(plan) : {}) });
         });
+        if (!saved)
+          setError(
+            backup
+              ? "恢复未完成，原库及安全副本已保留。请检查存储状态后重试。"
+              : "导入未完成，请检查本机存储状态后重试。",
+          );
       } catch (e) {
         setError(reason(e));
       }
     });
   };
-  if (done)
+  if (done) {
+    const { prompts, combos } = done.reveal ?? { prompts: [], combos: [] };
     return (
       <>
-        <div className="transfer-summary" role="status">
-          <ShieldCheck />
-          {done.msg}
+        <div className="scroll">
+          <div className="transfer-summary" role="status">
+            <ShieldCheck />
+            {done.msg}
+          </div>
+          {safe && (
+            <p className="muted mt-3">
+              {isTauri()
+                ? "安全备份位置 · " + safe
+                : "安全副本已保存在当前浏览器，可在恢复页下载。"}
+            </p>
+          )}
         </div>
-        {safe && (
-          <p className="muted mt-3">
-            {isTauri()
-              ? "安全备份位置 · " + safe
-              : "安全副本已保存在当前浏览器，可在恢复页下载。"}
-          </p>
-        )}
         <div className="buttons mt-4">
-          <button className="btn" disabled={busy} onClick={close}>
+          <button ref={finish} className="btn" disabled={busy} onClick={close}>
             完成
           </button>
-          <button className="btn" disabled={busy} onClick={() => view()}>
-            查看提示词库
-          </button>
-          {done.ids && (
+          {(!combos.length || prompts.length > 0) && (
             <button
-              className="btn primary"
+              className="btn"
               disabled={busy}
-              onClick={() => view(done.ids)}
+              onClick={() => view(undefined, { prompts, combos: [] })}
             >
-              使用{done.combo ? "组合" : "提示词"}
+              查看提示词库
             </button>
+          )}
+          {combos.length > 0 && (
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => view(undefined, { prompts: [], combos })}
+            >
+              查看常用组合
+            </button>
+          )}
+          {done.use && (
+            <HoverTip content={done.use.label} overflowOnly>
+              <button
+                className="btn primary min-w-0 max-w-full"
+                disabled={busy}
+                onClick={() => view(done.use?.ids)}
+              >
+                <span className="truncate">{done.use.label}</span>
+              </button>
+            </HoverTip>
           )}
         </div>
       </>
     );
+  }
   const warning = error || parsed.error || plan?.issues[0];
   const plain =
     !restoring &&
@@ -385,7 +448,7 @@ export function ImportPanel({
     text.length <= 524288;
   return (
     <>
-      <div className="scroll transfer">
+      <div ref={step.body} className="scroll transfer">
         {!backup && !share && (
           <>
             <p className="muted">
@@ -394,7 +457,12 @@ export function ImportPanel({
                 : "选择分享文件，或主动粘贴分享内容。普通文本可以另建提示词。"}
             </p>
             <div className="flex gap-2">
-              <button className="btn" disabled={busy} onClick={choose}>
+              <button
+                ref={step.back}
+                className="btn"
+                disabled={busy}
+                onClick={choose}
+              >
                 <FolderOpen />
                 {restoring ? "选择个人备份" : "从文件导入"}
               </button>
@@ -440,8 +508,6 @@ export function ImportPanel({
                 onChange={(e) => {
                   setRaw("");
                   setText(e.target.value);
-                  setChoices({});
-                  setAssignments({});
                   setError("");
                 }}
               />
@@ -467,7 +533,7 @@ export function ImportPanel({
         )}
         {backup && (
           <>
-            <div className="transfer-summary">
+            <div className="transfer-summary" tabIndex={-1}>
               个人备份 · {new Date(backup.created).toLocaleString()}
             </div>
             <p>
@@ -478,6 +544,9 @@ export function ImportPanel({
             </p>
             <p>
               替换上述数据、收藏、主题与历史开关。
+              {backup.organization
+                ? "分类、流程与阶段采用备份配置。"
+                : "旧备份未包含组织配置，沿用本机分类、流程与阶段。"}
               {backup.history
                 ? "历史将从 " +
                   data.history.length +
@@ -498,6 +567,8 @@ export function ImportPanel({
               {hasDraft
                 ? "当前工作台有草稿或暂选，恢复后会清空，建议先取消并保存所需内容。"
                 : "恢复会重置工作台。"}
+              {panelNotes &&
+                "禅道面板尚未带入的" + panelNotes + "不会写入安全副本。"}
               仅恢复可信来源的个人备份。
             </p>
             {safe && <p>安全副本 · {safe}</p>}
@@ -505,7 +576,7 @@ export function ImportPanel({
         )}
         {plan && share && review && (
           <>
-            <div className="transfer-summary">
+            <div className="transfer-summary" tabIndex={-1}>
               {share.prompts.length} 条提示词 · {share.combos.length} 个组合 ·{" "}
               {share.shortcuts.length} 个快捷追问
               <HelpTip title="如何处理导入冲突">
@@ -568,7 +639,7 @@ export function ImportPanel({
                     checked={only}
                     onChange={(e) => setOnly(e.target.checked)}
                   />{" "}
-                  只看差异
+                  只看差异（仍导入全部未跳过项）
                 </label>
                 <button
                   className="btn"
@@ -634,7 +705,7 @@ export function ImportPanel({
             返回选择
           </button>
         )}
-        <button className="btn" onClick={close} disabled={busy}>
+        <button className="btn" onClick={cancel} disabled={busy}>
           取消
         </button>
         {backup || plan ? (
@@ -671,12 +742,50 @@ export function ImportPanel({
           )
         )}
       </div>
+      {discard && (
+        <Modal
+          confirmation="danger"
+          title={discard.replacement ? "替换导入正文？" : "放弃导入正文？"}
+          close={() => setDiscard(undefined)}
+        >
+          <p className="muted">
+            输入框中的修改尚未保存，{discard.replacement ? "替换" : "关闭"}
+            后将丢失。
+          </p>
+          <div className="buttons">
+            <button
+              className="btn"
+              data-initial-focus
+              onClick={() => setDiscard(undefined)}
+            >
+              继续编辑
+            </button>
+            <button
+              className="btn danger"
+              onClick={() => {
+                setDiscard(undefined);
+                if (discard.replacement) accept(discard.replacement, true);
+                else close();
+              }}
+            >
+              {discard.replacement ? "替换正文" : "放弃正文"}
+            </button>
+          </div>
+        </Modal>
+      )}
       {confirm && (
         <Modal
-          title={backup ? "确认完整恢复？" : "确认覆盖本地版本？"}
+          confirmation="danger"
+          locked={busy}
+          title={backup ? "恢复个人备份？" : "确认覆盖本地版本？"}
           close={() => setConfirm(false)}
         >
           <div className="scroll reset-impact mb-4">
+            {backup && panelNotes && (
+              <p className="danger">
+                恢复将丢弃禅道面板尚未带入的{panelNotes}，安全副本不含这些说明。
+              </p>
+            )}
             {parsed.restored && (
               <PrivacyChanges changes={privacyChanges(data, parsed.restored)} />
             )}
@@ -693,11 +802,12 @@ export function ImportPanel({
             <button
               className="btn"
               data-initial-focus
+              disabled={busy}
               onClick={() => setConfirm(false)}
             >
               取消
             </button>
-            <button className="btn inverse" disabled={busy} onClick={apply}>
+            <button className="btn danger" disabled={busy} onClick={apply}>
               {backup ? "备份并恢复" : "确认覆盖"}
             </button>
           </div>

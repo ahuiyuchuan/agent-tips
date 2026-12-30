@@ -2,11 +2,16 @@
  * 共用的对话框与行操作。焦点循环和键盘导航由 Radix 处理，受控弹窗记录打开前的焦点。
  * @author ahui
  */
+import { guardLayerEscape, guardMenuAction } from "./ui/menu-keys";
+import { builderViewport, revealItem } from "./ui/scroll";
+import { ModalDragStrip } from "./WindowBar";
 import { HoverTip } from "./ui/HoverTip";
 import { HelpTip } from "./ui/HelpTip";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
+  AlertTriangle,
+  Info,
   MoreHorizontal,
   X,
   FileText,
@@ -16,7 +21,7 @@ import {
   BookOpen,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import type { Prompt } from "../lib/prompts";
 const icons = {
   需求: CodeXml,
@@ -68,28 +73,55 @@ export function Glyph({ category }: { category: Prompt["category"] }) {
 
 /**
  * 受控弹窗按需挂载，没有 Radix Trigger。保存打开前的焦点，菜单项卸载时回到对应菜单按钮。
+ * @param returnTarget 中途进入填写等独立操作后恢复检索时，沿用最初入口。默认取当前焦点。
  * @returns 交给 Dialog.Content 的关闭回调。切页或打开其他弹窗后不抢走已有焦点。
  */
-export function useDialogReturnFocus() {
-  const [trigger] = useState(() => {
+export function useDialogReturnFocus(returnTarget?: HTMLElement) {
+  const [origin] = useState(() => {
     if (typeof document === "undefined") return;
-    const current = document.activeElement;
+    const current = returnTarget ?? document.activeElement;
     if (!(current instanceof HTMLElement) || current === document.body) return;
-    const menu = current
-      .closest('[role="menu"]')
-      ?.getAttribute("aria-labelledby");
-    return menu ? document.getElementById(menu) : current;
+    const owner = current.closest<HTMLElement>('[role="menu"]');
+    const menu =
+      owner?.getAttribute("aria-labelledby") || owner?.dataset.returnId;
+    const trigger = menu ? document.getElementById(menu) : current;
+    // 入口稍后可能被删除。打开时保留实际父层，只有这一层可以接收后备焦点。
+    return { trigger, parent: trigger?.closest('[role="dialog"]') };
   });
   return (event: Event) => {
     event.preventDefault();
-    if (
-      document.activeElement !== document.body ||
-      !trigger?.isConnected ||
-      trigger.closest('[hidden],[inert],[aria-hidden="true"]') ||
-      trigger.matches(":disabled")
-    )
-      return;
-    trigger.focus({ preventScroll: true });
+    if (document.activeElement !== document.body) return;
+    // 多层 Portal 结束时，管理页和编辑页可能同时解除 aria-hidden。最后挂载且仍在前台的层才拥有回焦权。
+    const parent = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[role="dialog"]:not([hidden],[aria-hidden="true"])',
+      ),
+    ).at(-1);
+    // 上一窗口卸载的回调可能晚于另一组弹窗。新子层退出时焦点也会短暂落在 body，
+    // 此时由新子层自己还原，不能把无关父窗口的标题当作旧入口。
+    if (parent && parent !== origin?.parent) return;
+    const trigger = origin?.trigger;
+    const available =
+      trigger?.isConnected &&
+      !trigger.closest('[hidden],[inert],[aria-hidden="true"]') &&
+      !trigger.matches(":disabled") &&
+      (!parent || parent.contains(trigger));
+    // 删掉触发记录或关闭嵌套表单后，优先回到仍在前台的安全操作，不按旧行号点亮下一项删除。
+    const next = available
+      ? trigger
+      : (parent?.querySelector<HTMLElement>(
+          "[data-dialog-return]:not(:disabled)",
+        ) ??
+        parent?.querySelector<HTMLElement>(
+          "[data-initial-focus]:not(:disabled),.search input:not(:disabled)",
+        ) ??
+        parent?.querySelector<HTMLElement>("[data-dialog-title]"));
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // 短窗中输入框加上为标题预留的滚动边距可能比视口还高。优先露出可编辑区域本身，
+    // 只在工作台原滚动区补足仍被裁掉的部分，避免牵动另一栏的阅读位置。
+    const viewport = next && builderViewport(next);
+    if (viewport && next) revealItem(viewport, next);
   };
 }
 
@@ -100,24 +132,50 @@ export function Modal({
   children,
   wide = false,
   locked = false,
-  dismissOnOutsideClick = true,
+  compact = false,
+  icon: Icon,
+  description,
+  confirmation,
+  showClose = !confirmation,
+  onCopyShortcut,
+  dismissOnOutsideClick = !confirmation,
   onEscapeKeyDown,
   titleHelp,
+  returnTarget,
 }: {
+  /** 从子流程返回后仍使用原入口，只有该控件仍然可用时才会聚焦。 */
+  returnTarget?: HTMLElement;
   title: string;
   close: () => void;
   children: ReactNode;
   wide?: boolean;
+  /** 短摘要采用较窄的阅读列，普通表单和大编辑器仍按各自的内容宽度布局。 */
+  compact?: boolean;
+  icon?: LucideIcon;
+  description?: string;
+  /** 风险确认必须由调用处选择语义。普通查看和编辑沿用原有布局，不能从中文标题猜测是否会删除。 */
+  confirmation?: "danger" | "info";
+  /** 当前弹窗明确支持的复制动作，范围含标题、正文和页脚，复用按钮的业务校验。 */
+  onCopyShortcut?: () => void;
+  /** 页脚已有明确退出操作的通知、风险确认可省略重复的关闭叉。 */
+  showClose?: boolean;
   /** 正在提交时同时锁定关闭按钮、Esc 和遮罩，防止后台仍在写入时误以为已取消。 */
   locked?: boolean;
-  /** 带输入的详情等需要明确关闭，避免误点遮罩丢失内容。 */
+  /** 普通查看和编辑外点走同一关闭回调，风险确认须明确选择，提交锁始终优先。 */
   dismissOnOutsideClick?: boolean;
   /** 仅最上层弹窗处理，允许列表工具栏等在退出前先取消筛选。 */
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   /** 标题旁的业务说明。只在需要解释当前弹窗职责时提供，复用统一问号组件。 */
   titleHelp?: { title: string; children: string; side?: "right" | "bottom" };
 }) {
-  const restoreFocus = useDialogReturnFocus();
+  const restoreFocus = useDialogReturnFocus(returnTarget);
+  const Mark =
+    Icon ??
+    (confirmation === "danger"
+      ? AlertTriangle
+      : confirmation === "info"
+        ? Info
+        : undefined);
   return (
     <Dialog.Root
       open
@@ -126,7 +184,9 @@ export function Modal({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="shade" />
+        <Dialog.Overlay className="shade">
+          <ModalDragStrip />
+        </Dialog.Overlay>
         <Dialog.Content
           onCloseAutoFocus={restoreFocus}
           onInteractOutside={(event) => {
@@ -151,26 +211,57 @@ export function Modal({
               dialog.querySelector<HTMLElement>("[data-dialog-title]");
             target?.focus({ preventScroll: true });
             form?.scrollIntoView?.({ block: "start" });
+            // 长标题和说明在短窗中可能把真实焦点挤出正文滚动区。仅补足可见距离，保留标题和页脚。
+            target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
           }}
           onKeyDownCapture={(event) => {
-            if (event.key !== "Enter") return;
-            // 选字交给输入法，避免触发下层「回车执行」。文本域可正常长按换行，
-            // 按住按钮或单行输入框的回车则不能跨过二次确认或重复提交。
-            if (event.nativeEvent.isComposing || event.keyCode === 229)
-              event.stopPropagation();
-            else if (
-              event.repeat &&
-              !(event.target instanceof HTMLTextAreaElement)
+            const target = event.target;
+            // Portal 的事件也会沿 React 树冒泡。当前窗口只处理自己实际包含的按键，避免子菜单和二次确认穿透。
+            if (
+              event.defaultPrevented ||
+              !(target instanceof Element) ||
+              !event.currentTarget.contains(target) ||
+              event.key !== "Enter"
             )
-              event.preventDefault();
+              return;
+            const multiline = target.closest(
+              'textarea,[contenteditable="true"]',
+            );
+            if (event.nativeEvent.isComposing || event.keyCode === 229) {
+              event.stopPropagation();
+              if (!multiline && !(target instanceof HTMLInputElement))
+                event.preventDefault();
+              return;
+            }
+            if (event.ctrlKey || event.metaKey || event.altKey) {
+              // 同一组合不可用于提交单行表单。没有声明复制能力的多行编辑区保留系统编辑行为。
+              if (!multiline || onCopyShortcut) event.preventDefault();
+              if (
+                onCopyShortcut &&
+                event.ctrlKey !== event.metaKey &&
+                !event.altKey &&
+                !event.shiftKey &&
+                !event.repeat &&
+                !locked &&
+                !event.currentTarget.closest('[aria-hidden="true"],[inert]') &&
+                !document.querySelector(
+                  '[role="menu"],[role="listbox"],[data-dragging="true"]',
+                )
+              ) {
+                event.stopPropagation();
+                onCopyShortcut();
+              } else if (!multiline || onCopyShortcut) event.stopPropagation();
+              return;
+            }
+            // 长按换行仍交给编辑区，不能把长按 Enter 转成重复提交。
+            if (event.repeat && !multiline) event.preventDefault();
           }}
           // Radix 在捕获阶段处理 Esc。留给正在组词或带关键字的搜索框先处理，避免整个草稿被关闭。
           onEscapeKeyDown={(event) => {
             const target = event.target;
             if (
               locked ||
-              event.isComposing ||
-              event.keyCode === 229 ||
+              guardLayerEscape(event) ||
               document.querySelector("[data-dragging=true]") ||
               (target instanceof HTMLInputElement &&
                 target.closest(".search") &&
@@ -179,16 +270,26 @@ export function Modal({
               event.preventDefault();
             else onEscapeKeyDown?.(event);
           }}
-          aria-describedby={undefined}
-          className={"modal " + (wide ? "wide" : "")}
+          {...(description ? {} : { "aria-describedby": undefined })}
+          data-confirmation={confirmation}
+          className={"modal" + (wide ? " wide" : compact ? " compact" : "")}
         >
-          <div className="flex items-center justify-between mb-4">
+          <div className="dialog-header">
             <div className="flex items-center gap-1 min-w-0">
               <Dialog.Title
                 data-dialog-title
                 tabIndex={-1}
-                className="text-section font-semibold outline-none"
+                className="flex items-center gap-2 font-semibold outline-none"
               >
+                {Mark && (
+                  <Mark
+                    aria-hidden="true"
+                    size={20}
+                    className={
+                      confirmation === "danger" ? "shrink-0 danger" : "shrink-0"
+                    }
+                  />
+                )}
                 {title}
               </Dialog.Title>
               {titleHelp && (
@@ -196,16 +297,23 @@ export function Modal({
                   {titleHelp.children}
                 </HelpTip>
               )}
+              {showClose && (
+                <HoverTip content="关闭">
+                  <Dialog.Close
+                    className="icon ml-auto"
+                    aria-label="关闭"
+                    disabled={locked}
+                  >
+                    <X />
+                  </Dialog.Close>
+                </HoverTip>
+              )}
             </div>
-            <HoverTip content="关闭">
-              <Dialog.Close
-                className="icon"
-                aria-label="关闭"
-                disabled={locked}
-              >
-                <X />
-              </Dialog.Close>
-            </HoverTip>
+            {description && (
+              <Dialog.Description className="muted">
+                {description}
+              </Dialog.Description>
+            )}
           </div>
           {children}
         </Dialog.Content>
@@ -220,21 +328,27 @@ export function Actions({
   items,
   icon,
   label,
+  promptMenu = false,
   disabled = false,
 }: {
   name: string;
-  items: [string, LucideIcon, () => void][];
+  /** 提示词列表的长操作与说明使用统一列宽，短菜单保持按内容适配。 */
+  promptMenu?: boolean;
+  /** 标签、图标、动作和语义状态。禁用项直接在名称中解释原因，不保留可执行的菜单事件。 */
+  items: [string, LucideIcon, () => void, ("danger" | "disabled")?][];
   icon?: LucideIcon;
   label?: string;
   disabled?: boolean;
 }) {
   const TriggerIcon = icon ?? MoreHorizontal;
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <Menu.Root>
       <HoverTip
         content={label ? name : disabled ? "正在处理，请稍候" : "更多操作"}
       >
         <Menu.Trigger
+          ref={trigger}
           className={label ? "btn" : "icon"}
           aria-label={label || name + "的更多操作"}
           disabled={disabled}
@@ -253,25 +367,41 @@ export function Actions({
       </HoverTip>
       <Menu.Portal>
         <Menu.Content
-          className="menu"
+          aria-label={name + "的操作"}
+          className={"menu action-menu" + (promptMenu ? " prompt-menu" : "")}
           onCloseAutoFocus={(event) => {
-            // 菜单动作可能已经打开下一层弹窗。此时不能把焦点拉回被遮罩的按钮或再次弹出提示。
-            if (document.activeElement?.closest('[role="dialog"]'))
+            // 菜单关闭回调可能晚于下一层弹窗，甚至落在子弹窗退出、父层尚未回焦的间隙。
+            // 此时 activeElement 会短暂变为 body，仍须核对触发器归属，不能聚焦被遮罩的底页。
+            if (
+              document.activeElement?.closest('[role="dialog"]') ||
+              !trigger.current?.isConnected ||
+              trigger.current.closest('[hidden],[inert],[aria-hidden="true"]')
+            )
               event.preventDefault();
           }}
+          onEscapeKeyDown={guardLayerEscape}
+          onKeyDownCapture={guardMenuAction}
           align="end"
           sideOffset={4}
           collisionPadding={8}
         >
-          {items.map(([title, Icon, act]) => (
-            <Menu.Item
-              key={title}
-              className={title.startsWith("删除") ? "danger" : ""}
-              onSelect={act}
-            >
-              <Icon />
-              {title}
-            </Menu.Item>
+          {items.map(([title, Icon, act, kind], index) => (
+            <Fragment key={title}>
+              {index > 0 &&
+                (kind === "danger") !== (items[index - 1][3] === "danger") && (
+                  <Menu.Separator className="menu-separator" />
+                )}
+              {/* 刷新和互斥写入可在菜单展开后开始。触发器变为不可用时，已挂载的项也必须停止派发。 */}
+              <Menu.Item
+                aria-description={name}
+                className={kind === "danger" ? kind : undefined}
+                disabled={disabled || kind === "disabled"}
+                onSelect={disabled || kind === "disabled" ? undefined : act}
+              >
+                <Icon />
+                {title}
+              </Menu.Item>
+            </Fragment>
           ))}
         </Menu.Content>
       </Menu.Portal>

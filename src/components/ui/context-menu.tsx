@@ -2,6 +2,11 @@
  * 桌面编辑菜单只为可编辑文本或页面选区提供操作。文件和工单的专用菜单优先，其他空白处不弹浏览器菜单。
  * @author ahui
  */
+import {
+  guardLayerEscape,
+  guardMenuAction,
+  openContextMenu,
+} from "./menu-keys";
 import { writeClipboardText } from "../../lib/clipboard";
 import * as Menu from "@radix-ui/react-context-menu";
 import {
@@ -20,6 +25,15 @@ type Field = HTMLInputElement | HTMLTextAreaElement;
 type Target = { text: string; valid: () => boolean } & (
   { field: Field; start: number; end: number } | { field?: undefined }
 );
+
+/** 菜单本身也会让背景暂时 aria-hidden，只按实际最上层对话框判断原编辑器是否仍可修改。 */
+function available(node: Element) {
+  if (!node.isConnected || node.closest("[hidden],[inert]")) return false;
+  const dialogs = document.querySelectorAll(
+    '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]',
+  );
+  return !dialogs.length || !!dialogs[dialogs.length - 1]?.contains(node);
+}
 
 /** 只在用户选择动作时接触剪贴板。密码框只支持粘贴和全选，绝不把密码传给复制或历史。 */
 export function TextMenu({
@@ -65,23 +79,33 @@ export function TextMenu({
       }
       const input =
         action === "paste" ? await navigator.clipboard.readText() : "";
+      // 系统读取可能在原页面关闭、隐藏或另一层弹窗打开后才结束。先确认反馈仍属于此处，
+      // 再核对选区和长度。剪切在这里已成功写入一次，后续即使无法删字也不能建议重放写入。
+      if (!available(field)) return;
+      if (!editable()) {
+        toast.info(
+          action === "cut"
+            ? "已复制，原输入或选区已变化，未剪切"
+            : "输入已变化，请重新粘贴",
+        );
+        return;
+      }
       if (action === "paste" && !input) {
         toast.info("剪贴板没有文本");
         return;
       }
-      // 系统读写可能异步完成，期间切换页面或继续输入不能被旧选区覆盖。
-      if (!editable()) {
-        toast.info("输入已变化，请重新操作");
-        return;
-      }
       if (
+        action === "paste" &&
         field.maxLength >= 0 &&
         value.length - end + start + input.length > field.maxLength
       ) {
         toast.error("超出输入框允许的长度，未修改正文");
         return;
       }
-      field.focus({ preventScroll: true });
+      // 验证通过只代表原选区还能修改。若用户已进入下一栏，不能移动其光标、选区或滚动位置。
+      const active = document.activeElement;
+      if (active === document.body || active?.closest(".text-menu"))
+        field.focus({ preventScroll: true });
       field.setRangeText(input, start, end, "end");
       field.dispatchEvent(new Event("input", { bubbles: true }));
     } catch {
@@ -97,6 +121,14 @@ export function TextMenu({
     >
       <Menu.Trigger
         asChild
+        onKeyDown={(event) => {
+          if (
+            (event.target instanceof HTMLInputElement ||
+              event.target instanceof HTMLTextAreaElement) &&
+            available(event.target)
+          )
+            openContextMenu(event, event.target);
+        }}
         onContextMenu={(event) => {
           if (event.defaultPrevented) return;
           const node = event.target;
@@ -119,9 +151,9 @@ export function TextMenu({
                 end,
                 text,
                 valid: () =>
-                  node.isConnected &&
-                  !node.closest("[hidden]") &&
+                  available(node) &&
                   !node.disabled &&
+                  !node.matches(":disabled") &&
                   node.type === type &&
                   node.selectionStart === start &&
                   node.selectionEnd === end &&
@@ -148,8 +180,8 @@ export function TextMenu({
                   ? content
                   : selection.toString(),
                 valid: () =>
-                  node.isConnected &&
-                  !owner?.closest("[hidden]") &&
+                  !!owner &&
+                  available(owner) &&
                   !range.collapsed &&
                   range.toString() === content,
               });
@@ -165,6 +197,21 @@ export function TextMenu({
         <Menu.Portal>
           <Menu.Content
             className="menu text-menu"
+            onEscapeKeyDown={guardLayerEscape}
+            onKeyDownCapture={guardMenuAction}
+            onCloseAutoFocus={(event) => {
+              if (!field) return;
+              // Radix 的默认回焦会全选单行输入。保留原选区给未结束的剪切或粘贴校验，
+              // 也不能在用户已切到另一栏、另存编辑器或选区已被主动改变后再次选中旧范围。
+              event.preventDefault();
+              if (
+                document.activeElement === document.body &&
+                available(field) &&
+                !field.matches(":disabled")
+              )
+                field.focus({ preventScroll: true });
+            }}
+            data-return-id={field?.id || undefined}
             aria-label="文本操作"
             collisionPadding={8}
           >
@@ -192,9 +239,9 @@ export function TextMenu({
                 全选<kbd>Ctrl + A</kbd>
               </Menu.Item>
             )}
-            {copyable && saveSelection && (
+            {target.text.trim() && saveSelection && (
               <>
-                <Menu.Separator />
+                <Menu.Separator className="menu-separator" />
                 <Menu.Item onSelect={() => save(false)}>
                   <FilePlus2 />
                   保存为提示词

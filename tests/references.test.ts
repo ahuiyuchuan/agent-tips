@@ -9,7 +9,7 @@ import {
   insertReferences,
   replaceReference,
 } from "../src/lib/references";
-import { compose } from "../src/lib/prompts";
+import { compose, materialIssue } from "../src/lib/prompts";
 import { defaults } from "../src/data/defaults";
 
 const doc = "D:\\资料\\说明 文档 (2) $&.md";
@@ -76,4 +76,49 @@ it("重连只更换同一路径，移除清理链接语法并保留旁边原文"
   expect(updated).toContain("[" + doc + "](" + pic + ")");
   expect(replaceReference(updated, pic, "")).toBe("甲乙 丙 丁【D:/其他.md】");
   expect(replaceReference(source, doc, "")).toBe("甲乙 丙 丁【D:/其他.md】");
+});
+
+it("文件、目录与允许网址的字段共用类型规则，普通自定义、相对位置和可选空白保留", () => {
+  const template = {
+    ...defaults.prompts[0],
+    body: "{{说明文档路径?}}\n{{资料目录?}}\n{{规范参考资料?}}\n{{复现证据?}}\n{{文档?}}",
+  };
+  const url = "https://example.invalid/docs";
+  const valid = compose([template], {
+    说明文档路径: " docs/规格.md ",
+    资料目录: "  ",
+    规范参考资料: url,
+    复现证据: "点击保存后出现错误",
+    文档: url,
+  });
+  expect(valid.errors).toEqual([]);
+  expect(valid.text).toContain(" docs/规格.md ");
+  expect(compose([template], { 资料目录: url }).issue).toMatchObject({
+    target: "field",
+    field: "资料目录",
+  });
+  expect(compose([template], { 说明文档路径: url }).issue).toMatchObject({
+    target: "field",
+    field: "说明文档路径",
+  });
+  expect(compose([template], { 规范参考资料: "https://" }).errors[0]).toContain(
+    "HTTP",
+  );
+  const data = compose([template], {
+    资料目录: "D:/目录",
+    说明文档路径: "【D:/甲】【D:/乙】",
+  });
+  expect(
+    materialIssue(
+      data,
+      new Map([
+        ["D:/甲", "file"],
+        ["D:/乙", "folder"],
+      ]),
+    ),
+  ).toMatchObject({ field: "说明文档路径" });
+  expect(materialIssue(data, new Map([["D:/目录", "file"]]))).toMatchObject({
+    field: "资料目录",
+  });
+  expect(materialIssue(data, new Map([["D:/目录", "denied"]]))).toBeUndefined();
 });

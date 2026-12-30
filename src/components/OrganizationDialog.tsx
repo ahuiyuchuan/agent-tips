@@ -2,7 +2,7 @@
  * 在原工作台上维护分类、流程和阶段。每次操作生成一个候选快照，落库成功才更新列表和引用。
  * @author ahui
  */
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useUnsaved } from "../hooks/useUnsaved";
 import {
@@ -17,6 +17,8 @@ import { type Library, type WorkspaceDraft } from "../lib/prompts";
 import { Modal, FieldLabel } from "./ui";
 import { Select } from "./ui/select";
 import { IconButton } from "./ui/HoverTip";
+import { focusFieldError } from "./ui/scroll";
+import { rowLabels } from "./ui/row-labels";
 import { SortableList } from "./ui/sortable-list";
 import {
   ArrowLeft,
@@ -46,6 +48,7 @@ function impact(
   id: string,
   active: string[],
   drafts: WorkspaceDraft[],
+  destination?: ConfigItem,
 ) {
   const steps = data.organization.stages.filter(
     (s) => !s.deleted && (mode === "flows" ? s.flowId === id : s.id === id),
@@ -56,18 +59,18 @@ function impact(
       : steps.map((s) => s.promptId).filter((key): key is string => !!key),
   );
   const used = (ids: string[]) => ids.some((key) => keys.has(key));
-  const orphaned = [...keys].filter(
-    (key) =>
-      !data.organization.stages.some(
-        (s) =>
-          s.promptId === key &&
-          !steps.includes(s) &&
-          available(s) &&
-          data.organization.flows.some(
-            (f) => f.id === s.flowId && available(f),
-          ),
-      ),
+  // 只统计这次直接删除实际失去的可用入口。已停用流程、已停用阶段和其他流程仍在用的模板另行保留。
+  const enabledFlows = new Set(
+    data.organization.flows.filter(available).map((f) => f.id),
   );
+  const removed = new Set(steps.map((s) => s.id));
+  const lost = new Set<string>(),
+    kept = new Set<string>();
+  for (const s of data.organization.stages) {
+    if (s.promptId && available(s) && enabledFlows.has(s.flowId))
+      (removed.has(s.id) ? lost : kept).add(s.promptId);
+  }
+  const orphaned = [...lost].filter((id) => !kept.has(id));
   return [
     mode === "categories"
       ? "涉及 " +
@@ -76,12 +79,19 @@ function impact(
         data.combos.filter((c) => used(c.ids)).length +
         " 个组合、" +
         data.shortcutIds.filter((k) => keys.has(k)).length +
-        " 条快捷追问"
-      : "涉及 " +
-        steps.length +
-        " 个阶段，保留原提示词。直接删除将有 " +
-        orphaned.length +
-        " 条提示词失去可用阶段",
+        " 条快捷追问。提示词移至「" +
+        destination?.name +
+        "」，保留原正文与引用"
+      : destination
+        ? (mode === "stages"
+            ? "阶段本身及提示词关联会保留"
+            : `将 ${steps.length} 个未删除阶段迁入目标流程，删除原流程。已停用阶段仍停用`) +
+          "，草稿仍按原阶段定位"
+        : "涉及 " +
+          steps.length +
+          " 个阶段，保留原提示词。直接删除将有 " +
+          orphaned.length +
+          " 条提示词失去可用阶段",
     "关联 " +
       drafts.filter((d) => used([...d.ids, ...(d.batch?.secondary ?? [])]))
         .length +
@@ -115,7 +125,12 @@ export function OrganizationDialog({
   const title = titles[mode];
   const parent = config.flows.find((f) => f.id === flow);
   const [edit, setEdit] = useState<Edit>();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    message: string;
+    field?: "organize-name" | "move-target";
+  }>();
+  const panel = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<{ id?: string }>();
   const [discard, setDiscard] = useState(false);
   const [sortBusy, setSortBusy] = useState(false);
   const lock = useRef(false);
@@ -123,43 +138,130 @@ export function OrganizationDialog({
     (row) => !flow || ("flowId" in row && row.flowId === flow),
   );
   const current = items.find((row) => row.id === edit?.id);
-  const fallback = mode === "categories" && config.fallbackId === edit?.id;
+  // 三种配置只在各自的列表内要求 ID 唯一。未分类的只读规则不能影响同 ID 的流程或阶段。
+  const passiveId = mode === "categories" ? config.fallbackId : undefined;
   const destinations = (
     mode === "categories" ? config.categories : config.flows
   ).filter((c) => available(c) && c.id !== (flow || edit?.id));
+  const step =
+    mode === "stages"
+      ? config.stages.find((s) => s.id === edit?.id)
+      : undefined;
+  const destination = destinations.find((row) => row.id === edit?.target);
+  const migrating = !!edit?.remove && mode === "stages" && !!destination;
+  const destructive = !!edit?.remove && !migrating;
+  // 编辑和恢复必须取同一份本地 ID 快照。缺失、从未关联和用户明确清空都不能靠同名条目补位。
+  const fields = (row: ConfigItem): Edit => {
+    const source =
+      mode === "stages"
+        ? config.stages.find((s) => s.id === row.id)
+        : undefined;
+    return {
+      id: row.id,
+      name: row.name,
+      flowId: source?.flowId,
+      promptId:
+        source?.promptId && data.prompts.some((p) => p.id === source.promptId)
+          ? source.promptId
+          : undefined,
+    };
+  };
+  const original = current
+    ? fields(current)
+    : { name: "", flowId: flow || undefined, promptId: undefined };
   const dirty =
     !!edit &&
     !edit.remove &&
-    (edit.name !== (current?.name ?? "") ||
-      edit.promptId !==
-        ((current as Stage | undefined)?.promptId ?? undefined) ||
-      edit.flowId !== (flow || undefined));
+    (edit.name.trim() !== original.name ||
+      (edit.promptId || undefined) !== original.promptId ||
+      edit.flowId !== original.flowId);
+  const headline = !edit
+    ? parent
+      ? parent.name + " · 管理阶段"
+      : "管理" + title
+    : edit.remove
+      ? migrating
+        ? `迁移阶段「${edit.name}」到「${destination?.name}」`
+        : destination
+          ? `迁移到「${destination.name}」并删除${title}「${edit.name}」？`
+          : `删除${title}「${edit.name}」？`
+      : current?.deleted
+        ? `恢复${title}「${current.name}」`
+        : (current ? "编辑" : "新增") + title;
   useUnsaved(dirty, title + "编辑");
-  const start = (next?: Edit) => {
+  const start = (next?: Edit, backId = edit?.id) => {
+    pendingFocus.current = next ? {} : { id: backId };
     setEdit(next);
-    setError("");
+    setError(undefined);
     setDiscard(false);
   };
+  const update = (change: Partial<Edit>) => {
+    if (!edit || busy || lock.current) return;
+    setEdit({ ...edit, ...change });
+    setError(undefined);
+  };
+  useLayoutEffect(() => {
+    const root = panel.current;
+    if (!root || busy || sortBusy) return;
+    if (error) {
+      // 字段错误要回到可修改的控件。写入错误仅在原处保留原因，不把名称误报为无效。
+      focusFieldError(
+        error.field ? document.getElementById(error.field) : null,
+        root.querySelector("#organization-error"),
+      );
+      return;
+    }
+    const pending = pendingFocus.current;
+    if (!pending) return;
+    pendingFocus.current = undefined;
+    const row = Array.from(
+      root.querySelectorAll<HTMLElement>("[data-config-id]"),
+    ).find((el) => el.dataset.configId === pending.id);
+    const target = edit
+      ? root
+          .closest(".modal")
+          ?.querySelector<HTMLElement>(
+            edit.remove ? "[data-cancel]" : "#organize-name",
+          )
+      : (row?.querySelector<HTMLElement>("button:not(:disabled,.danger)") ??
+        root.querySelector<HTMLElement>("[data-create]"));
+    if (target) {
+      if (edit) root.scrollTop = 0;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [edit, flow, error, sortBusy, busy]);
   const cancel = () => {
     if (busy || lock.current) return;
     if (dirty) setDiscard(true);
     else if (edit) start();
     else close();
   };
-  const persist = async (next: Library, message: string) => {
+  const persist = async (next: Library, message: string, backId?: string) => {
     if (lock.current || busy || sortBusy) return;
     const result = organizationSchema.safeParse(next.organization);
     if (!result.success) {
-      setError(result.error.issues[0].message + "，请先调整名称或迁移目标");
+      const { message: reason, path } = result.error.issues[0];
+      setError({
+        message: reason + (edit?.remove ? "，请更换迁移目标" : "，请检查配置"),
+        field: edit?.remove
+          ? "move-target"
+          : edit && path.at(-1) === "name"
+            ? "organize-name"
+            : undefined,
+      });
       return;
     }
     lock.current = true;
+    setError(undefined);
     setSortBusy(true);
     try {
       if (await save(next)) {
-        start();
+        if (edit) start(undefined, backId);
         toast.success(message);
-      } else setError("保存失败，原配置仍可用，请重试");
+      } else setError({ message: "保存失败，原配置仍可用，请重试" });
+    } catch {
+      setError({ message: "保存失败，输入已保留，请重试" });
     } finally {
       lock.current = false;
       setSortBusy(false);
@@ -170,11 +272,13 @@ export function OrganizationDialog({
   );
   // 未分类只在确有归属内容时出现，且始终作为被动状态，不参与管理和排序。
   const visibleItems = items.filter(
-    (item) =>
-      mode !== "categories" || item.id !== config.fallbackId || fallbackUsed,
+    (item) => item.id !== passiveId || fallbackUsed,
   );
+  // 已删除的同名旧版本仍可分别恢复。只按本组实际可见序号辨认，恢复目标始终取 row.id。
+  const archived = visibleItems.filter((item) => item.deleted);
+  const archivedName = rowLabels(archived);
   const ordered = visibleItems.filter(
-    (item) => !item.deleted && item.id !== config.fallbackId,
+    (item) => !item.deleted && item.id !== passiveId,
   );
   const apply = (
     row: ConfigItem,
@@ -188,13 +292,13 @@ export function OrganizationDialog({
       const movable = ordered.map((item) => item.id);
       const [moved] = movable.splice(from, 1);
       movable.splice(to, 0, moved);
-      const movableIds = new Set(ordered.map((item) => item.id));
+      const byId = new Map(ordered.map((item) => [item.id, item]));
       const slots = list
         .map((item, index) => ({ item, index }))
-        .filter(({ item }) => movableIds.has(item.id))
+        .filter(({ item }) => byId.has(item.id))
         .map(({ index }) => index);
       for (const [index, id] of slots.entries())
-        list[id] = ordered.find((item) => item.id === movable[index])!;
+        list[id] = byId.get(movable[index])!;
     } else {
       const index = list.findIndex((item) => item.id === row.id);
       if (index < 0) return;
@@ -209,13 +313,17 @@ export function OrganizationDialog({
     if (!edit || busy || lock.current) return;
     const next = structuredClone(config);
     let prompts = data.prompts;
+    let backId = edit.id;
     const rows: ConfigItem[] = next[mode];
     const original = rows.find((row) => row.id === edit.id);
     if (edit.remove && original) {
       const target = destinations.find((d) => d.id === edit.target);
       if (mode === "categories") {
         if (!target) {
-          setError("请先新增或启用一个替代分类");
+          setError({
+            message: "请先新增或启用一个替代分类",
+            field: "move-target",
+          });
           return;
         }
         prompts = prompts.map((p) =>
@@ -223,7 +331,6 @@ export function OrganizationDialog({
             ? { ...p, category: target.name, categoryId: target.id }
             : p,
         );
-        if (fallback) next.fallbackId = target.id;
       } else if (target) {
         // 迁移后保留阶段。删除流程时仅将其下有效记录移动到目标，已删除记录留待恢复。
         for (const s of next.stages)
@@ -239,9 +346,14 @@ export function OrganizationDialog({
         mode === "categories" ? categorySchema : itemName
       ).safeParse(edit.name);
       if (!valid.success) {
-        setError(
-          "请输入有效的" + title + "名称，最多 24 个字符，避开系统筛选项",
-        );
+        setError({
+          message:
+            "请输入有效的" +
+            title +
+            "名称，最多 24 个字符" +
+            (mode === "categories" ? "，避开系统筛选项" : ""),
+          field: "organize-name",
+        });
         return;
       }
       const row = original ?? {
@@ -249,6 +361,7 @@ export function OrganizationDialog({
         enabled: true,
         name: valid.data,
       };
+      backId = row.id;
       row.name = valid.data;
       if (row.deleted) {
         delete row.deleted;
@@ -264,24 +377,43 @@ export function OrganizationDialog({
     }
     void persist(
       { ...data, prompts, organization: next },
-      "已更新" + title + "「" + edit.name.trim() + "」",
+      (migrating
+        ? "已迁移"
+        : destructive
+          ? destination
+            ? "已迁移并删除"
+            : "已删除"
+          : current?.deleted
+            ? "已恢复"
+            : "已更新") +
+        title +
+        "「" +
+        edit.name.trim() +
+        "」",
+      backId,
     );
   };
   return (
     <Modal
-      title={parent ? parent.name + " · 管理阶段" : "管理" + title}
+      title={headline}
+      locked={busy || sortBusy}
+      confirmation={destructive ? "danger" : undefined}
       close={cancel}
-      titleHelp={{
-        title: "管理" + title,
-        children:
-          mode === "stages"
-            ? "可拖动调整阶段顺序，也可以新增、编辑、停用、恢复或删除阶段。"
-            : mode === "flows"
-              ? "可拖动调整流程顺序，也可以进入流程管理阶段。"
-              : "可拖动调整分类顺序，也可以新增、重命名、停用、恢复或删除分类。",
-      }}
+      titleHelp={
+        edit
+          ? undefined
+          : {
+              title: "管理" + title,
+              children:
+                mode === "stages"
+                  ? "可拖动调整阶段顺序，也可以新增、编辑、停用、恢复或删除阶段。"
+                  : mode === "flows"
+                    ? "可拖动调整流程顺序，也可以进入流程管理阶段。"
+                    : "可拖动调整分类顺序，也可以新增、重命名、停用、恢复或删除分类。",
+            }
+      }
     >
-      <div className="organization-manager scroll min-h-0">
+      <div ref={panel} className="organization-manager scroll min-h-0">
         {!edit && (
           <>
             <div className="field-heading flex organization-list-heading">
@@ -290,7 +422,7 @@ export function OrganizationDialog({
                   <button
                     className="btn"
                     onClick={() => {
-                      start();
+                      start(undefined, flow);
                       setFlow("");
                     }}
                   >
@@ -304,6 +436,7 @@ export function OrganizationDialog({
               <button
                 className="btn"
                 disabled={busy || sortBusy}
+                data-create
                 onClick={() => start({ name: "", flowId: flow || undefined })}
               >
                 <Plus />
@@ -321,24 +454,20 @@ export function OrganizationDialog({
                 void apply(source, { to });
               }}
             >
-              {(row) => {
-                const pinned =
-                  mode === "categories" && row.id === config.fallbackId;
+              {(row, _, label) => {
+                const editAction = mode === "stages" ? "编辑关联" : "重命名";
                 const step = mode === "stages" ? (row as Stage) : undefined;
                 return (
                   <div
                     className="organization-row"
+                    data-config-id={row.id}
                     key={row.id}
                     role="group"
-                    aria-label={row.name}
+                    aria-label={label}
                   >
                     <strong>
                       {row.name}
-                      {row.deleted
-                        ? " · 已删除"
-                        : !row.enabled
-                          ? " · 已停用"
-                          : ""}
+                      {!row.enabled && " · 已停用"}
                       {step && (
                         <span className="block muted text-caption">
                           {data.prompts.find((p) => p.id === step.promptId)
@@ -346,74 +475,60 @@ export function OrganizationDialog({
                         </span>
                       )}
                     </strong>
-                    {!row.deleted && (
-                      <>
-                        {mode === "flows" && (
-                          <IconButton
-                            title="管理阶段"
-                            disabled={busy || sortBusy}
-                            onClick={() => {
-                              start();
-                              setFlow(row.id);
-                            }}
-                          >
-                            <FolderCog />
-                          </IconButton>
-                        )}
-                        <IconButton
-                          title={row.enabled ? "停用" : "启用"}
-                          disabled={busy || sortBusy}
-                          onClick={() => apply(row, { enabled: !row.enabled })}
-                        >
-                          <Power />
-                        </IconButton>
-                      </>
+                    {mode === "flows" && (
+                      <IconButton
+                        title="管理阶段"
+                        aria-label={"管理阶段 · " + label}
+                        disabled={busy || sortBusy}
+                        onClick={() => {
+                          start();
+                          setFlow(row.id);
+                        }}
+                      >
+                        <FolderCog />
+                      </IconButton>
                     )}
                     <IconButton
-                      title={
-                        row.deleted ? "恢复" : step ? "编辑关联" : "重命名"
+                      title={row.enabled ? "停用" : "启用"}
+                      aria-label={
+                        (row.enabled ? "停用" : "启用") + " · " + label
                       }
+                      disabled={busy || sortBusy}
+                      onClick={() => apply(row, { enabled: !row.enabled })}
+                    >
+                      <Power />
+                    </IconButton>
+                    <IconButton
+                      title={editAction}
+                      aria-label={editAction + " · " + label}
+                      disabled={busy || sortBusy}
+                      onClick={() => start(fields(row))}
+                    >
+                      <Pencil />
+                    </IconButton>
+                    <IconButton
+                      title="删除"
+                      aria-label={"删除 · " + label}
+                      className="icon danger"
                       disabled={busy || sortBusy}
                       onClick={() =>
                         start({
                           id: row.id,
                           name: row.name,
-                          flowId: flow || undefined,
-                          promptId: step?.promptId ?? undefined,
+                          remove: true,
+                          target:
+                            mode === "categories" ? config.fallbackId : "",
                         })
                       }
                     >
-                      {row.deleted ? <RotateCcw /> : <Pencil />}
+                      <Trash2 />
                     </IconButton>
-                    {!row.deleted && row.id !== config.fallbackId && (
-                      <IconButton
-                        title="删除"
-                        className="icon danger"
-                        disabled={busy || sortBusy}
-                        onClick={() =>
-                          start({
-                            id: row.id,
-                            name: row.name,
-                            remove: true,
-                            target:
-                              mode === "categories"
-                                ? pinned
-                                  ? destinations.find((d) => d.id !== row.id)
-                                      ?.id
-                                  : config.fallbackId
-                                : "",
-                          })
-                        }
-                      >
-                        <Trash2 />
-                      </IconButton>
-                    )}
                   </div>
                 );
               }}
             </SortableList>
             {visibleItems
-              .filter((item) => item.id === config.fallbackId)
+              .filter((item) => item.id === passiveId)
               .map((row) => (
                 <div
                   className="organization-row organization-passive"
@@ -424,29 +539,30 @@ export function OrganizationDialog({
                   <strong>{row.name}</strong>
                 </div>
               ))}
-            {visibleItems
-              .filter((item) => item.deleted)
-              .map((row) => (
-                <div
-                  className="organization-row"
-                  key={row.id}
-                  role="group"
-                  aria-label={row.name}
+            {archived.map((row) => (
+              <div
+                className="organization-row"
+                data-config-id={row.id}
+                key={row.id}
+                role="group"
+                aria-label={archivedName(row)}
+              >
+                <strong>{row.name} · 已删除</strong>
+                <IconButton
+                  title="恢复"
+                  aria-label={"恢复 · " + archivedName(row)}
+                  disabled={busy || sortBusy}
+                  onClick={() => start(fields(row))}
                 >
-                  <strong>{row.name} · 已删除</strong>
-                  <IconButton
-                    title="恢复"
-                    disabled={busy || sortBusy}
-                    onClick={() => start({ id: row.id, name: row.name })}
-                  >
-                    <RotateCcw />
-                  </IconButton>
-                </div>
-              ))}
+                  <RotateCcw />
+                </IconButton>
+              </div>
+            ))}
           </>
         )}
         {edit && (
           <form
+            id="organization-edit"
             className="flex flex-col gap-3"
             onSubmit={(event) => {
               event.preventDefault();
@@ -455,20 +571,24 @@ export function OrganizationDialog({
           >
             {edit.remove && edit.id ? (
               <>
-                <strong>删除「{edit.name}」？</strong>
-                <p>{impact(data, mode, edit.id, active, drafts)}</p>
+                <p>
+                  {impact(data, mode, edit.id, active, drafts, destination)}
+                </p>
                 <FieldLabel htmlFor="move-target">
-                  {fallback
-                    ? "替代分类"
-                    : mode === "categories"
-                      ? "迁移到分类"
-                      : "迁移到其他流程"}
+                  {mode === "categories" ? "迁移到分类" : "迁移到其他流程"}
                 </FieldLabel>
                 <Select
                   id="move-target"
                   label="迁移目标"
                   value={edit.target ?? ""}
-                  onChange={(target) => setEdit({ ...edit, target })}
+                  disabled={busy || sortBusy}
+                  aria-invalid={error?.field === "move-target"}
+                  aria-describedby={
+                    error?.field === "move-target"
+                      ? "organization-error"
+                      : undefined
+                  }
+                  onChange={(target) => update({ target })}
                   options={[
                     ...(mode === "categories"
                       ? []
@@ -487,14 +607,19 @@ export function OrganizationDialog({
                 </FieldLabel>
                 <input
                   id="organize-name"
+                  aria-required="true"
                   className="field"
                   autoFocus
                   maxLength={24}
                   value={edit.name}
-                  disabled={busy}
-                  onChange={(event) =>
-                    setEdit({ ...edit, name: event.target.value })
+                  disabled={busy || sortBusy}
+                  aria-invalid={error?.field === "organize-name"}
+                  aria-describedby={
+                    error?.field === "organize-name"
+                      ? "organization-error"
+                      : undefined
                   }
+                  onChange={(event) => update({ name: event.target.value })}
                 />
                 {flow && (
                   <>
@@ -504,11 +629,26 @@ export function OrganizationDialog({
                       label="所属流程"
                       disabled={busy || sortBusy}
                       value={edit.flowId ?? flow}
-                      onChange={(flowId) => setEdit({ ...edit, flowId })}
+                      onChange={(flowId) => update({ flowId })}
                       options={config.flows
                         .filter((f) => f.id === flow || available(f))
                         .map((f) => [f.id, f.name])}
                     />
+                    {current?.deleted && !original.promptId && (
+                      <p className="muted text-caption">
+                        {step?.promptId || step?.role
+                          ? "原提示词已不可用。"
+                          : "未关联提示词。"}
+                        可另选提示词，或保留空关联。
+                      </p>
+                    )}
+                    {parent &&
+                      !available(parent) &&
+                      edit.flowId === parent.id && (
+                        <p className="muted text-caption">
+                          所属流程仍停用，保存不会自动启用流程。
+                        </p>
+                      )}
                     <FieldLabel htmlFor="organize-prompt">
                       关联提示词
                     </FieldLabel>
@@ -517,7 +657,9 @@ export function OrganizationDialog({
                       label="关联提示词"
                       disabled={busy || sortBusy}
                       value={edit.promptId ?? ""}
-                      onChange={(promptId) => setEdit({ ...edit, promptId })}
+                      onChange={(promptId) =>
+                        update({ promptId: promptId || undefined })
+                      }
                       options={[
                         ["", "未关联提示词"],
                         ...data.prompts.map(
@@ -529,53 +671,67 @@ export function OrganizationDialog({
                 )}
               </>
             )}
-            <div className="buttons justify-end">
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={cancel}
-              >
-                取消
-              </button>
-              <button
-                className="btn primary"
-                disabled={
-                  busy ||
-                  !!(edit.remove && mode === "categories" && !edit.target)
-                }
-              >
-                {edit.remove
-                  ? edit.target
-                    ? mode === "stages"
-                      ? "迁移阶段"
-                      : "迁移并删除"
-                    : "确认删除"
-                  : current?.deleted
-                    ? "确认恢复"
-                    : "保存"}
-              </button>
-            </div>
           </form>
         )}
         {error && (
-          <p className="danger" role="alert">
-            {error}
+          <p className="danger" id="organization-error" role="alert">
+            {error.message}
           </p>
         )}
         {discard && (
-          <Modal title="放弃本次编辑？" close={() => setDiscard(false)}>
+          <Modal
+            confirmation="danger"
+            title="放弃本次编辑？"
+            close={() => setDiscard(false)}
+          >
             <div className="buttons justify-end">
-              <button className="btn" onClick={() => setDiscard(false)}>
+              <button
+                data-initial-focus
+                className="btn"
+                onClick={() => setDiscard(false)}
+              >
                 继续编辑
               </button>
-              <button className="btn" onClick={() => start()}>
+              <button className="btn danger" onClick={() => start()}>
                 放弃
               </button>
             </div>
           </Modal>
         )}
       </div>
+      {edit && (
+        <div className="buttons justify-end">
+          <button
+            type="button"
+            data-cancel
+            className="btn"
+            disabled={busy || sortBusy}
+            onClick={cancel}
+          >
+            取消
+          </button>
+          <button
+            form="organization-edit"
+            type="submit"
+            className={destructive ? "btn danger" : "btn primary"}
+            disabled={
+              busy ||
+              sortBusy ||
+              !!(edit.remove && mode === "categories" && !edit.target)
+            }
+          >
+            {edit.remove
+              ? edit.target
+                ? mode === "stages"
+                  ? "迁移阶段"
+                  : "迁移并删除"
+                : "确认删除"
+              : current?.deleted
+                ? "确认恢复"
+                : "保存"}
+          </button>
+        </div>
+      )}
     </Modal>
   );
 }

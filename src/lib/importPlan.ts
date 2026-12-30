@@ -11,7 +11,7 @@ import {
   type Prompt,
 } from "./prompts";
 import { available } from "./organization";
-import { flows, roleOf, type Role } from "./workflow";
+import { purposeLabel, roleOf } from "./workflow";
 import { sourceOf, sharedPrompt, type Share } from "./packages";
 
 export type Decision = "new" | "keep" | "both" | "replace" | "skip" | "blocked";
@@ -30,28 +30,13 @@ export type PlanRow = {
   duplicateCopy?: boolean;
   detail: string;
 };
-// 优先沿用工作台阶段名称。旧模板和独立片段没有阶段按钮，但用途仍影响冲突判断。
-const purposes = new Map<Role, string>(Object.values(flows).flat());
-purposes.set("bugReview", "Bug 复核");
-purposes.set("taskReview", "任务复核");
-purposes.set("optimize", "代码优化");
-purposes.set("style", "界面调整");
-purposes.set("accept", "验收检查");
-
 /**
  * 分享导入和在线差异的两列必须按相同规则显示用途，避免呈现内部标识。
  * @param prompt 已解析的本地或待导入提示词，旧内置模板仍按 ID 识别用途。
  * @returns 分类、用途和原始正文，仅用于展示，不参与比较或持久化。
  */
 export function promptDetail(prompt: Prompt): string {
-  const role = roleOf(prompt);
-  return (
-    prompt.category +
-    " · " +
-    ((role && purposes.get(role)) || "通用") +
-    "\n" +
-    prompt.body
-  );
+  return prompt.category + " · " + purposeLabel(prompt) + "\n" + prompt.body;
 }
 const sameOrder = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, i) => b[i] === id);
@@ -480,6 +465,8 @@ export function importPlan(
     added,
     overwritten,
     shortcutCount,
+    // 分享包只记录有序引用。组合没有落库时，不能仅凭“剩下一条”猜测该依赖是用户要单独使用的主项。
+    dependencyKeys: new Set(pack.combos.flatMap((c) => c.refs)),
     reports,
     notices,
     changed:
@@ -487,4 +474,54 @@ export function importPlan(
       JSON.stringify(config) !== JSON.stringify(data.organization),
     cleaned: changedRules.integration !== data.integration,
   };
+}
+
+/**
+ * 从已提交的映射选出可明确使用的对象。复用本地、跳过、仅加入追问和只改阶段不等于新建提示词。
+ * @param plan 本次已成功提交的计划，不能重新计算临时 ID。
+ * @returns 查看使用实际本地 ID；只有唯一新增或覆盖项才提供具名的工作台操作。单成员组合仍按组合处理。
+ */
+export function importTargets(plan: ReturnType<typeof importPlan>) {
+  const changed = plan.rows.filter(
+    (row) =>
+      row.decision === "new" ||
+      row.decision === "both" ||
+      row.decision === "replace",
+  );
+  const ids = (kind: PlanRow["kind"]) =>
+    changed.flatMap((row) =>
+      row.kind === kind && row.target ? [row.target] : [],
+    );
+  const prompts = ids("提示词"),
+    combos = ids("组合");
+  // 组合本身就是所选内容，查看时优先定位组合；非成员提示词保留各自的查看入口。
+  const comboIds = new Set(combos);
+  const members = new Set(
+    plan.next.combos.filter((c) => comboIds.has(c.id)).flatMap((c) => c.ids),
+  );
+  const reveal = { prompts: prompts.filter((id) => !members.has(id)), combos };
+  if (combos.length === 1) {
+    const combo = plan.next.combos.find((c) => c.id === combos[0]);
+    if (combo && prompts.every((id) => combo.ids.includes(id)))
+      return {
+        reveal,
+        use: { ids: combo.ids, label: "使用组合「" + combo.name + "」" },
+      };
+  }
+  if (
+    !combos.length &&
+    prompts.length === 1 &&
+    !plan.dependencyKeys.has(changed[0].key)
+  ) {
+    const prompt = plan.next.prompts.find((p) => p.id === prompts[0]);
+    if (prompt)
+      return {
+        reveal,
+        use: { ids: prompts, label: "使用提示词「" + prompt.name + "」" },
+      };
+  }
+  // 多个独立目标时只允许查看。只调整快捷追问时，定位本次实际追加的条目。
+  if (!prompts.length && !combos.length && plan.shortcutCount > 0)
+    reveal.prompts = plan.next.shortcutIds.slice(-plan.shortcutCount);
+  return { reveal };
 }

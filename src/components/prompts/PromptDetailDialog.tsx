@@ -4,7 +4,8 @@
  * @author ahui
  */
 import { useUnsaved } from "../../hooks/useUnsaved";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCopyGuard } from "../../hooks/useCopyGuard";
 import { BookPlus, Copy, ExternalLink, Eye, ListPlus } from "lucide-react";
 import { compose, notesKey } from "../../lib/prompts";
 import type { OnlineItem, OnlinePrompt } from "../../lib/online/catalog";
@@ -15,7 +16,7 @@ import { HelpTip } from "../ui/HelpTip";
 import { HoverTip, IconButton } from "../ui/HoverTip";
 import { PromptFields } from "../PromptFields";
 import { Preview } from "../Composer";
-import type { OnlineActions } from "./PromptLibraryPage";
+import { onlineUsage, type OnlineActions } from "./onlineActions";
 import { useSavedNotice } from "./useSavedNotice";
 
 interface Props extends OnlineActions {
@@ -46,7 +47,10 @@ export function PromptDetailDialog({
   viewLocal,
   save,
   copy,
+  copyFeedback,
   useItems,
+  scope,
+  hasMain,
   online,
   busy,
 }: Props) {
@@ -72,18 +76,20 @@ export function PromptDetailDialog({
   const [included, setIncluded] = useState(() => members.map((p) => p.id));
   const [values, setValues] = useState<Record<string, string>>({});
   const [inspect, setInspect] = useState<OnlinePrompt>();
-  const selected = useMemo(() => {
-    const ids = new Set(included);
-    return members.filter((p) => ids.has(p.id));
-  }, [included, members]);
+  const selectedIds = useMemo(() => new Set(included), [included]);
+  const selected = useMemo(
+    () => members.filter((p) => selectedIds.has(p.id)),
+    [selectedIds, members],
+  );
   const templates = useMemo(
     () => selected.map((p) => ({ ...p, star: false })),
     [selected],
   );
   const template = useMemo(() => compose(templates, {}), [templates]);
+  const fieldNames = useMemo(() => new Set(template.fields), [template.fields]);
   const activeValues = Object.fromEntries(
     Object.entries(values).filter(([name]) =>
-      name === notesKey ? template.usesNotes : template.fields.includes(name),
+      name === notesKey ? template.usesNotes : fieldNames.has(name),
     ),
   );
   const result = compose(templates, activeValues);
@@ -93,19 +99,60 @@ export function PromptDetailDialog({
   const complete = selected.length === members.length;
   const combo = "ids" in item;
   const partial = combo && !complete;
+  const [invalidField, setInvalidField] = useState<string>();
   const [discard, setDiscard] = useState(false);
   // 仅确认成功复制的那组输入。复制原文、失败或随后修改不能替用户放弃试填。
   const [copied, setCopied] = useState<string>();
-  const stamp = JSON.stringify([included, activeValues, item.version]);
+  const stamp = JSON.stringify([
+    item.id,
+    item.version,
+    selected.map((p) => [p.id, p.version]),
+    activeValues,
+    result.text,
+  ]);
+  const resultGuard = useCopyGuard([stamp]);
+  const originalGuard = useCopyGuard([item, selected, inspect]);
+  const live = useRef<string>();
+  useLayoutEffect(() => {
+    live.current = stamp;
+    return () => {
+      live.current = undefined;
+    };
+  }, [stamp]);
+  const hidden = Object.keys(values).filter(
+    (key) => values[key].trim() && !Object.hasOwn(activeValues, key),
+  );
   const dirty =
-    (partial || Object.values(values).some(Boolean)) &&
-    (copied !== stamp ||
-      Object.keys(values).some(
-        (k) => values[k] && !Object.hasOwn(activeValues, k),
-      ));
+    (partial || Object.values(values).some((value) => value.trim())) &&
+    (copied !== stamp || hidden.length > 0);
   useUnsaved(dirty, "在线试填");
   const dismiss = () => (dirty ? setDiscard(true) : close());
-  const copyResult = () => copy(title, result.text, () => setCopied(stamp));
+  // 没选成员和确实没有正文时仍禁止空写。能在当前表单内修复的首错允许点按钮定位，
+  // 与快捷键共用同一校验分支，尚未补齐的内容仍可主动带到工作台。
+  const issueField =
+    result.issue?.target === "field" ? result.issue.field : result.missing[0];
+  const copyDisabled = busy || !selected.length || (!valid && !issueField);
+  const copyResult = () => {
+    if (copyDisabled) return;
+    if (!valid) {
+      setInvalidField(issueField);
+      if (issueField)
+        document.getElementById("online-trial-" + issueField)?.focus();
+      return;
+    }
+    copy(title, result.text, () => setCopied(stamp), {
+      conflict: result.conflict,
+      matches: resultGuard(),
+      segments: result.segments,
+    });
+  };
+  // 原文保留占位符，不把占位符当作本机输入，也不标记试填成功。选择变化或返回后即释放原文重试。
+  const copyOriginal = (name: string, text: string) =>
+    copy(name, text, undefined, {
+      conflict: false,
+      matches: originalGuard(),
+      segments: [],
+    });
   const blocked = busy
     ? "正在处理，请稍候"
     : !selected.length
@@ -119,11 +166,53 @@ export function PromptDetailDialog({
   const title =
     !complete && selected.length === 1 ? selected[0].name : item.name;
   const raw = selected.map((p) => p.body).join("\n\n");
-  const setField = (key: string, value: string) =>
+  const setField = (key: string, value: string) => {
+    if (key === invalidField && value.trim()) setInvalidField(undefined);
     setValues((last) => ({ ...last, [key]: value }));
+  };
+  // 缺字段不妨碍先带入工作台。四个按钮各自说明范围和不可用原因，避免状态行只报第一项。
+  const actionHint = onlineUsage(
+    selected.length,
+    combo,
+    scope,
+    hasMain,
+    unavailable,
+  );
+  const copyHint =
+    (!busy && issueField && result.issue?.message) ||
+    blocked ||
+    (result.missing.length
+      ? "请先填写必填项 · " + result.missing[0]
+      : !valid
+        ? "当前没有可复制的正文"
+        : (combo
+            ? `复制所选 ${selected.length} 项的最终内容`
+            : hasFields
+              ? "复制已填写变量后的最终内容"
+              : "复制提示词正文") + "，不修改工作台");
+  const saveHint = busy
+    ? "正在处理，请稍候"
+    : state === "添加"
+      ? partial
+        ? "添加整套组合请先全选"
+        : combo
+          ? "保存整套组合及所需的提示词"
+          : "保存模板原文，不包含试填值"
+      : state === "已添加"
+        ? combo
+          ? "查看本地保存的整套组合"
+          : "查看已保存的本地版本"
+        : combo
+          ? "对比并选择整套组合的版本"
+          : "对比在线版本和本地版本";
   const useSelection = (append: boolean) => {
     if (unavailable) return;
-    useItems(selected, append, activeValues, close);
+    useItems(selected, append, activeValues, {
+      owner: item,
+      applied: close,
+      hidden,
+      matches: () => live.current === stamp,
+    });
   };
 
   // 目录刷新不主动改变快照。用户明确查看新版时只继承稳定成员中仍具有同名输入的值，
@@ -146,7 +235,7 @@ export function PromptDetailDialog({
         for (const name of fields(p))
           if (original.has(name)) retained.add(name);
       }
-      if (complete || included.includes(p.id)) nextIds.push(p.id);
+      if (complete || selectedIds.has(p.id)) nextIds.push(p.id);
     }
     const removed = members.length - latest.members.length + added;
     const lost = Object.keys(values).some(
@@ -181,6 +270,7 @@ export function PromptDetailDialog({
         Object.entries(values).filter(([key]) => retained.has(key)),
       ),
     );
+    setInvalidField(undefined);
     setIncluded(nextIds);
     replace(latest.item, latest.members);
   };
@@ -198,26 +288,11 @@ export function PromptDetailDialog({
       title={item.name}
       close={dismiss}
       locked={busy}
-      dismissOnOutsideClick
+      onCopyShortcut={() => {
+        if (!inspect && !warning && !discard) copyResult();
+      }}
     >
-      <div
-        className="scroll prompt-detail"
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            (event.metaKey || event.ctrlKey) &&
-            !event.nativeEvent.isComposing &&
-            !event.repeat &&
-            !inspect &&
-            !warning &&
-            valid &&
-            !busy
-          ) {
-            event.preventDefault();
-            copyResult();
-          }
-        }}
-      >
+      <div className="scroll prompt-detail">
         <div
           className="prompt-detail-meta text-caption muted"
           data-initial-focus={trial && hasFields ? undefined : true}
@@ -310,11 +385,12 @@ export function PromptDetailDialog({
                 <Checkbox
                   checked={complete}
                   mixed={!!selected.length && !complete}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setInvalidField(undefined);
                     setIncluded(
                       e.target.checked ? members.map((p) => p.id) : [],
-                    )
-                  }
+                    );
+                  }}
                 />
                 <strong>{complete ? "取消全选" : "全选"}</strong>
                 <span className="muted text-caption">
@@ -329,9 +405,10 @@ export function PromptDetailDialog({
               <div key={p.id} className="prompt-member">
                 <label className="flex items-center gap-2 grow min-w-0">
                   <Checkbox
-                    checked={included.includes(p.id)}
+                    checked={selectedIds.has(p.id)}
                     onChange={(e) => {
                       const add = e.target.checked;
+                      setInvalidField(undefined);
                       setIncluded((last) =>
                         add
                           ? [...last, p.id]
@@ -367,7 +444,7 @@ export function PromptDetailDialog({
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => copy(title, raw)}
+                    onClick={() => copyOriginal(title, raw)}
                     disabled={busy}
                   >
                     <Copy />
@@ -391,7 +468,11 @@ export function PromptDetailDialog({
                 <PromptFields
                   result={result}
                   values={activeValues}
-                  invalidField={result.missing[0]}
+                  invalidField={
+                    invalidField && result.missing.includes(invalidField)
+                      ? invalidField
+                      : undefined
+                  }
                   setField={setField}
                   prefix="online-trial-"
                 />
@@ -413,6 +494,15 @@ export function PromptDetailDialog({
                     <Preview
                       text={result.text}
                       segments={result.segments}
+                      blockHint={unavailable}
+                      copyBlock={({ name, text, segments }) => {
+                        // 只复制当前已选成员的生成段，不将其他试填标记为已复制。
+                        copy(name, text, undefined, {
+                          conflict: false,
+                          matches: resultGuard(),
+                          segments,
+                        });
+                      }}
                       passive
                     />
                   ) : (
@@ -424,6 +514,7 @@ export function PromptDetailDialog({
           </>
         )}
       </div>
+      {!inspect && copyFeedback}
       <div className="prompt-detail-state text-caption muted" role="status">
         {saved && !stale && (
           <div className="online-version" {...interactions}>
@@ -475,22 +566,12 @@ export function PromptDetailDialog({
         )}
       </div>
       <div className="buttons prompt-detail-footer">
-        <HoverTip
-          content={
-            blocked ||
-            (!valid
-              ? "请先填写必填项"
-              : partial
-                ? "复制所选成员的最终内容"
-                : hasFields
-                  ? "复制已填写变量后的最终内容"
-                  : "复制提示词正文")
-          }
-        >
+        <HoverTip content={copyHint}>
           <button
             type="button"
             className="btn mr-auto"
-            disabled={busy || !valid}
+            disabled={copyDisabled}
+            aria-description={copyHint}
             onClick={() => copyResult()}
           >
             <Copy />
@@ -498,28 +579,11 @@ export function PromptDetailDialog({
           </button>
         </HoverTip>
         {state && (
-          <HoverTip
-            content={
-              busy
-                ? "正在处理，请稍候"
-                : state === "添加"
-                  ? partial
-                    ? "添加整套组合请先全选"
-                    : combo
-                      ? "保存整套组合及所需的提示词"
-                      : "保存模板原文，不包含试填值"
-                  : state === "已添加"
-                    ? combo
-                      ? "查看本地保存的整套组合"
-                      : "查看已保存的本地版本"
-                    : combo
-                      ? "对比并选择整套组合的版本"
-                      : "对比在线版本和本地版本"
-            }
-          >
+          <HoverTip content={saveHint}>
             <button
               type="button"
               className="btn"
+              aria-description={saveHint}
               disabled={busy || (state === "添加" && !complete)}
               onClick={() => {
                 if (state === "已添加" && saved?.view) {
@@ -548,38 +612,24 @@ export function PromptDetailDialog({
             </button>
           </HoverTip>
         )}
-        <HoverTip
-          content={
-            unavailable ||
-            "保留当前内容，将" +
-              (combo ? (complete ? "整套组合" : "所选片段") : "此提示词") +
-              "追加到末尾"
-          }
-        >
+        <HoverTip content={actionHint.append}>
           <button
             type="button"
             className="btn"
             disabled={!!unavailable}
+            aria-description={actionHint.append}
             onClick={() => useSelection(true)}
           >
             <ListPlus />
             {partial ? "追加所选" : "追加到组合"}
           </button>
         </HoverTip>
-        <HoverTip
-          content={
-            unavailable ||
-            (combo
-              ? complete
-                ? "使用整套在线组合，不影响本地副本"
-                : "按声明顺序使用所选片段，不影响本地副本"
-              : "使用当前在线版本，不影响本地副本")
-          }
-        >
+        <HoverTip content={actionHint.use}>
           <button
             type="button"
             className="btn primary"
             disabled={!!unavailable}
+            aria-description={actionHint.use}
             onClick={() => useSelection(false)}
           >
             {partial ? "使用所选" : "使用"}
@@ -588,6 +638,7 @@ export function PromptDetailDialog({
       </div>
       {warning && warning === candidate && (
         <Modal
+          confirmation="danger"
           title="切换到新版？"
           close={() => setWarning(undefined)}
           dismissOnOutsideClick={false}
@@ -606,7 +657,7 @@ export function PromptDetailDialog({
             </button>
             <button
               type="button"
-              className="btn primary"
+              className="btn danger"
               onKeyDown={(e) => {
                 if (e.repeat || e.nativeEvent.isComposing) e.preventDefault();
               }}
@@ -618,7 +669,11 @@ export function PromptDetailDialog({
         </Modal>
       )}
       {discard && (
-        <Modal title="放弃本次试填内容？" close={() => setDiscard(false)}>
+        <Modal
+          confirmation="danger"
+          title="放弃本次试填内容？"
+          close={() => setDiscard(false)}
+        >
           <p className="muted mb-4">关闭后，填写内容和成员选择将丢失。</p>
           <div className="buttons">
             <button
@@ -640,11 +695,12 @@ export function PromptDetailDialog({
             <p className="muted mb-3">{inspect.description}</p>
             <div className="online-body">{inspect.body}</div>
           </div>
+          {copyFeedback}
           <div className="buttons mt-4">
             <button
               type="button"
               className="btn"
-              onClick={() => copy(inspect.name, inspect.body)}
+              onClick={() => copyOriginal(inspect.name, inspect.body)}
               disabled={busy}
             >
               <Copy />

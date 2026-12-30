@@ -4,14 +4,23 @@
  * @author ahui
  */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import {
   Composer,
   Preview,
   isPassivePreview,
 } from "../src/components/Composer";
-import { TicketPrompt } from "../src/components/zentao/TicketPrompt";
+import {
+  TicketPrompt,
+  type TicketCopy,
+} from "../src/components/zentao/TicketPrompt";
 import { Picker } from "../src/components/zentao/Picker";
 import { BatchPreview } from "../src/components/zentao/BatchPreview";
 import { defaults } from "../src/data/defaults";
@@ -21,6 +30,13 @@ import { renderBatch, type Ticket } from "../src/lib/zentao";
 import { compose, type Prompt } from "../src/lib/prompts";
 
 vi.mock("../src/hooks/useReferences", () => ({
+  // 复制摘要只是订阅已展示路径，不得在离线正文上引入检查。
+  useReferenceSnapshot: () => ({
+    states: new Map(),
+    pending: false,
+    limited: false,
+    error: "",
+  }),
   useReferences: vi.fn(() => ({ paths: [], states: new Map() })),
 }));
 const task: Ticket = {
@@ -88,14 +104,20 @@ afterEach(() => {
 });
 
 /** 既不交给路径探测，也不生成可操作的本地链接。 */
-function expectPlainText() {
+function expectPlainText(withCopy = false) {
   expect(vi.mocked(useReferences).mock.calls.length).toBeGreaterThan(0);
   expect(vi.mocked(useReferences).mock.calls.every(([text]) => !text)).toBe(
     true,
   );
   const preview = document.querySelector("div.preview-text");
   expect(preview?.textContent).toContain(online.body);
-  expect(preview?.querySelector("button,a")).toBeNull();
+  // 分段复制只取生成文本。禁止把路径变为链接或在正文内添加其他操作。
+  expect(preview?.querySelector("button:not(.preview-copy),a")).toBeNull();
+  const buttons = preview?.querySelectorAll(".preview-copy");
+  if (withCopy) {
+    expect(buttons?.length).toBeGreaterThan(0);
+    buttons?.forEach((button) => expect(button.textContent).toBe(""));
+  } else expect(buttons).toHaveLength(0);
 }
 
 it("行内资料、工单和说明使用同一链接样式，受保护内容只有着色且逐字保留", () => {
@@ -201,11 +223,11 @@ it("批量切换分组及确认合并复制时，预览和历史得到相同的�
   expect(copy.mock.calls[0][4]).toBe(false);
   vi.mocked(useReferences).mockClear();
   click("Bug");
-  expectPlainText();
+  expectPlainText(true);
   click("复制预览 · 1 条");
   expect(copy.mock.calls[1][4]).toBe(true);
   click("合并");
-  expectPlainText();
+  expectPlainText(true);
   click("复制预览 · 2 条");
   click("合并复制");
   expect(copy.mock.calls[2][4]).toBe(true);
@@ -228,9 +250,13 @@ it("单条工单自动匹配在线场景后，复制与预览都按纯文本处�
       />
     </TooltipProvider>,
   );
-  expectPlainText();
+  expectPlainText(true);
   click("复制本条");
   expect(copy.mock.calls[0][4]).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /^复制本段 · 主提示词/ }));
+  expect(copy.mock.calls[1][1]).toBe(online.body);
+  expect(copy.mock.calls[1][3]).toBeUndefined();
+  expect(copy.mock.calls[1][4]).toBe(true);
 });
 
 it("工单行快捷复制绕过预览窗口时也传递纯文本标记", () => {
@@ -273,5 +299,66 @@ it("工单行快捷复制绕过预览窗口时也传递纯文本标记", () => {
     [bug],
     undefined,
     true,
+    undefined,
+    {
+      segments: expect.arrayContaining([
+        expect.objectContaining({ kind: "prompt", promptId: online.id }),
+      ]),
+    },
   );
+});
+
+/** 两组工单同号、两处填写同文时，不能根据字符串相同推断另一组已经复制。 */
+it("批量预览只对已成功复制并完整覆盖两组输入的同一版免除放弃确认", () => {
+  const copy = vi.fn<TicketCopy>();
+  const close = vi.fn();
+  const primary = { ...local, body: "任务范围 {{核对任务}}" };
+  const secondary = { ...online, body: "缺陷范围 {{核对缺陷}}" };
+  render(
+    <TooltipProvider>
+      <BatchPreview
+        batch={batch}
+        primary={[primary]}
+        library={[primary, secondary]}
+        zen={zen}
+        busy={false}
+        copy={copy}
+        close={close}
+      />
+    </TooltipProvider>,
+  );
+  const fill = (name: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  const checkProtected = () => {
+    click("返回选择");
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "放弃填写" })).toBeTruthy();
+    click("取消");
+  };
+  fill("核对任务", "相同文字");
+  click("Bug");
+  fill("核对缺陷", "相同文字");
+  click("任务");
+  click("复制预览 · 1 条");
+  expect(copy.mock.calls[0][1]).toContain("任务范围 相同文字");
+  expect(copy.mock.calls[0][1]).not.toContain("缺陷范围");
+  act(() => copy.mock.calls[0][3]?.());
+  checkProtected();
+  click("合并");
+  expect(screen.getByLabelText("核对缺陷")).toHaveProperty("value", "相同文字");
+  click("复制预览 · 2 条");
+  click("合并复制");
+  // 尚无成功回执，失败和等待都不能解除保护。回执到达前继续修改也必须保留新版。
+  checkProtected();
+  fill("核对缺陷", "新内容");
+  act(() => copy.mock.calls[1][3]?.());
+  checkProtected();
+  click("复制预览 · 2 条");
+  click("合并复制");
+  expect(copy).toHaveBeenCalledTimes(3);
+  expect(copy.mock.calls[2][1]).toContain("缺陷范围 新内容");
+  expect(copy.mock.calls[2][1]).toContain("任务范围 相同文字");
+  act(() => copy.mock.calls[2][3]?.());
+  click("返回选择");
+  expect(close).toHaveBeenCalledTimes(1);
 });

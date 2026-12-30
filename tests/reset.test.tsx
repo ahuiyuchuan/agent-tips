@@ -15,7 +15,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { App } from "../src/App";
 import { defaults } from "../src/data/defaults";
-import { planReset } from "../src/lib/reset";
+import { fillMissing, planReset } from "../src/lib/reset";
 import { librarySchema, type WorkspaceDraft } from "../src/lib/prompts";
 import { loadLibrary, resetLibrary, saveLibrary } from "../src/lib/api";
 import legacyData from "./fixtures/library-v010.json";
@@ -275,4 +275,78 @@ it("在实际工作台恢复内置库保留输入，恢复偏好保留自定义�
   expect(
     backups.find((b) => b.revision === 3).session.currentDraft.values,
   ).toEqual(expect.objectContaining({ 补充需求: "未保存的业务输入" }));
+}, 15000);
+
+it("补齐缺失模板时只恢复同 ID 种子阶段，主动解绑和自定义重名均保留", () => {
+  const before = librarySchema.parse(defaults);
+  const original = before.prompts.find((p) => p.id === "general")!;
+  before.prompts = before.prompts.filter((p) => p !== original);
+  before.prompts.push({ ...original, id: "other" });
+  const stage = before.organization.stages.find(
+    (s) => s.promptId === original.id,
+  )!;
+  stage.promptId = null;
+  before.organization.stages.push({
+    ...stage,
+    id: "other-stage",
+    name: "自定义空关联",
+    role: undefined,
+  });
+  const plan = fillMissing(before);
+  expect(plan.additions).toContain("提示词 · " + original.name + "（内置）");
+  expect(plan.conflicts.join("、")).toContain("同名");
+  expect(
+    plan.data.organization.stages.find((s) => s.id === stage.id)?.promptId,
+  ).toBe(original.id);
+  expect(
+    plan.data.organization.stages.find((s) => s.id === "other-stage")?.promptId,
+  ).toBeNull();
+  expect(plan.additions.join("、")).toContain("阶段关联");
+  expect(fillMissing(plan.data).additions).toHaveLength(0);
+});
+it("默认库补齐结果不写保护副本或修订号，移除一条后才提交一次", async () => {
+  await saveLibrary(0, defaults);
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({
+          defaultOptions: { queries: { staleTime: Infinity } },
+        })
+      }
+    >
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await screen.findByText("主提示词");
+  const open = () => {
+    fireEvent.click(button("设置"));
+    fireEvent.click(button("数据"));
+    fireEvent.click(button("恢复内置提示词库"));
+  };
+  const verify = async (revision: number, count: number) => {
+    expect(screen.getByText("内置内容已齐全")).toBeTruthy();
+    fireEvent.click(button("知道了"));
+    expect((await loadLibrary()).revision).toBe(revision);
+    expect(backupKeys()).toHaveLength(count);
+    fireEvent.click(button("返回"));
+  };
+  open();
+  await verify(1, 0);
+  fireEvent.click(button("管理快捷追问"));
+  fireEvent.click(
+    screen.getAllByRole("button", { name: /移出快捷追问 · / })[0],
+  );
+  fireEvent.click(button("保存"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  open();
+  expect(screen.getByRole("dialog").textContent).toContain(
+    "将补齐 快捷追问 · ",
+  );
+  fireEvent.click(button("确认恢复内置提示词库"));
+  await screen.findByRole("dialog", { name: "恢复完成" });
+  fireEvent.click(button("完成"));
+  fireEvent.click(button("恢复内置提示词库"));
+  await verify(3, 1);
 }, 15000);

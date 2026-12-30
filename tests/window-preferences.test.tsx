@@ -20,6 +20,9 @@ import {
 } from "@tauri-apps/api/window";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen as listenGlobal } from "@tauri-apps/api/event";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
+import { BookOpen } from "lucide-react";
+import { WindowBar } from "../src/components/WindowBar";
 import { WindowPreferences } from "../src/components/settings/WindowPreferences";
 import { useDesktopClose } from "../src/hooks/useDesktopClose";
 import { useSearchShortcut } from "../src/hooks/useSearchShortcut";
@@ -221,3 +224,248 @@ it("取消桌面全局快捷键监听，应用内双击 Shift 仍保持启用状
     expect.any(Function),
   );
 });
+
+/** 缩放贴靠和任务栏还原不经过页头按钮，应采用操作系统最新一次回执，不能直接反转布尔值。 */
+it("标题栏读回真实最大化状态，按钮互斥，迟到结果和监听不跨窗口", async () => {
+  let resize!: () => void;
+  let first!: (max: boolean) => void;
+  let end!: () => void;
+  const off = vi.fn();
+  const isMaximized = vi
+    .fn()
+    .mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        first = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue(false);
+  const toggleMaximize = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        end = resolve;
+      }),
+  );
+  target.mockReturnValue({
+    isMaximized,
+    toggleMaximize,
+    onResized: async (listener: () => void) => {
+      resize = listener;
+      return off;
+    },
+  } as unknown as DesktopWindow);
+  const app = render(
+    <TooltipProvider>
+      <WindowBar title="检查" icon={BookOpen} />
+    </TooltipProvider>,
+  );
+  await waitFor(() => expect(resize).toBeTypeOf("function"));
+  await act(async () => resize());
+  const restore = await screen.findByRole("button", { name: "还原" });
+  await act(async () => first(false));
+  expect(screen.getByRole("button", { name: "还原" })).toBe(restore);
+  fireEvent.click(restore);
+  fireEvent.click(restore);
+  expect(toggleMaximize).toHaveBeenCalledTimes(1);
+  await act(async () => end());
+  await screen.findByRole("button", { name: "最大化" });
+  app.unmount();
+  expect(off).toHaveBeenCalledTimes(1);
+  const before = isMaximized.mock.calls.length;
+  resize();
+  expect(isMaximized).toHaveBeenCalledTimes(before);
+});
+
+it("窗口按钮状态未核实不猜测，组件卸载后释放迟到的监听句柄", async () => {
+  const off = vi.fn();
+  let complete!: (fn: () => void) => void;
+  const isMaximized = vi.fn().mockRejectedValue(Error("窗口不可用"));
+  target.mockReturnValue({
+    isMaximized,
+    onResized: () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  } as unknown as DesktopWindow);
+  const app = render(
+    <TooltipProvider>
+      <WindowBar title="检查" icon={BookOpen} />
+    </TooltipProvider>,
+  );
+  await waitFor(() => expect(isMaximized).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("button", { name: "最大化 / 还原" })).toBeTruthy();
+  app.unmount();
+  await act(async () => complete(off));
+  expect(off).toHaveBeenCalledTimes(1);
+});
+
+/** 两个读取共用一个重试入口，但未知和已关闭需要分别可读。旧的重试不能压过新的系统激活。 */
+it("两项未知分别说明，手动重读合并，激活时更新不等待旧响应", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  ipc
+    .mockRejectedValueOnce("登记不可访问")
+    .mockRejectedValueOnce("托盘不可访问")
+    .mockImplementationOnce(async () => {
+      await gate;
+      return "off";
+    })
+    .mockImplementationOnce(async () => {
+      await gate;
+      return false;
+    })
+    .mockResolvedValueOnce("enabled")
+    .mockResolvedValueOnce(true);
+  render(
+    <TooltipProvider>
+      <WindowPreferences busy={false} />
+    </TooltipProvider>,
+  );
+  const alert = await screen.findByRole("alert");
+  const startup = screen.getByRole("switch", { name: "开机自动启动" });
+  const tray = screen.getByRole("switch", { name: "关闭到系统托盘" });
+  for (const [button, reason] of [
+    [startup, "登记不可访问"],
+    [tray, "托盘不可访问"],
+  ] as const) {
+    expect(alert.textContent).toContain(reason);
+    const label = document.getElementById(
+      button.getAttribute("aria-describedby")!,
+    );
+    expect(label?.textContent).toContain("未读取");
+    expect(label?.textContent).toContain(reason);
+    expect(button.hasAttribute("disabled")).toBe(true);
+  }
+  const retry = screen.getByRole("button", { name: "重新读取" });
+  fireEvent.click(retry);
+  fireEvent.click(retry);
+  expect(ipc).toHaveBeenCalledTimes(4);
+  expect(retry.getAttribute("aria-busy")).toBe("true");
+  fireEvent.focus(window);
+  await waitFor(() => expect(tray.getAttribute("aria-checked")).toBe("true"));
+  expect(ipc).toHaveBeenCalledTimes(6);
+  await act(async () => release());
+  for (const button of [startup, tray]) {
+    expect(button.hasAttribute("aria-describedby")).toBe(false);
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.getAttribute("aria-checked")).toBe("true");
+  }
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("一项未知时保留可用开关，保存后的核实优先于迟到重读", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  ipc
+    .mockResolvedValueOnce("enabled")
+    .mockRejectedValueOnce("暂时不可读")
+    .mockImplementationOnce(async () => {
+      await gate;
+      return "enabled";
+    })
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce("off")
+    .mockResolvedValueOnce("off")
+    .mockResolvedValueOnce(true);
+  render(
+    <TooltipProvider>
+      <WindowPreferences busy={false} />
+    </TooltipProvider>,
+  );
+  const first = await screen.findByRole("alert");
+  expect(first.textContent).toContain("关闭到系统托盘");
+  const startup = screen.getByRole("switch", { name: "开机自动启动" });
+  expect(startup.hasAttribute("disabled")).toBe(false);
+  expect(startup.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+  fireEvent.click(screen.getByText("开机自动启动", { selector: "strong" }));
+  await waitFor(() =>
+    expect(startup.getAttribute("aria-checked")).toBe("false"),
+  );
+  await act(async () => release());
+  expect(ipc).toHaveBeenCalledTimes(7);
+  expect(ipc).toHaveBeenNthCalledWith(5, "auto_launch", { enabled: false });
+  expect(startup.getAttribute("aria-checked")).toBe("false");
+  expect(
+    screen
+      .getByRole("switch", { name: "关闭到系统托盘" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+});
+
+it.each([
+  ["moved", "改用当前程序"],
+  ["disabled", "移除登记"],
+])("曾读到 %s 但本轮失败，不能据旧值操作系统启动项", async (initial, label) => {
+  ipc
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(false)
+    .mockRejectedValueOnce("系统登记暂不可读")
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce("off")
+    .mockResolvedValueOnce(true);
+  render(
+    <TooltipProvider>
+      <WindowPreferences busy={false} />
+    </TooltipProvider>,
+  );
+  expect(await screen.findByRole("button", { name: label })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  fireEvent.focus(window);
+  await screen.findByText(/系统登记暂不可读/);
+  const old = screen.queryByRole("button", { name: label });
+  if (old) {
+    expect(old).toHaveProperty("disabled", true);
+    fireEvent.click(old);
+  }
+  expect(ipc).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("switch", { name: "关闭到系统托盘" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  const retry = screen.getByRole("button", { name: "重新读取" });
+  retry.focus();
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  const startup = screen.getByRole("switch", { name: "开机自动启动" });
+  expect(startup.getAttribute("aria-checked")).toBe("false");
+  expect(document.activeElement).toBe(startup);
+});
+
+it.each([true, false])(
+  "切开其他设置再回到通用，等待已经发给系统的托盘选择，结果 %s",
+  async (success) => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    let enabled = false;
+    ipc.mockImplementation(async (name, args) => {
+      if (name === "auto_launch") return "off";
+      if ((args as { enabled?: boolean }).enabled !== undefined) {
+        await gate;
+        if (!success) throw "托盘保存失败";
+        enabled = true;
+      }
+      return enabled;
+    });
+    const view = (
+      <TooltipProvider>
+        <WindowPreferences busy={false} />
+      </TooltipProvider>
+    );
+    const first = render(view);
+    const tray = () => screen.getByRole("switch", { name: "关闭到系统托盘" });
+    await waitFor(() => expect(tray()).toHaveProperty("disabled", false));
+    fireEvent.click(tray());
+    first.unmount();
+    render(view);
+    const before = ipc.mock.calls.length;
+    await act(async () => finish());
+    expect(before).toBe(3);
+    await waitFor(() => expect(tray()).toHaveProperty("disabled", false));
+    expect(ipc).toHaveBeenCalledTimes(5);
+    expect(tray().getAttribute("aria-checked")).toBe(String(success));
+    if (!success)
+      expect(screen.getByRole("alert").textContent).toContain("托盘保存失败");
+  },
+);

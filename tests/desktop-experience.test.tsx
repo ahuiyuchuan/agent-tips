@@ -31,8 +31,11 @@ import {
   readPreferences,
   rememberPage,
   resetInterface,
+  revealWindow,
   zoomTo,
+  stepZoom,
 } from "../src/lib/interfacePrefs";
+import { InterfaceRows } from "../src/components/settings/InterfaceRows";
 import { loadLibrary } from "../src/lib/api";
 import { version } from "../package.json";
 
@@ -184,12 +187,13 @@ it("没有可信旧版本只建立起点，降级、预发布或没有变化时�
 it.each(["0.1.0", "0.2.0", "0.3.0"])(
   "设备已读 %s，跨版本升级只展示正式发布的内容",
   (seen) => {
-    expect(version).toBe("1.1.0");
+    expect(version).toBe("1.2.0");
     const result = since(seen, version);
     expect(result.mark).toBe(version);
     expect(result.entries.map((entry) => entry.version)).toEqual([
-      "1.0.0",
+      "1.2.0",
       "1.1.0",
+      "1.0.0",
     ]);
   },
 );
@@ -210,7 +214,7 @@ it("初次正式启动仅记下当前版本，不弹升级介绍也不请求网�
   expect(ipc).not.toHaveBeenCalled();
 });
 
-it("已读记录无法保存时可离线回看首发内容，点击完整更新日志才打开发布列表", () => {
+it("已读记录无法保存时可离线回看此前两版，默认聚焦最近一版，完整内容打开发布列表", () => {
   localStorage.setItem("agent-tips.whats-new.seen", "0.2.0");
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw Error("只读");
@@ -234,7 +238,12 @@ it("已读记录无法保存时可离线回看首发内容，点击完整更新�
   expect(screen.getByText(/不会自动把内容发送给 AI/)).toBeTruthy();
   expect(screen.queryByText(/本地预览|尚未发布/)).toBeNull();
   expect(ipc).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "完整更新日志" }));
+  expect(screen.getByRole("dialog", { name: "近期更新" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
+  expect(screen.getByRole("button", { name: "v1.1.0 详情" })).toBe(
+    document.activeElement,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "查看完整更新内容" }));
   expect(ipc.mock.calls).toEqual([["open_link", { target: "releases" }]]);
   expect(localStorage.getItem("agent-tips.whats-new.seen")).toBe("0.2.0");
 });
@@ -257,7 +266,22 @@ it("升级介绍等待关键弹窗关闭，同版本重启不重复展示", asyn
   const first = render(dialog);
   expect(screen.queryByText("知道了")).toBeNull();
   alert.remove();
-  fireEvent.click(await screen.findByText("知道了"));
+  const acknowledge = await screen.findByText("知道了");
+  const summary = screen.getByRole("dialog", { name: "已更新到 v" + version });
+  expect(summary.querySelectorAll("svg.lucide-sparkles")).toHaveLength(1);
+  expect(screen.getByText("自 v0.1.0 以来的更新")).toBeTruthy();
+  expect(
+    Array.from(summary.querySelectorAll("h3"), (n) => n.textContent),
+  ).toEqual(["v1.2.0", "v1.1.0", "v1.0.0"]);
+  expect(
+    Array.from(
+      summary.querySelectorAll(".buttons button"),
+      (n) => n.textContent,
+    ),
+  ).toEqual(["查看完整更新内容", "知道了"]);
+  fireEvent.keyDown(acknowledge, { key: "Escape", repeat: true });
+  expect(acknowledge.isConnected).toBe(true);
+  fireEvent.click(acknowledge);
   first.unmount();
   render(dialog);
   expect(screen.queryByText("知道了")).toBeNull();
@@ -448,3 +472,288 @@ it("未来版本和内容损坏停止读取，修订号很大仍是正常数据�
   fireEvent.click(screen.getByText("重新加载"));
   expect(retry).toHaveBeenCalledTimes(1);
 });
+
+it("手动看多版不改已读记录，详情留在摘要，完整内容打开发布列表", async () => {
+  vi.stubEnv("DEV", false);
+  vi.stubEnv("VITE_TEST_PACKAGE", "false");
+  vi.resetModules();
+  const { WhatsNewDialog: ProductionWhatsNewDialog } =
+    await import("../src/components/WhatsNewDialog");
+  localStorage.setItem("agent-tips.whats-new.seen", "1.0.0");
+  const close = vi.fn();
+  render(
+    <TooltipProvider>
+      <ProductionWhatsNewDialog manualClose={close} />
+    </TooltipProvider>,
+  );
+  const release = screen.getByRole("button", { name: "v1.1.0 详情" });
+  const request = pending();
+  ipc.mockReturnValueOnce(request.promise);
+  fireEvent.click(release);
+  fireEvent.click(release);
+  expect(close).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByText("查看完整更新内容")));
+  expect(ipc.mock.calls).toEqual([
+    ["open_link", { target: "release", tag: "v1.1.0" }],
+    ["open_link", { target: "releases" }],
+  ]);
+  expect(close).toHaveBeenCalledOnce();
+  expect(localStorage.getItem("agent-tips.whats-new.seen")).toBe("1.0.0");
+  await act(async () => request.resolve(true));
+});
+
+it("从上次已读正式版本升级时只展示后续内容，打开失败仍能在原处重试", async () => {
+  vi.stubEnv("DEV", false);
+  vi.stubEnv("VITE_TEST_PACKAGE", "false");
+  vi.resetModules();
+  const { WhatsNewDialog: ProductionWhatsNewDialog } =
+    await import("../src/components/WhatsNewDialog");
+  localStorage.setItem("agent-tips.whats-new.seen", "1.1.0");
+  render(
+    <TooltipProvider>
+      <ProductionWhatsNewDialog />
+    </TooltipProvider>,
+  );
+  expect(screen.getByText("自 v1.1.0 以来的更新")).toBeTruthy();
+  expect(screen.queryByText("v1.1.0")).toBeNull();
+  expect(screen.getByText(/预览中可单独复制/)).toBeTruthy();
+  const full = screen.getByText("查看完整更新内容");
+  ipc.mockRejectedValueOnce("浏览器不可用");
+  await act(async () => fireEvent.click(full));
+  expect(full.isConnected).toBe(true);
+  await act(async () => fireEvent.click(full));
+  expect(ipc.mock.calls).toEqual(
+    Array(2).fill(["open_link", { target: "release", tag: "v1.2.0" }]),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("缩放四档为一次点选，首次应用失败可重试同档，成功后不重复写", async () => {
+  await zoomTo(125);
+  ipc
+    .mockClear()
+    .mockRejectedValueOnce("无法应用窗口缩放，请更新 WebView2 后重试。");
+  await revealWindow();
+  render(
+    <TooltipProvider>
+      <InterfaceRows busy={false} />
+    </TooltipProvider>,
+  );
+  const group = screen.getByRole("group", { name: "界面缩放" });
+  expect(group.querySelectorAll("button")).toHaveLength(4);
+  expect(screen.getByRole("combobox", { name: "启动页面" })).toBeTruthy();
+  const current = screen.getByRole("button", { name: "125%" });
+  expect(current.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText(/125%.*未应用/)).toBeTruthy();
+  ipc.mockClear();
+  await act(async () => {
+    current.focus();
+    fireEvent.click(current);
+    fireEvent.click(current);
+  });
+  expect(document.activeElement).toBe(current);
+  expect(ipc).toHaveBeenCalledExactlyOnceWith("desktop_zoom", {
+    zoom: 125,
+    show: false,
+  });
+  expect(screen.queryByText(/125%.*未应用/)).toBeNull();
+  await act(async () => {
+    fireEvent.click(current);
+  });
+  expect(ipc).toHaveBeenCalledTimes(1);
+  expect(readPreferences().zoom).toBe(125);
+});
+it.each(["无法显示主窗口，请重新打开程序。", "托盘不可用"])(
+  "首显出现其他错误时重选同档不误报倍率失败 %s",
+  async (reason) => {
+    await zoomTo(110);
+    ipc.mockClear().mockRejectedValueOnce(reason);
+    await revealWindow();
+    render(
+      <TooltipProvider>
+        <InterfaceRows busy={false} />
+      </TooltipProvider>,
+    );
+    ipc.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "110%" }));
+    });
+    expect(ipc).not.toHaveBeenCalled();
+    expect(screen.queryByText(/未应用/)).toBeNull();
+    expect(toast.error).toHaveBeenCalledWith(reason);
+  },
+);
+it("只在本次生效和应用失败使用不同提示，快捷键未持久化也能继续恢复", async () => {
+  render(
+    <TooltipProvider>
+      <InterfaceRows busy={false} />
+    </TooltipProvider>,
+  );
+  const save = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw Error("只读");
+    });
+  await act(async () => zoomTo(110));
+  expect(screen.getByText(/仅在本次使用中生效/)).toBeTruthy();
+  expect(readPreferences().zoom).toBe(100);
+  expect(
+    screen.getByRole("button", { name: "110%" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  save.mockRestore();
+  await act(async () => zoomTo(100));
+  expect(screen.queryByText(/仅在本次使用中生效/)).toBeNull();
+  expect(readPreferences().zoom).toBe(100);
+});
+
+it("恢复页同一目录只打开一次，旧结果不能清掉新错误，失败后按入口重试", async () => {
+  const data = pending(),
+    reload = pending();
+  ipc.mockReturnValueOnce(data.promise).mockRejectedValueOnce("无访问权限");
+  const retry = vi.fn(() => reload.promise);
+  render(
+    <TooltipProvider>
+      <RecoveryScreen kind="library" error="future" retry={retry} />
+    </TooltipProvider>,
+  );
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  click("打开数据目录");
+  click("打开数据目录");
+  expect(ipc.mock.calls).toEqual([["backup_open", { target: "data" }]]);
+  click("查看本机备份");
+  expect((await screen.findByRole("status")).textContent).toContain("备份目录");
+  await act(async () => data.resolve(undefined));
+  expect(screen.getByRole("status").textContent).toContain("备份目录");
+  expect(screen.getByRole("alert").textContent).toContain("兼容的版本");
+  ipc.mockRejectedValueOnce("无默认程序");
+  click("下载兼容版本");
+  await screen.findByText(/默认浏览器/);
+  ipc.mockResolvedValueOnce(false);
+  click("复制错误信息");
+  await screen.findByText(/剪贴板/);
+  await act(async () => click("复制错误信息"));
+  expect(screen.getByRole("status").textContent).toContain("已复制版本");
+  click("重新加载");
+  click("重新加载");
+  expect(retry).toHaveBeenCalledOnce();
+  await act(async () => reload.resolve(undefined));
+  expect(screen.queryByText(/已复制版本/)).toBeNull();
+  expect(ipc.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "backup_open",
+    "backup_open",
+    "open_link",
+    "write_clipboard_text",
+    "write_clipboard_text",
+  ]);
+});
+it("异常页目录失败不显示原始路径，离开后复制拒绝不再走兼容写入", async () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(),
+    request = pending();
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  try {
+    ipc.mockRejectedValueOnce("内部信息").mockReturnValueOnce(request.promise);
+    const view = render(
+      <TooltipProvider>
+        <RecoveryScreen kind="render" retry={vi.fn()} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByText("打开数据目录"));
+    expect((await screen.findByRole("status")).textContent).toContain(
+      "数据目录",
+    );
+    expect(screen.getByRole("status").textContent).not.toContain("内部信息");
+    expect(screen.getByRole("alert").textContent).toContain("尚未保存");
+    fireEvent.click(screen.getByText("复制错误信息"));
+    view.unmount();
+    await act(async () => request.resolve(false));
+    expect(writeText).not.toHaveBeenCalled();
+  } finally {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("缩放快速换档只保存最后一次实际生效的值，途中成功后最终失败也能核实", async () => {
+  const first = pending();
+  const storage = vi.spyOn(Storage.prototype, "setItem");
+  ipc.mockReturnValueOnce(first.promise);
+  const save = zoomTo(90);
+  await Promise.resolve();
+  void zoomTo(125);
+  first.resolve(undefined);
+  await save;
+  const writes = () =>
+    storage.mock.calls
+      .filter(([key]) => key === "agent-tips.interface")
+      .map(([, value]) => JSON.parse(value).zoom);
+  expect(writes()).toEqual([125]);
+  const second = pending();
+  ipc.mockReturnValueOnce(second.promise).mockRejectedValueOnce("模拟无法应用");
+  const last = zoomTo(110);
+  await Promise.resolve();
+  void zoomTo(100);
+  second.resolve(undefined);
+  await last;
+  expect(writes()).toEqual([125, 110]);
+  expect(readPreferences().zoom).toBe(110);
+  expect(ipc.mock.calls.map(([, args]) => args)).toEqual(
+    [90, 125, 110, 100].map((zoom) => ({ zoom, show: false })),
+  );
+});
+
+it("缩放仅偏好保存失败，同档只补保存，不再次请求原生缩放", async () => {
+  render(
+    <TooltipProvider>
+      <InterfaceRows busy={false} />
+    </TooltipProvider>,
+  );
+  ipc.mockClear();
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw Error("只读");
+    });
+  await act(async () => zoomTo(125));
+  expect(readPreferences().zoom).toBe(100);
+  const button = screen.getByRole("button", { name: "125%" });
+  expect(screen.getByText(/仅在本次使用中生效/)).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(button);
+    fireEvent.click(button);
+  });
+  expect(readPreferences().zoom).toBe(125);
+  expect(screen.queryByText(/仅在本次使用中生效/)).toBeNull();
+  expect(storage).toHaveBeenCalledTimes(2);
+  expect(ipc).toHaveBeenCalledExactlyOnceWith("desktop_zoom", {
+    zoom: 125,
+    show: false,
+  });
+});
+
+it.each([90, 125] as const)(
+  "首显 %s%% 失败后越界快捷键不重试，主动重试才发起",
+  async (zoom) => {
+    await zoomTo(zoom);
+    ipc
+      .mockClear()
+      .mockRejectedValueOnce("无法应用窗口缩放，请更新 WebView2 后重试。");
+    await revealWindow();
+    stepZoom(zoom === 90 ? -1 : 1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ipc).toHaveBeenCalledExactlyOnceWith("desktop_zoom", {
+      zoom,
+      show: true,
+    });
+    await zoomTo(zoom);
+    expect(ipc).toHaveBeenNthCalledWith(2, "desktop_zoom", {
+      zoom,
+      show: false,
+    });
+  },
+);

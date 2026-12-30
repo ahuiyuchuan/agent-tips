@@ -3,6 +3,7 @@
  * 列表操作只按已保存来源的身份处理，复制接入说明与工作台复制、历史和统计完全隔离。
  * @author ahui
  */
+import { guardLayerEscape } from "../ui/menu-keys";
 import { writeClipboardText } from "../../lib/clipboard";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -28,6 +29,7 @@ import type {
 import { onlineError } from "../../lib/online/errors";
 import { sourceInstructions } from "../../lib/online/source";
 import { Actions, Modal, useDialogReturnFocus } from "../ui";
+import { revealConfirmError } from "../ui/scroll";
 import { HoverTip, IconButton } from "../ui/HoverTip";
 import { HelpTip } from "../ui/HelpTip";
 import { Switch } from "../ui/switch";
@@ -81,7 +83,13 @@ export function SourceManagerPanel({
   const { notice, setNotice, interactions } = useSavedNotice<Settings>();
   const title = useRef<HTMLHeadingElement>(null);
   const editor = useRef<SourceEditorHandle>(null);
-  const returnId = useRef<string>();
+  // 保存完成和查询通知不一定在同一帧。普通返回只需要目标 ID，保存返回还必须认准本次配置。
+  const returnTarget = useRef<{
+    id: string;
+    previous?: Settings;
+    result?: Settings;
+    waitingAt?: Element | null;
+  }>();
   const lock = useRef(false);
   const alive = useRef(false);
   const blocked = pending || online.busy;
@@ -119,27 +127,47 @@ export function SourceManagerPanel({
     }
   }, [confirm, target]);
   useLayoutEffect(() => {
-    if (editing || blocked || !returnId.current) return;
-    const row = document.getElementById(returnId.current);
+    const destination = returnTarget.current;
+    if (editing || blocked || !destination) return;
+    if (destination.result && settings !== destination.result) {
+      // 只有提交前的旧列表可以等待。外部配置替换、结果过期时即使 ID 相同也不能再抢焦点。
+      if (settings !== destination.previous || destination.result !== notice)
+        returnTarget.current = undefined;
+      else destination.waitingAt ??= document.activeElement;
+      return;
+    }
+    returnTarget.current = undefined;
+    // 只有查询晚到时才可能已经开始下一次操作。焦点仍停在用户选择的有效按钮上时不再补定位。
+    if (
+      destination.waitingAt &&
+      document.activeElement !== destination.waitingAt &&
+      document.activeElement?.closest("button:enabled, [role=menuitem]")
+    )
+      return;
+    const row = document.getElementById(destination.id);
     const focus = row ?? document.getElementById("add-source") ?? title.current;
-    returnId.current = undefined;
     focus?.focus({ preventScroll: true });
     focus?.scrollIntoView?.({ block: "nearest" });
-  }, [editing, blocked, settings]);
+  }, [editing, blocked, settings, notice]);
 
   const edit = (source: Source) => {
     if (blocked || lock.current) return;
     setError("");
     setNotice(undefined);
+    returnTarget.current = undefined;
     setEditing(source);
   };
-  const back = (locate?: string) => {
+  const back = (locate?: string, result?: Settings) => {
     const id = locate || editing?.id;
-    returnId.current = id ? "source-row-" + id : "add-source";
+    returnTarget.current = {
+      id: id ? "source-row-" + id : "add-source",
+      previous: settings,
+      result,
+    };
     setEditing(undefined);
   };
   const leave = (to: "close" | "back") => {
-    if (lock.current || confirm) return;
+    if (lock.current || saving || confirm) return;
     if (editor.current) editor.current.leave(to);
     else close();
   };
@@ -179,12 +207,14 @@ export function SourceManagerPanel({
       }}
     >
       <Dialog.Portal>
+        {/* 抽屉占满窗口高度，标题区只保留本层关闭入口。外点仍由 leave 核对草稿。 */}
         <Dialog.Overlay className="shade" />
         <Dialog.Content
           className="source-panel"
           onCloseAutoFocus={restoreFocus}
           onInteractOutside={(event) => {
-            if (editing || lock.current || confirm) event.preventDefault();
+            // 外点和关闭叉统一经 leave 检查编辑草稿，嵌套确认或提交期间不能越层关闭。
+            if (lock.current || saving || confirm) event.preventDefault();
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -201,7 +231,7 @@ export function SourceManagerPanel({
               event.preventDefault();
           }}
           onEscapeKeyDown={(event) => {
-            if (event.isComposing || lock.current || confirm)
+            if (guardLayerEscape(event) || lock.current || saving || confirm)
               event.preventDefault();
             else if (editing) {
               event.preventDefault();
@@ -228,7 +258,7 @@ export function SourceManagerPanel({
               {editing ? (editing.id ? "编辑来源" : "添加来源") : "管理来源"}
             </Dialog.Title>
             <IconButton
-              title="关闭"
+              title="关闭来源管理"
               onClick={() => leave("close")}
               disabled={pending || saving}
             >
@@ -245,7 +275,7 @@ export function SourceManagerPanel({
               back={back}
               onCheckUpdate={onCheckUpdate}
               saved={(result) => {
-                back(result.current);
+                back(result.current, result);
                 setNotice(result);
               }}
             />
@@ -406,6 +436,7 @@ export function SourceManagerPanel({
                                       setError("");
                                       setConfirm({ source: s, kind: "delete" });
                                     },
+                                    "danger",
                                   ],
                                 ]}
                               />
@@ -472,6 +503,7 @@ export function SourceManagerPanel({
           )}
           {confirm && target && (
             <Modal
+              confirmation={share === undefined ? "danger" : "info"}
               title={share !== undefined ? "复制接入说明" : "删除提示词来源？"}
               locked={blocked}
               close={dismiss}
@@ -508,7 +540,11 @@ export function SourceManagerPanel({
                 </>
               )}
               {error && (
-                <p role="alert" className="text-caption danger mt-3">
+                <p
+                  ref={revealConfirmError}
+                  role="alert"
+                  className="text-caption danger mt-3"
+                >
                   {error}
                 </p>
               )}
@@ -534,7 +570,9 @@ export function SourceManagerPanel({
                             alive.current && sharing.current === target;
                           await writeClipboardText(share, valid);
                           if (valid()) {
-                            returnId.current = "source-row-" + target.id;
+                            returnTarget.current = {
+                              id: "source-row-" + target.id,
+                            };
                             setConfirm(undefined);
                             toast.success(
                               "接入说明已复制，请仅与可信成员共享。",
@@ -543,9 +581,18 @@ export function SourceManagerPanel({
                         }, true);
                       } else
                         void run(async () => {
+                          // 键盘继续浏览的相邻入口独立于删除后生效的当前来源，不代替用户切换。
+                          const entries = settings?.sources ?? [];
+                          const index = entries.indexOf(target);
+                          const neighbor =
+                            entries[index + 1] ?? entries[index - 1];
                           await online.deleteSource(target.id);
                           if (alive.current) {
-                            returnId.current = "add-source";
+                            returnTarget.current = {
+                              id: neighbor
+                                ? "source-row-" + neighbor.id
+                                : "add-source",
+                            };
                             setConfirm(undefined);
                           }
                         });

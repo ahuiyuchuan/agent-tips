@@ -3,6 +3,7 @@
  * 空字符串是通用筛选和默认组合的有效值，内部统一加前缀以区别于 Radix 的空占位符。
  * @author ahui
  */
+import { guardLayerEscape, guardMenuAction } from "./menu-keys";
 import { HoverTip } from "./HoverTip";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { ChevronDown, ChevronUp, Check } from "lucide-react";
@@ -52,6 +53,8 @@ export function Select({
       </HoverTip>
       <SelectPrimitive.Portal>
         <SelectPrimitive.Content
+          onEscapeKeyDown={guardLayerEscape}
+          onKeyDownCapture={guardMenuAction}
           position="popper"
           collisionPadding={6}
           className="select-popup"

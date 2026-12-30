@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-function renderRow(toggle = vi.fn()) {
+function renderRow(toggle = vi.fn(), run = vi.fn()) {
   const view = render(
     <TooltipProvider>
       <TicketRow
@@ -40,12 +40,12 @@ function renderRow(toggle = vi.fn()) {
         checked={false}
         toggle={toggle}
         disabled={false}
-        run={vi.fn()}
+        run={run}
         hint={() => "复制提示词"}
       />
     </TooltipProvider>,
   );
-  return { ...view, toggle };
+  return { ...view, toggle, run };
 }
 
 it("点击行内标题列空白只选择工单", () => {
@@ -84,4 +84,54 @@ it("只有标题链接打开禅道详情", async () => {
   );
 
   expect(toggle).not.toHaveBeenCalled();
+});
+
+it("行选择忽略组合输入、按键重复与额外修饰键，保留空格和回车", () => {
+  const { getByRole, toggle } = renderRow();
+  const row = getByRole("row");
+  for (const extra of [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { ctrlKey: true },
+    { altKey: true },
+    { shiftKey: true },
+    { metaKey: true },
+  ]) {
+    fireEvent.keyDown(row, { key: "Enter", ...extra });
+    fireEvent.keyDown(row, { key: " ", ...extra });
+  }
+  expect(toggle).not.toHaveBeenCalled();
+  fireEvent.keyDown(row, { key: " " });
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(toggle).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["F10", "仅关联到工作台预览", "associate"],
+  ["ContextMenu", "填写单项说明", "note"],
+])("工单用 %s 与右键共用菜单，%s 不联动勾选", async (key, label, action) => {
+  const { getByRole, findByRole, queryByRole, toggle, run } = renderRow();
+  const row = getByRole("row");
+  row.focus();
+  for (const extra of [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { altKey: true },
+  ]) {
+    fireEvent.keyDown(row, { key, shiftKey: key === "F10", ...extra });
+    expect(queryByRole("menu")).toBeNull();
+  }
+  fireEvent.keyDown(row, { key, shiftKey: key === "F10" });
+  const item = await findByRole("menuitem", { name: label });
+  expect(
+    getByRole("menu", { name: /任务 #67316/ }).getAttribute("aria-labelledby"),
+  ).toBe(row.id);
+  item.focus();
+  fireEvent.keyDown(item, { key: "Enter" });
+  await waitFor(() => expect(queryByRole("menu")).toBeNull());
+  expect(run).toHaveBeenCalledExactlyOnceWith(action);
+  expect(toggle).not.toHaveBeenCalled();
+  await waitFor(() => expect(document.activeElement).toBe(row));
 });

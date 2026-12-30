@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import legacy from "./fixtures/library-v010.json";
 import {
+  excerpt,
   findFragments,
   historyPromptIds,
   recordCopy,
@@ -114,4 +115,36 @@ describe("候选片段", () => {
     expect(JSON.stringify(shared)).not.toContain('"copies"');
     expect(findFragments(pool, [], undefined, "", "最近", "")).toEqual([]);
   });
+});
+
+it("长正文相隔很远的词都可核对，检索词换序、重复和重叠不改变摘录位置", () => {
+  const body =
+    "开始 核对收货\n" +
+    "很长的介绍".repeat(70) +
+    "同步发货\n" +
+    "补充".repeat(160) +
+    "生成回执";
+  const first = excerpt(body, "收货 发货 回执");
+  expect(first).toMatch(/收货.*发货.*回执/);
+  expect(first).not.toContain("\n");
+  expect(first.length).toBeLessThan(160);
+  expect(excerpt(body, "回执 发货 收货 收货")).toBe(first);
+  expect(excerpt(body, "核对收货 收货")).toBe(excerpt(body, "核对收货"));
+  expect(excerpt(body, "")).toBe(
+    body.slice(0, 150).replace(/\s+/g, " ").trim(),
+  );
+});
+
+it("摘要不会在边缘劈开字符，第二个完整匹配超过第一段时保留完整线索", () => {
+  const gap = "正".repeat(118);
+  const body = "头" + gap + "🚚尾单";
+  const sample = excerpt(body, "头 尾单");
+  expect(sample).toContain("尾单");
+  expect(sample).not.toMatch(/[\ud800-\udfff]/u);
+  expect(excerpt("示".repeat(149) + "🧪", "")).not.toMatch(/[\ud800-\udfff]/u);
+  const edge = "发货" + "示".repeat(117) + "入库确认";
+  expect(excerpt(edge, "入库确认 发货")).toContain("入库确认");
+  expect(excerpt("🚀" + "号".repeat(5) + "复核", "复核")).not.toMatch(
+    /[\ud800-\udfff]/u,
+  );
 });

@@ -5,7 +5,11 @@
  */
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { setDesktopZoom, showDesktop } from "./windowPreferences";
+import {
+  isZoomFailure,
+  setDesktopZoom,
+  showDesktop,
+} from "./windowPreferences";
 
 export const levels = [90, 100, 110, 125] as const;
 type Zoom = (typeof levels)[number];
@@ -33,6 +37,11 @@ export function readPreferences(): Prefs {
 }
 let prefs = readPreferences();
 let wanted = prefs.zoom;
+// 偏好用于下次启动，应用结果只存在当前窗口。首显返回明确的倍率失败时才把实际状态标为未知。
+let applied: Zoom | undefined = prefs.zoom;
+let showing: Promise<void> | undefined;
+let zoomNotice = "";
+let storageFailed = false;
 let applying: Promise<void> | undefined;
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
@@ -41,7 +50,11 @@ function subscribe(listener: () => void) {
     listeners.delete(listener);
   };
 }
-/** 所有设置入口和快捷键均订阅同一份实际值。 */
+/** 原位显示应用失败或本次临时生效，不将运行时反馈写入偏好。 */
+export function useZoomNotice() {
+  return useSyncExternalStore(subscribe, () => zoomNotice);
+}
+/** 界面按最近一次已接受的值选中，启动时可能只有读出的偏好，失败状态由 useZoomNotice 补充。 */
 export function useInterfacePrefs() {
   return useSyncExternalStore(subscribe, () => prefs);
 }
@@ -52,17 +65,33 @@ function publish(next: Prefs) {
 }
 
 /** 首次显示由本地数据及主题就绪驱动，不等待任何网络服务。 */
-export async function revealWindow() {
+export function revealWindow() {
+  if (showing) return showing;
   publish(prefs);
-  try {
-    await showDesktop(prefs.zoom);
-  } catch (err) {
-    toast.error(
-      typeof err === "string"
-        ? err
-        : "无法应用窗口偏好，请按 Ctrl + 0 恢复缩放",
-    );
-  }
+  const target = prefs.zoom;
+  showing = showDesktop(target)
+    .then(
+      () => {
+        applied = target;
+        if (!storageFailed) zoomNotice = "";
+      },
+      (error: unknown) => {
+        if (isZoomFailure(error)) {
+          applied = undefined;
+          zoomNotice = `${target}% 未应用，可重选该档重试`;
+        }
+        toast.error(
+          typeof error === "string"
+            ? error
+            : "无法应用窗口偏好，请在通用设置中核对",
+        );
+      },
+    )
+    .finally(() => {
+      showing = undefined;
+      publish(prefs);
+    });
+  return showing;
 }
 
 /** 保存失败不虚报持久化，缩放若已在系统生效仍允许本次窗口继续恢复到 100%。 */
@@ -70,43 +99,73 @@ export function changeInterface(patch: Partial<Omit<Prefs, "zoom">>) {
   const next = { ...prefs, ...patch };
   try {
     localStorage.setItem(key, JSON.stringify(next));
+    if (storageFailed) {
+      storageFailed = false;
+      if (applied === prefs.zoom) zoomNotice = "";
+    }
     publish(next);
   } catch {
     toast.error("无法保存界面偏好，请检查本机存储");
   }
 }
 
-/** 串行应用最后目标，防止事件乱序令早先的缩放覆盖后一次选择。 */
+/**
+ * 串行等待首显及实际设置完成，只追随最新目标。同档的重试不会再次显示主窗口。
+ * @param value 当前支持的四档百分比，由快捷键与通用设置共同调用
+ * @returns 本轮最后一个目标处理完毕后完成。拒绝时保留偏好并在设置行说明恢复方式。
+ */
 export function zoomTo(value: Zoom) {
   wanted = value;
   applying ??= Promise.resolve().then(async () => {
-    while (wanted !== prefs.zoom) {
-      const zoom = wanted;
+    if (showing) await showing;
+    let failed: Zoom | undefined;
+    while (wanted !== applied) {
+      const target = wanted;
       try {
-        await setDesktopZoom(zoom);
+        await setDesktopZoom(target);
+        applied = target;
       } catch {
-        if (wanted === zoom) {
-          wanted = prefs.zoom;
-          toast.error("界面缩放失败，请重试");
-        }
-        continue;
+        if (wanted !== target) continue;
+        // 前一个倍率可能已经生效。以实际成功的最后一档为准，首显也失败时仍保留原偏好。
+        failed = target;
+        wanted = applied ?? prefs.zoom;
+        break;
       }
-      publish({ ...prefs, zoom });
+    }
+    // 只提交这一轮最终生效的倍率。储存失败后重选同档仅重试本地偏好，不重放系统命令。
+    const actual = applied;
+    const next =
+      actual !== undefined && prefs.zoom !== actual
+        ? { ...prefs, zoom: actual }
+        : prefs;
+    if (
+      actual !== undefined &&
+      (next !== prefs || (storageFailed && !failed))
+    ) {
       try {
-        localStorage.setItem(key, JSON.stringify(prefs));
+        localStorage.setItem(key, JSON.stringify(next));
+        storageFailed = false;
       } catch {
+        storageFailed = true;
         toast.error("缩放仅在本次使用中生效");
       }
     }
+    const issue = failed ? `${failed}% 未应用，可重选该档重试` : "";
+    const temporary =
+      storageFailed && actual !== undefined
+        ? `${actual}% 仅在本次使用中生效，请检查本机存储后重选该档`
+        : "";
+    zoomNotice = [issue, temporary].filter(Boolean).join("。");
+    if (failed) toast.error("界面缩放失败，请重试");
+    publish(next);
     applying = undefined;
   });
   return applying;
 }
 /** 已到上下限时忽略本次快捷键。 */
 export function stepZoom(step: -1 | 0 | 1) {
-  void zoomTo(
-    step === 0 ? 100 : (levels[levels.indexOf(wanted) + step] ?? wanted),
-  );
+  const target = step === 0 ? 100 : levels[levels.indexOf(wanted) + step];
+  if (target !== undefined) void zoomTo(target);
 }
 
 /** 只能回到有入口的业务页。在线来源是否有效由原配置读取完成后再次核对。 */
@@ -145,5 +204,8 @@ export async function resetInterface() {
   await zoomTo(100);
   localStorage.removeItem(pageKey);
   localStorage.removeItem(key);
-  if (prefs.zoom !== 100) throw Error("无法恢复缩放");
+  if (applied !== 100) throw Error("无法恢复缩放");
+  storageFailed = false;
+  zoomNotice = "";
+  publish(prefs);
 }

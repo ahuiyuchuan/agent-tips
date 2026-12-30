@@ -8,6 +8,8 @@ import {
   comboSchema,
   issueKind,
   librarySchema,
+  linkKey,
+  notesKey,
   promptSchema,
   snapshotSchema,
   type Library,
@@ -374,12 +376,20 @@ export function buildBackup(
 export function restoredLibrary(data: Library, pack: Backup): Library {
   const targets = new Map(pack.prompts.map((p) => [p.id, p]));
   const local = new Map(data.prompts.map((p) => [p.id, p]));
-  const currentMaterials = new Map(
-    data.integration.rules.map((rule) => [
-      JSON.stringify([rule.name, rule.match, rule.exact]),
-      rule.materials,
-    ]),
-  );
+  // 旧版本没有独立的规则 ID。同名同条件时按照原顺序逐一对应，
+  // 不允许把最后一条的私有路径同时发给所有同名规则。
+  const keyOf = (rule: Backup["rules"][number]) =>
+    JSON.stringify([rule.name, rule.match, rule.exact]);
+  const currentMaterials = new Map<
+    string,
+    Library["integration"]["rules"][number]["materials"][]
+  >();
+  for (const rule of data.integration.rules) {
+    const key = keyOf(rule);
+    const group = currentMaterials.get(key) ?? [];
+    group.push(rule.materials);
+    currentMaterials.set(key, group);
+  }
   return librarySchema.parse({
     ...data,
     catalogVersion: 3,
@@ -399,15 +409,10 @@ export function restoredLibrary(data: Library, pack: Backup): Library {
     history: pack.history ?? data.history,
     integration: {
       ...data.integration,
-      rules: pack.rules.map((rule) => ({
-        ...rule,
-        materials:
-          rule.materials ??
-          currentMaterials.get(
-            JSON.stringify([rule.name, rule.match, rule.exact]),
-          ) ??
-          [],
-      })),
+      rules: pack.rules.map((rule) => {
+        const retained = currentMaterials.get(keyOf(rule))?.shift();
+        return { ...rule, materials: rule.materials ?? retained ?? [] };
+      }),
     },
   });
 }
@@ -425,13 +430,13 @@ export function filename(title: string, personal = false) {
 }
 
 /** 对明确的文件引用提供变量化建议。代码围栏、行内代码、赋值字符串及模板内路径不自动改写。 */
-function fileSlots(body: string) {
+function fileSlots(body: string, paths = references(body)) {
   const excluded = [
     ...body.matchAll(
       /^\s*(?:\x60{3}|~{3})[^\n]*\n[\s\S]*?(?:^\s*(?:\x60{3}|~{3})[^\n]*|$(?![\s\S]))|\x60[^\x60\n]*\x60/gm,
     ),
   ].map((m) => [m.index, m.index + m[0].length]);
-  return references(body).filter(
+  return paths.filter(
     (r) =>
       !/[{}]/.test(r.path) &&
       !excluded.some(([a, b]) => a <= r.start && r.start < b) &&
@@ -443,16 +448,22 @@ function fileSlots(body: string) {
       ),
   );
 }
+/** 汇总分享副本中的变量和路径。一个路径可能在正文能转换，在代码或赋值语句中仍需保留。 */
 export function shareReview(pack: Share) {
   const fields = new Set<string>(),
     files = new Set<string>(),
-    slots = new Set<string>();
+    slots = new Set<string>(),
+    retained = new Set<string>();
   const risks = new Set<string>();
   for (const p of pack.prompts) {
     for (const f of p.body.matchAll(/\{\{([^{}\r\n]+)\}\}/g))
       fields.add(f[1].trim().replace(/\?$/, "").trim());
-    references(p.body).forEach((r) => files.add(r.path));
-    fileSlots(p.body).forEach((r) => slots.add(r.path));
+    const paths = references(p.body);
+    const editable = new Set(fileSlots(p.body, paths));
+    for (const ref of paths) {
+      files.add(ref.path);
+      (editable.has(ref) ? slots : retained).add(ref.path);
+    }
     const text = p.name + "\n" + p.body;
     if (internalAddress.test(text)) risks.add("内网地址或共享路径");
     if (accountInfo.test(text)) risks.add("可能包含账号或认证信息");
@@ -469,19 +480,51 @@ export function shareReview(pack: Share) {
     used.add(name);
     names.set(path, name);
   }
-  return { risks: [...risks], files: [...files], names, fields };
+  return { risks: [...risks], files: [...files], names, fields, retained };
 }
-/** 用偏移量逐段替换，保留重复引用、Markdown 标签及外围符号。仅对分享副本生效。 */
+/** 错误只在本次分享的预览内定位原输入。路径不写进提示、日志或分享包。 */
+export class ShareVariableError extends Error {
+  constructor(
+    readonly path: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * 用偏移量逐段替换，保留重复引用、Markdown 标签及外围符号。仅对分享副本生效。
+ * @param pack 按当前选择与依赖重新生成的本地分享包。
+ * @param names 原路径和本次待核实的必填变量名。去除名称两侧空白，不改路径原文。
+ * @param fields 当前包已有的占位名，含选填项。
+ * @returns 替换可转换路径的分享副本，不修改原提示词。
+ * @throws ShareVariableError 名称无效、重名或会被接收端当作专用字段时停止转换。
+ */
 export function portableShare(
   pack: Share,
   names: Map<string, string>,
   fields: Set<string>,
 ) {
   const used = new Set(fields);
-  for (const raw of names.values()) {
+  for (const [path, raw] of names) {
     const name = raw.trim();
-    if (!name || name.length > 80 || /[{}?\r\n]/.test(name) || used.has(name))
-      throw Error("变量名为空、无效或与已有变量重名");
+    if (!name || name.length > 80 || /[{}?\r\n]/.test(name))
+      throw new ShareVariableError(
+        path,
+        "请填写有效的路径变量名，不含花括号或问号。",
+      );
+    // 正文渲染将说明视为选填，并将两种任务链接合并为 HTTP(S) 专用字段。
+    // 不能把资料转换成接收方无法按必填路径填写的占位符。
+    if (name === notesKey || name === linkKey || name === "任务链接")
+      throw new ShareVariableError(
+        path,
+        "「" + name + "」是专用字段，请换一个路径变量名。",
+      );
+    if (used.has(name))
+      throw new ShareVariableError(
+        path,
+        "路径变量「" + name + "」与已有变量重名，请改名。",
+      );
     used.add(name);
   }
   return {

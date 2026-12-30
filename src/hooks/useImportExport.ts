@@ -99,6 +99,49 @@ export async function safetyBackup(data: Library) {
   return key;
 }
 /**
+ * 传输预览和原选择使用不同阅读位置。在弹窗内部换步时焦点跟随摘要或返回目标，
+ * 不对用户正在填写的路径变量、冲突决定或文件重试重新定位。
+ * @param preview 当前已呈现可复核的导入或分享内容。
+ * @param busy 读文件及解除控件锁定期间须等原操作结束，不能聚焦禁用项。
+ * @returns 正文、返回焦点和分享选择位置。仅在同一次传输内保留，关闭后不持久化。
+ */
+export function useTransferStep(preview: boolean, busy: boolean) {
+  const body = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const previous = useRef(preview);
+  const position = useRef({ outer: 0, list: 0 });
+  const remember = () => {
+    const panel = body.current;
+    if (panel)
+      position.current = {
+        outer: panel.scrollTop,
+        list: panel.querySelector(".transfer-list")?.scrollTop ?? 0,
+      };
+  };
+  useLayoutEffect(() => {
+    const panel = body.current;
+    if (!panel || busy || previous.current === preview) return;
+    previous.current = preview;
+    if (preview) {
+      panel.scrollTop = 0;
+      panel
+        .querySelector<HTMLElement>(".transfer-summary")
+        ?.focus({ preventScroll: true });
+      return;
+    }
+    panel.scrollTop = position.current.outer;
+    const list = panel.querySelector(".transfer-list");
+    if (list) list.scrollTop = position.current.list;
+    const target =
+      panel.querySelector<HTMLTextAreaElement>("textarea:not([readonly])") ??
+      back.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [preview, busy]);
+  return { body, back, remember };
+}
+
+/**
  * 分享与导入共用传输入口。切换页面仅取消待处理的直接复制，不影响用户已确认的文件操作。
  * @param data 当前工作台可供分享的模板与组合。
  * @param busy 存在尚未完成的写入或传输时禁止重入。
@@ -174,7 +217,12 @@ export function useImportExport(data: Library, busy: boolean, page: string) {
     setTransfer({
       mode: "export",
       selection: { prompts: [], combos: [id], shortcuts: [] },
-      snapshot: { id, name: name.slice(0, 80), ids: [...ids] },
+      // 与名称建议相同，UTF-16 截断不能保留半个补充平面字符。
+      snapshot: {
+        id,
+        name: name.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ""),
+        ids: [...ids],
+      },
       file,
     });
   };

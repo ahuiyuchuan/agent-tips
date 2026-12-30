@@ -15,6 +15,7 @@ import {
   matches,
   removePrompt,
   restoreRemovedPrompt,
+  restoreRemovedCombo,
   copyName,
   setShortcut,
   withCombos,
@@ -449,4 +450,72 @@ it("副本名称按实际已有记录避重，截断不切断代理对", () => {
   expect(copyName(name, [{ ...item("scope"), name: first }])).toMatch(
     /（副本 2）$/,
   );
+});
+
+/** 先删前两项再按原顺序恢复，第二次快照里的零下标已经不可靠。 */
+it("连续撤销按仍在的相邻 ID 归位，原来同名的记录不互换", () => {
+  const before = {
+    ...defaults,
+    combos: ["a", "b", "c"].map((id) => ({ ...defaults.combos[0], id })),
+  };
+  const first = withCombos(before, before.combos.slice(1));
+  const second = withCombos(first, first.combos.slice(1));
+  const a = restoreRemovedCombo(second, before, "a");
+  expect(restoreRemovedCombo(a, first, "b").combos).toEqual(before.combos);
+  const prompts = defaults.prompts.slice(0, 3);
+  const one = removePrompt(defaults, prompts[0].id);
+  const two = removePrompt(one, prompts[1].id);
+  const restored = restoreRemovedPrompt(two, defaults, prompts[0].id);
+  expect(restoreRemovedPrompt(restored, one, prompts[1].id).prompts).toEqual(
+    defaults.prompts,
+  );
+});
+it("组合撤销不把重复匹配规则的旧默认值张冠李戴，不替换后来选定的组合", () => {
+  const rule = {
+    match: "demo",
+    name: "示例",
+    enabled: true,
+    exact: false,
+    task: "",
+    bug: "",
+    materials: [],
+  };
+  const combo = defaults.combos[0];
+  const extra = { ...combo, id: "later" };
+  const before = {
+    ...defaults,
+    combos: [combo, extra],
+    integration: {
+      ...defaults.integration,
+      rules: [
+        { ...rule, task: combo.id },
+        { ...rule, bug: combo.id },
+        { ...rule, name: "其他", task: combo.id },
+      ],
+    },
+  };
+  const removed = withCombos(before, [extra]);
+  expect(
+    restoreRemovedCombo(removed, before, combo.id).integration.rules,
+  ).toEqual(before.integration.rules);
+  removed.integration.rules[2].task = extra.id;
+  expect(
+    restoreRemovedCombo(removed, before, combo.id).integration.rules[2].task,
+  ).toBe(extra.id);
+});
+it("撤销提示词删除保留原已归档阶段的关联，不重新绑定后来改用其他模板的阶段", () => {
+  const step = defaults.organization.stages.find(
+    (s) => s.promptId === "quick",
+  )!;
+  const before = structuredClone(defaults);
+  before.organization.stages.find((s) => s.id === step.id)!.deleted = true;
+  const removed = removePrompt(before, "quick");
+  expect(
+    restoreRemovedPrompt(removed, before, "quick").organization.stages,
+  ).toEqual(before.organization.stages);
+  removed.organization.stages.find((s) => s.id === step.id)!.promptId =
+    "general";
+  expect(
+    restoreRemovedPrompt(removed, before, "quick").organization.stages,
+  ).toEqual(removed.organization.stages);
 });

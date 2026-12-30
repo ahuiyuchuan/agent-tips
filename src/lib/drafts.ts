@@ -102,18 +102,60 @@ export function restoreImpact(
       )
       .map((c) => c.id),
   );
-  const rules = before.integration.rules.filter(
-    (r) =>
-      [r.task, r.bug].some((k) => k && altered.has(k)) ||
-      !after.integration.rules.some(
-        (n) =>
-          n.name === r.name &&
-          n.match === r.match &&
-          n.exact === r.exact &&
-          n.task === r.task &&
-          n.bug === r.bug,
-      ),
-  );
+  // 以合并后的真实规则逐项核对。资料 ID 只在同一规则内比较，同名异条件不会被计为保留。
+  // 同名同条件的历史重复项也逐条消费，不能把一份结果重复计给多个工作区。
+  type Rule = Library["integration"]["rules"][number];
+  const ruleKey = (rule: Rule) =>
+    JSON.stringify([rule.name, rule.match, rule.exact]);
+  const buckets = new Map<string, Rule[]>();
+  let added = 0,
+    removed = 0,
+    replaced = 0,
+    kept = 0;
+  for (const rule of after.integration.rules) {
+    const key = ruleKey(rule);
+    const group = buckets.get(key) ?? [];
+    group.push(rule);
+    buckets.set(key, group);
+    added += rule.materials.length;
+  }
+  const rules = before.integration.rules.filter((rule) => {
+    const group = buckets.get(ruleKey(rule));
+    const target = group?.shift();
+    const affected =
+      !target ||
+      target.task !== rule.task ||
+      target.bug !== rule.bug ||
+      target.enabled !== rule.enabled ||
+      [rule.task, rule.bug].some((key) => key && altered.has(key));
+    // 每条规则最多 30 行。旧包的资料 ID 可能重复，先逐一配对完整内容，
+    // 再按同 ID 统计替换。只操作副本，避免换序或删掉前一行时误报其余资料。
+    const remaining = [...(target?.materials ?? [])];
+    const unmatched = rule.materials.filter((item) => {
+      const index = remaining.findIndex(
+        (other) =>
+          other.id === item.id &&
+          other.name === item.name &&
+          other.variable === item.variable &&
+          other.value === item.value,
+      );
+      if (index < 0) return true;
+      remaining.splice(index, 1);
+      kept++;
+      added--;
+      return false;
+    });
+    for (const item of unmatched) {
+      const index = remaining.findIndex((other) => other.id === item.id);
+      if (index < 0) removed++;
+      else {
+        remaining.splice(index, 1);
+        replaced++;
+        added--;
+      }
+    }
+    return affected || unmatched.length > 0 || remaining.length > 0;
+  });
   return (
     "保留已保存的草稿。" +
     (changed
@@ -131,6 +173,9 @@ export function restoreImpact(
         " 个组合、" +
         rules.length +
         " 条项目默认规则受影响。"
+      : "") +
+    (kept + removed + replaced + added
+      ? `项目资料保留 ${kept} 条，替换 ${replaced} 条，移除 ${removed} 条，新增 ${added} 条。`
       : "") +
     "恢复后原通知和撤销失效。"
   );

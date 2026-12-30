@@ -2,7 +2,8 @@
  * 统一搜索提示词、组合和追问。常用内容从同一提示词库投影，快速复制始终独立于工作台草稿。
  * @author ahui
  */
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { rowLabels } from "./ui/row-labels";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Copy,
@@ -19,6 +20,8 @@ import {
   type Library,
   type Prompt,
 } from "../lib/prompts";
+import type { createAppendPlanner } from "../lib/online/import";
+import { revealItem } from "./ui/scroll";
 import { Modal } from "./ui";
 import { HoverTip, IconButton } from "./ui/HoverTip";
 import { excerpt, historyPromptIds, matchRank } from "../lib/fragmentSearch";
@@ -32,7 +35,14 @@ type Result =
       preview: string;
       prompt: Prompt;
     }
-  | { kind: "组合"; key: string; name: string; preview: string; ids: string[] };
+  | {
+      kind: "组合";
+      key: string;
+      name: string;
+      preview: string;
+      hits?: string[];
+      ids: string[];
+    };
 const icons: Record<Result["kind"], LucideIcon> = {
   提示词: Bookmark,
   组合: Layers3,
@@ -44,7 +54,17 @@ function needsInput(result: ReturnType<typeof compose>) {
   return result.required.length > 0 || !result.text.trim();
 }
 
+/** 只在前往填写或新建时暂存。结果按类型和 ID 辨认，不将用户检索词保存到库中。 */
+export interface SearchPosition {
+  query: string;
+  key?: string;
+  top: number;
+}
+
 interface Props {
+  resume?: SearchPosition;
+  suspend?: (position: SearchPosition, target: "fill" | "create") => void;
+  returnTarget?: HTMLElement;
   data: Library;
   create?: () => void;
   close: () => void;
@@ -53,6 +73,7 @@ interface Props {
   useCombo: (ids: string[]) => void;
   appendCombo: (ids: string[]) => void;
   selectedIds: string[];
+  appendPlan: ReturnType<typeof createAppendPlanner>;
   appendScope: string;
   appendPrompt: (prompt: Prompt) => void;
 }
@@ -63,6 +84,9 @@ interface Props {
  */
 export function GlobalSearch({
   data,
+  resume,
+  suspend,
+  returnTarget,
   create,
   close,
   copy,
@@ -70,13 +94,25 @@ export function GlobalSearch({
   useCombo,
   appendCombo,
   selectedIds,
+  appendPlan,
   appendScope,
   appendPrompt,
 }: Props) {
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(0);
+  const [query, setQuery] = useState(resume?.query ?? "");
+  const [selected, setSelected] = useState(resume?.key);
   const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement | null>(null);
+  // Radix Portal 可能晚于外层第一次 LayoutEffect 挂载。只在结果容器真正可用时还原一次。
+  const attachList = useCallback(
+    (node: HTMLDivElement | null) => {
+      list.current = node;
+      if (!node || !resume) return;
+      node.scrollTop = resume.top;
+      const row = node.querySelector(".active");
+      if (row) revealItem(node, row);
+    },
+    [resume],
+  );
   const results = useMemo(() => {
     const prompts = new Map(data.prompts.map((prompt) => [prompt.id, prompt]));
     const recent = new Set(
@@ -112,33 +148,42 @@ export function GlobalSearch({
       const remaining = words.filter(
         (word) => !combo.name.toLowerCase().includes(word),
       );
-      let hit: Prompt | undefined;
-      if (
-        !remaining.every((word) =>
-          members.some((p) => {
-            if (
-              !p.name.toLowerCase().includes(word) &&
-              !searchBody(p).includes(word)
-            )
-              return false;
-            hit ??= p;
-            return true;
-          }),
-        )
-      )
-        return [];
+      // 依组合声明顺序解释命中的成员，不按用户输入关键词的先后改排，也不改变交集判断。
+      const pending = new Set(remaining);
+      const hits: Prompt[] = [];
+      if (remaining.length) {
+        for (const member of members) {
+          const name = member.name.toLowerCase();
+          let matched = false;
+          for (const word of remaining) {
+            if (!name.includes(word) && !searchBody(member).includes(word))
+              continue;
+            pending.delete(word);
+            matched = true;
+          }
+          if (matched) hits.push(member);
+        }
+        if (pending.size) return [];
+      }
+      const names = hits.map((member) => member.name);
       return [
         {
           kind: "组合",
           key: "c:" + combo.id,
           name: combo.name,
           ids: combo.ids,
-          preview: hit
-            ? "命中片段 · " +
-              hit.name +
-              " · " +
-              excerpt(hit.body, remaining.join(" "))
-            : members.map((p) => p.name).join(" → "),
+          hits: names,
+          preview:
+            hits.length > 1
+              ? "命中片段 · " +
+                names.slice(0, 2).join("、") +
+                (hits.length > 2 ? ` · 另 ${hits.length - 2} 个命中片段` : "")
+              : hits.length
+                ? "命中片段 · " +
+                  names[0] +
+                  " · " +
+                  excerpt(hits[0].body, remaining.join(" "))
+                : members.map((p) => p.name).join(" → "),
         },
       ];
     });
@@ -174,7 +219,13 @@ export function GlobalSearch({
     return query.trim() ? unique.sort((a, b) => rank(a) - rank(b)) : unique;
   }, [data.combos, data.history, data.prompts, data.shortcutIds, query]);
   // 只为当前结果解析完整模板，避免按方向键时反复拼接整库。名称点击、复制按钮和 Enter 同源。
-  const active = results[selected] ?? results[0];
+  // 原结果已消失时先清除当前对象，用户明确移动或重新输入之前，Enter 不会误用下一项。
+  const resultName = useMemo(() => rowLabels(results), [results]);
+  const index =
+    selected === undefined
+      ? 0
+      : results.findIndex((item) => item.key === selected);
+  const active = results[index];
   const preview = useMemo(
     () =>
       active && active.kind !== "组合"
@@ -182,47 +233,69 @@ export function GlobalSearch({
         : undefined,
     [active],
   );
-  const isSelected = (item: Result) =>
-    item.kind !== "组合" && selectedIds.includes(item.prompt.id);
+  const planFor = (item: Result) =>
+    item.kind === "组合"
+      ? appendPlan(item.ids, true)
+      : appendPlan([item.prompt.id], false);
   const action =
     active?.kind === "组合"
-      ? "使用组合"
+      ? "使用整套组合"
       : preview && needsInput(preview)
-        ? "填写"
-        : "复制";
-  const appendLabel = (item: Result) =>
-    isSelected(item)
-      ? "已选"
-      : item.kind === "组合" || selectedIds.length
-        ? "追加"
-        : "设为主提示词";
+        ? "填写后复制"
+        : "直接复制结果";
+  const initialMain = (item: Result) =>
+    item.kind === "组合" && !selectedIds.length;
+  const appendLabel = (item: Result, plan = planFor(item)) =>
+    plan.blocked ||
+    (plan.count === 0
+      ? "改用本地版本"
+      : item.kind === "组合"
+        ? `追加 ${plan.count} 项`
+        : selectedIds.length
+          ? "追加"
+          : "设为主提示词");
 
   useLayoutEffect(() => {
-    list.current
-      ?.querySelector(".active")
-      ?.scrollIntoView?.({ block: "nearest" });
+    const node = list.current;
+    const row = node?.querySelector(".active");
+    if (node && row) revealItem(node, row);
   }, [active]);
+  const leave = (target: "fill" | "create", item?: Result) => {
+    if (!suspend) return close();
+    suspend(
+      { query, key: item?.key, top: list.current?.scrollTop ?? 0 },
+      target,
+    );
+  };
   const append = (item: Result) => {
-    if (isSelected(item)) return;
+    if (planFor(item).blocked) return;
     close();
     if (item.kind === "组合") appendCombo(item.ids);
     else appendPrompt(item.prompt);
   };
   const activate = (item: Result, edit = false) => {
-    close();
-    if (item.kind === "组合") return useCombo(item.ids);
+    if (item.kind === "组合") {
+      close();
+      return useCombo(item.ids);
+    }
     const result =
       item === active && preview ? preview : compose([item.prompt], {});
-    if (edit || needsInput(result)) fill(item.prompt);
-    else copy(item.name, result.text, item.prompt);
+    if (edit || needsInput(result)) {
+      leave("fill", item);
+      fill(item.prompt);
+    } else {
+      close();
+      copy(item.name, result.text, item.prompt);
+    }
   };
   const change = (value: string) => {
     setQuery(value);
-    setSelected(0);
+    setSelected(undefined);
   };
   return (
     <Modal
       title="统一搜索"
+      returnTarget={returnTarget}
       close={close}
       wide
       onEscapeKeyDown={(event) => {
@@ -232,85 +305,136 @@ export function GlobalSearch({
         input.current?.focus();
       }}
     >
-      <SearchInput
-        inputRef={input}
-        autoFocus
-        placeholder="搜索提示词、组合或快捷追问，支持多个关键词"
-        value={query}
+      {/* 清词按钮仍按原顺序到达。仅首次从检索区向前进入结果时衔接活动行，行内及反向 Tab 不拦截。 */}
+      <div
+        className="shrink-0"
         onKeyDown={(event) => {
           if (
+            event.key !== "Tab" ||
+            event.shiftKey ||
+            event.ctrlKey ||
+            event.altKey ||
+            event.metaKey ||
+            event.defaultPrevented ||
             event.nativeEvent.isComposing ||
-            (event.repeat && event.key === "Enter")
+            event.keyCode === 229 ||
+            (query && event.target === input.current)
           )
             return;
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            setSelected((index) =>
-              results.length
-                ? (index +
-                    (event.key === "ArrowDown" ? 1 : -1) +
-                    results.length) %
-                  results.length
-                : 0,
-            );
-          } else if (event.key === "Enter") {
-            event.preventDefault();
-            if (!active) return;
-            if (event.shiftKey) append(active);
-            else activate(active);
-          }
+          const target = list.current?.querySelector<HTMLButtonElement>(
+            ".active .search-result-text",
+          );
+          if (!target) return;
+          event.preventDefault();
+          target.focus();
         }}
-        onChange={change}
-      />
+      >
+        <SearchInput
+          inputRef={input}
+          autoFocus
+          placeholder="搜索提示词、组合或快捷追问，支持多个关键词"
+          value={query}
+          onKeyDown={(event) => {
+            if (
+              event.defaultPrevented ||
+              event.nativeEvent.isComposing ||
+              event.keyCode === 229 ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.altKey ||
+              (event.shiftKey && event.key !== "Enter") ||
+              (event.repeat && event.key === "Enter")
+            )
+              return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              if (results.length) {
+                const next =
+                  index < 0
+                    ? step > 0
+                      ? 0
+                      : results.length - 1
+                    : (index + step + results.length) % results.length;
+                setSelected(results[next].key);
+              }
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              if (!active) return;
+              if (event.shiftKey) append(active);
+              else activate(active);
+            }
+          }}
+          onChange={change}
+        />
+      </div>
       <p className="muted text-caption mt-2 flex flex-wrap justify-between gap-1">
-        {query.trim() ? "多个关键词同时匹配" : "最近使用、收藏和快捷追问"}
+        {query.trim()
+          ? "多个关键词同时匹配"
+          : "收藏、复制历史中的模板与组合、快捷追问"}
         {active && (
           <span>
-            搜索框内 ↑↓ 选择 · Enter {action}
-            {!isSelected(active) && ` · Shift+Enter ${appendLabel(active)}`}
+            ↑↓ 选择 · Enter {action}
+            {!planFor(active).blocked &&
+              ` · Shift+Enter ${appendLabel(active)}${initialMain(active) ? "，首项为主提示词" : ""}`}
           </span>
         )}
       </p>
       {/* 每行有多个独立操作，使用具名分组保留原生按钮的 Tab 顺序。方向键仍以输入框为起点。 */}
       <div
         className="scroll search-results"
-        ref={list}
+        ref={attachList}
         role="group"
         aria-label="搜索结果"
       >
         <span className="sr-only" role="status">
           {active
-            ? `${active.name}，在搜索框按 Enter ${action}`
-            : "没有匹配内容"}
+            ? `${resultName(active)}，在搜索框按 Enter ${action}${!planFor(active).blocked && initialMain(active) ? "，按 Shift+Enter 追加，首项设为主提示词" : ""}`
+            : results.length
+              ? "请重新选择结果"
+              : "没有匹配内容"}
         </span>
-        {results.map((item, index) => {
+        {results.map((item) => {
+          const label = resultName(item);
           const Icon = icons[item.kind];
           const combo = item.kind === "组合";
-          const included = isSelected(item);
-          const addHint = included
-            ? `已在${appendScope}中`
-            : combo
-              ? `将组合中的新片段追加到${appendScope}`
-              : selectedIds.length
-                ? `保留当前内容，追加到${appendScope}末尾`
-                : `设为${appendScope}主提示词`;
+          const plan = planFor(item);
+          const addHint = plan.blocked
+            ? plan.blocked === "已选"
+              ? `已在${appendScope}中`
+              : `${appendScope}没有可追加的兼容片段`
+            : plan.versions
+              ? `可新增 ${plan.count} 项，${plan.versions} 项需确认改用本地版本`
+              : initialMain(item)
+                ? `追加 ${plan.count} 项，首项设为${appendScope}主提示词，保留当前填写`
+                : combo
+                  ? `保留原内容，追加 ${plan.count} 项兼容片段到${appendScope}`
+                  : selectedIds.length
+                    ? `保留当前内容，追加到${appendScope}末尾`
+                    : `设为${appendScope}主提示词`;
           return (
             <div
               key={item.key}
               className={"search-result " + (item === active ? "active" : "")}
               role="group"
-              aria-label={item.name}
+              aria-label={label}
               aria-current={item === active ? "true" : undefined}
-              onFocusCapture={() => setSelected(index)}
+              aria-keyshortcuts={plan.blocked ? undefined : "Shift+Enter"}
+              onFocusCapture={() => setSelected(item.key)}
               onMouseMove={() => {
                 if (!list.current?.contains(document.activeElement))
-                  setSelected(index);
+                  setSelected(item.key);
               }}
               onKeyDown={(event) => {
                 if (
                   event.key === "Enter" &&
                   event.shiftKey &&
-                  !event.nativeEvent.isComposing
+                  !event.defaultPrevented &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229 &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey
                 ) {
                   event.preventDefault();
                   if (!event.repeat) append(item);
@@ -318,23 +442,47 @@ export function GlobalSearch({
               }}
             >
               <Icon aria-hidden className="muted shrink-0" />
-              <button
-                className="search-result-text"
-                onClick={() => activate(item)}
+              <HoverTip
+                overflowOnly={!combo || !item.hits || item.hits.length <= 2}
+                content={() =>
+                  item.name +
+                  "\n" +
+                  (combo && item.hits?.length
+                    ? "命中片段 · " + item.hits.join("、")
+                    : item.preview)
+                }
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <strong className="truncate">
-                    <Highlight text={item.name} query={query} />
-                  </strong>
-                  <small className="badge">{item.kind}</small>
-                </span>
-                <span className="muted truncate text-caption">
-                  <Highlight text={item.preview} query={query} />
-                </span>
-              </button>
+                <button
+                  className="search-result-text"
+                  aria-label={label + " · " + item.kind}
+                  aria-description={
+                    combo
+                      ? "使用整套组合，替换工作台"
+                      : item === active
+                        ? action + "，不修改工作台"
+                        : "单独复制结果，必要时先填写"
+                  }
+                  onClick={() => activate(item)}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <strong className="truncate">
+                      <Highlight text={item.name} query={query} />
+                    </strong>
+                    <small className="badge">{item.kind}</small>
+                  </span>
+                  <span className="muted truncate text-caption">
+                    <Highlight text={item.preview} query={query} />
+                  </span>
+                </button>
+              </HoverTip>
               {combo && (
-                <HoverTip content="使用整套组合">
-                  <button className="mini" onClick={() => activate(item)}>
+                <HoverTip content="使用整套组合，替换工作台">
+                  <button
+                    aria-label={"使用 · " + label}
+                    aria-description="使用整套组合，替换工作台"
+                    className="mini"
+                    onClick={() => activate(item)}
+                  >
                     使用
                   </button>
                 </HoverTip>
@@ -342,24 +490,36 @@ export function GlobalSearch({
               <HoverTip content={addHint}>
                 <button
                   className="mini"
-                  disabled={included}
+                  aria-label={appendLabel(item, plan) + " · " + label}
+                  aria-description={addHint}
+                  disabled={!!plan.blocked}
                   onClick={() => append(item)}
                 >
-                  {appendLabel(item)}
+                  {appendLabel(item, plan)}
                 </button>
               </HoverTip>
               {!combo && (
                 <>
                   <IconButton
-                    title="复制，有必填变量时先填写"
-                    aria-label={"复制「" + item.name + "」"}
+                    title={
+                      item === active
+                        ? action + "，不修改工作台"
+                        : "复制结果，必填项未填或结果为空时先填写"
+                    }
+                    aria-label={"复制「" + label + "」"}
+                    aria-description={
+                      item === active
+                        ? action + "，不修改工作台"
+                        : "单独复制结果，必要时先填写"
+                    }
                     onClick={() => activate(item)}
                   >
                     <Copy />
                   </IconButton>
                   <IconButton
                     title="填写后复制，不修改工作台"
-                    aria-label={"填写「" + item.name + "」"}
+                    aria-label={"填写「" + label + "」"}
+                    aria-description="填写后复制，不修改工作台"
                     onClick={() => activate(item, true)}
                   >
                     <PencilLine />
@@ -379,7 +539,7 @@ export function GlobalSearch({
               <button
                 className="btn mx-auto mt-3"
                 onClick={() => {
-                  close();
+                  leave("create");
                   create();
                 }}
               >

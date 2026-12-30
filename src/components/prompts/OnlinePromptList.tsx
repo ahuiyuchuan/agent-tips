@@ -22,6 +22,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { onlineCategories as categories } from "../../lib/online/catalog";
+import { excerpt } from "../../lib/fragmentSearch";
 import { compose, linkKey } from "../../lib/prompts";
 import type { SourceView } from "../../hooks/useOnlinePrompts";
 import type {
@@ -32,11 +33,12 @@ import type {
 } from "../../lib/online/catalog";
 import { HelpLink } from "./HelpLink";
 import { Actions, Glyph } from "../ui";
+import { rowLabels } from "../ui/row-labels";
 import { HoverTip, IconButton } from "../ui/HoverTip";
 import { Highlight, SearchInput } from "../ui/search-input";
 import { SegmentedControl } from "../ui/segmented-control";
 import { Select } from "../ui/select";
-import type { OnlineActions } from "./PromptLibraryPage";
+import { onlineUsage, type OnlineActions } from "./onlineActions";
 import { PromptDetailDialog } from "./PromptDetailDialog";
 
 /** 每批只挂载一屏以上的条目，滚动接近底部时续显，键盘用户也可以显式加载。 */
@@ -139,7 +141,62 @@ function indexCatalog(catalog: Catalog) {
 
 type Row = ReturnType<typeof indexCatalog>[number];
 
-/** 所有分词都必须命中。相同分数再按用户指定日期排序，保留目录原始的同分推荐顺序。 */
+/**
+ * 只对可见行解释标题、分类与署名之外的命中原因。使用目录原文，不能查询用户试填或本地工作台。
+ * @param row 本次搜索已经命中的目录项及有序成员
+ * @param query 未截短的原始查询，高亮上限不影响匹配和解释
+ * @returns 原来的描述，或用于相同位置的简短提示
+ */
+function matchDescription({ item, members }: Row, query: string) {
+  if (!query.trim()) return item.description;
+  const combo = "ids" in item;
+  const visible = [
+    item.name,
+    combo ? "" : item.category,
+    "@" + item.author.replace(/^@/, ""),
+  ]
+    .join(" ")
+    .toLowerCase();
+  const words = [...new Set(query.trim().toLowerCase().split(/\s+/))].filter(
+    (word) => !visible.includes(word),
+  );
+  const description = item.description.toLowerCase();
+  if (!words.length || words.every((word) => description.includes(word)))
+    return item.description;
+  // 每个词至少有一处解释。名称已显示的词不重复列出，组合徽标没有显示分类，需在摘要里补上。
+  const hints: string[] = [];
+  const pending = new Set(words);
+  const take = (text: string) => {
+    const lower = text.toLowerCase();
+    const matched: string[] = [];
+    for (const word of pending) {
+      if (!lower.includes(word)) continue;
+      matched.push(word);
+      pending.delete(word);
+    }
+    return matched;
+  };
+  if (combo && take(item.category).length)
+    hints.push("分类 · " + item.category);
+  const tags = item.tags.filter((tag) => take(tag).length);
+  if (tags.length) hints.push("标签 · " + tags.join("、"));
+  const inDescription = take(item.description);
+  if (inDescription.length)
+    hints.push(excerpt(item.description, inDescription.join(" ")));
+  const names = members.filter((p) => take(p.name).length);
+  if (names.length) hints.push("片段 · " + names.map((p) => p.name).join("、"));
+  for (const p of members) {
+    if (!pending.size) break;
+    const found = take(p.body);
+    if (found.length)
+      hints.push(
+        (combo ? p.name : "正文") + " · " + excerpt(p.body, found.join(" ")),
+      );
+  }
+  return hints.join(" · ") || item.description;
+}
+
+/** 所有词同时命中。精选按相关度，指定日期时日期优先，同日再看相关度，同分保留目录原序。 */
 function searchRows(rows: Row[], view: SourceView) {
   const words = [
     ...new Set(view.query.trim().toLowerCase().split(/\s+/).filter(Boolean)),
@@ -175,11 +232,13 @@ function searchRows(rows: Row[], view: SourceView) {
 
 /** 标记已经保存的本地版本。列表中保留固定操作顺序，状态变化只替换对应的添加按钮。 */
 function SaveControl({
+  target,
   combo,
   status,
   save,
   busy,
 }: {
+  target: string;
   combo: boolean;
   status: OnlineStatus;
   save: () => void;
@@ -188,27 +247,25 @@ function SaveControl({
   const add = status === "添加";
   const same = status === "已添加";
   const label = combo ? "添加到常用组合" : "添加到本地提示词库";
+  const hint = busy
+    ? "正在处理，请稍候"
+    : add
+      ? combo
+        ? "保存整套组合及所需的提示词"
+        : "保存一份可独立编辑的本地副本"
+      : same
+        ? "查看已保存的本地版本"
+        : status === "本地已修改"
+          ? "本地副本已修改，查看差异"
+          : status === "存在差异"
+            ? "在线和本地均有变化，查看差异"
+            : "对比在线版本和本地版本";
   return (
-    <HoverTip
-      content={
-        busy
-          ? "正在处理，请稍候"
-          : add
-            ? combo
-              ? "保存整套组合及所需的提示词"
-              : "保存一份可独立编辑的本地副本"
-            : same
-              ? "查看已保存的本地版本"
-              : status === "本地已修改"
-                ? "本地副本已修改，查看差异"
-                : status === "存在差异"
-                  ? "在线和本地均有变化，查看差异"
-                  : "对比在线版本和本地版本"
-      }
-    >
+    <HoverTip content={hint}>
       <button
         type="button"
-        aria-label={add ? label : status}
+        aria-label={(add ? label : status) + " · " + target}
+        aria-description={hint}
         className={"btn online-save" + (same || add ? "" : " has-change")}
         disabled={busy}
         onClick={save}
@@ -223,6 +280,9 @@ function SaveControl({
 /** 来源及反馈仅打开用户已配置的站点。不给团队库拼接官方仓库链接，不附带试填值或关键词。 */
 function OnlineRow({
   row,
+  target,
+  scope,
+  hasMain,
   query,
   show,
   online,
@@ -233,11 +293,21 @@ function OnlineRow({
   busy,
 }: OnlineActions & {
   row: Row;
+  target: string;
   query: string;
   show: (trial: boolean) => void;
 }) {
   const { item, members, zen, variables } = row;
+  const description = useMemo(() => matchDescription(row, query), [row, query]);
+  const highlight = query.length <= 160 ? query : "";
   const combo = "ids" in item;
+  const hint = onlineUsage(
+    members.length,
+    combo,
+    scope,
+    hasMain,
+    busy ? "正在处理，请稍候" : "",
+  );
   const { source } = online;
   // 列表保留用途、使用条件和署名。收录时间、更新日期和版本可在详情中查看。
   const by = item.author.startsWith("@") ? item.author : "@" + item.author;
@@ -277,17 +347,24 @@ function OnlineRow({
       <HoverTip
         overflowOnly
         delay={320}
-        content={() => [item.name, item.description, by].join("\n")}
+        content={() => [item.name, description, by].join("\n")}
       >
         <button
           type="button"
           className="online-summary"
+          aria-label={"查看详情 · " + target}
+          aria-description={
+            (combo ? "组合 · " + members.length + " 条" : item.category) +
+            (zen ? " · 需任务链接" : "") +
+            " · " +
+            by
+          }
           onClick={() => show(false)}
           aria-haspopup="dialog"
         >
           <span className="flex items-center gap-2 min-w-0">
             <strong className="truncate">
-              <Highlight text={item.name} query={query} />
+              <Highlight text={item.name} query={highlight} />
             </strong>
             <span className="badge shrink-0">
               {combo ? "组合 · " + members.length + " 条" : item.category}
@@ -300,48 +377,44 @@ function OnlineRow({
             </span>
           </span>
           <span className="truncate text-caption online-description">
-            <Highlight text={item.description} query={query} />
+            <Highlight text={description} query={highlight} />
           </span>
         </button>
       </HoverTip>
       <div
         className="online-actions"
         role="group"
-        aria-label={item.name + "的操作"}
+        aria-label={target + "的操作"}
       >
-        <HoverTip
-          content={
-            combo ? "按顺序使用整套在线组合" : "作为主提示词进入快捷组合"
-          }
-        >
+        <HoverTip content={hint.use}>
           <button
             type="button"
             className="btn"
-            onClick={() => useItems(members, false)}
+            aria-label={"使用 · " + target}
+            aria-description={hint.use}
+            onClick={() => useItems(members, false, undefined, { owner: item })}
             disabled={busy}
           >
             使用
           </button>
         </HoverTip>
         <IconButton
-          title={
-            combo
-              ? "保留当前内容，将整套组合追加到末尾"
-              : "保留当前内容，追加到组合末尾"
-          }
-          aria-label="追加到组合"
-          onClick={() => useItems(members, true)}
+          title={hint.append}
+          aria-label={"追加到组合 · " + target}
+          aria-description={hint.append}
+          onClick={() => useItems(members, true, undefined, { owner: item })}
           disabled={busy}
         >
           <ListPlus />
         </IconButton>
         <SaveControl
+          target={target}
           combo={combo}
           status={status(item)}
           save={() => save(item)}
           busy={busy}
         />
-        <Actions name={item.name} items={menu} disabled={busy} />
+        <Actions promptMenu name={target} items={menu} disabled={busy} />
       </div>
     </div>
   );
@@ -388,6 +461,14 @@ function SourceList({
           JSON.stringify([latest.item, latest.members])),
     [detail, latest],
   );
+  const shown = useMemo(
+    () => matches.slice(0, view.limit),
+    [matches, view.limit],
+  );
+  const name = useMemo(
+    () => rowLabels(shown.map(({ row }) => row.item)),
+    [shown],
+  );
   const filtered =
     !!view.query.trim() || view.kind !== "all" || view.category !== "全部";
   const update = (next: Partial<SourceView>) => {
@@ -412,15 +493,12 @@ function SourceList({
         hour12: false,
       })
     : "";
-  const state = online.refreshing
-    ? "正在刷新"
-    : online.preview
-      ? "预览目录"
-      : checked
-        ? "上次检查 " + checked
-        : "";
-  // 长关键词仍按原文匹配，避免把超长粘贴内容编译成列表中每一行的高亮表达式。
-  const highlight = view.query.length <= 160 ? view.query : "";
+  // 已有数据时，忙碌由页头刷新按钮和列表的 aria-busy 表示。统计、上次检查时间不切换布局。
+  const state = online.preview
+    ? "预览目录"
+    : checked
+      ? "上次检查 " + checked
+      : "";
   return (
     <div className="page online-list">
       <div className="search-toolbar">
@@ -454,7 +532,7 @@ function SourceList({
           {filtered ? "匹配 " + matches.length + " 项，" : ""}共{" "}
           {indexed.length} 项
           {state &&
-            (filtered && checked && !online.refreshing ? (
+            (checked && !online.preview ? (
               <span className="checked-time">{" · " + state}</span>
             ) : (
               " · " + state
@@ -490,6 +568,7 @@ function SourceList({
           <Recovery {...actions} manage={manage} />
         </div>
       )}
+      {!detail && actions.copyFeedback}
       <div
         className="scroll grow library-records online-records"
         aria-busy={online.refreshing}
@@ -503,12 +582,13 @@ function SourceList({
             more();
         }}
       >
-        {matches.slice(0, view.limit).map(({ row }) => (
+        {shown.map(({ row }) => (
           <OnlineRow
             key={row.item.id}
             {...actions}
             row={row}
-            query={highlight}
+            target={name(row.item)}
+            query={view.query}
             show={(trial) =>
               setDetail({
                 item: row.item,
@@ -647,6 +727,7 @@ export function OnlinePromptList({
   const pending = !disabled && (loading || refreshing || (!settings && !error));
   return (
     <div className="empty online-empty" role="status">
+      {actions.copyFeedback}
       {pending ? (
         <LoaderCircle className="animate-spin" />
       ) : disabled ? (

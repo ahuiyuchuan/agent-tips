@@ -38,6 +38,7 @@ export default {
         caption: ["var(--fs-caption)", "18px"],
         badge: ["var(--fs-badge)", "16px"],
         section: ["var(--fs-section)", "var(--lh-section)"],
+        title: ["var(--fs-title)", "var(--lh-title)"],
       },
     },
   },

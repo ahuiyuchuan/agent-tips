@@ -6,15 +6,18 @@
 import { useRef, useState } from "react";
 import type { Library } from "../../lib/prompts";
 import { fillMissing } from "../../lib/reset";
-import type { ResetKind } from "../../lib/reset";
+import type { ResetKind, BuiltinsPlan } from "../../lib/reset";
 import { Modal } from "../ui";
+import { revealConfirmError } from "../ui/scroll";
 
 interface Props {
   data: Library;
   /** 成功后由调用方展示备份位置，失败抛出可直接展示的本机错误。 */
-  reset?: (kind: ResetKind) => Promise<string>;
+  reset?: (kind: ResetKind, preview?: BuiltinsPlan) => Promise<string>;
   /** 未保存的站点和项目规则仅存在于设置页内存，完全重置前需要单独提醒。 */
   dirtySettings: boolean;
+  /** 仅恢复出厂设置会结束面板会话。 */
+  panelNotes?: string;
   /** 恢复内置组合会调整规则映射。放弃尚未保存的修改也须等本次恢复成功后才生效。 */
   dirtyRules: boolean;
   editRules: () => void;
@@ -54,7 +57,7 @@ const actions = [
 type Action = (typeof actions)[number];
 
 /**
- * 首次点击只打开确认框。焦点落在取消按钮，失败保留本次选择以便检查错误或重试。
+ * 有实际变更时先确认范围，失败后保留选择供重试。内置内容已齐全或预览过期时仅展示结果，不创建副本。
  * @param props 工作台恢复入口、设置草稿状态和页面级互斥状态。
  * @returns 数据页末尾的独立恢复分组和按需挂载的确认框。
  */
@@ -62,6 +65,7 @@ export function ResetSection({
   data,
   reset,
   dirtySettings,
+  panelNotes,
   dirtyRules,
   editRules,
   discardRules,
@@ -69,12 +73,19 @@ export function ResetSection({
   pending,
   setPending,
 }: Props) {
-  const [selected, setSelected] = useState<Action>();
+  // 预览一直绑定打开时的原库，不随后台保存无声切换到另一份恢复范围。
+  const [selection, setSelected] = useState<{
+    action: Action;
+    plan?: BuiltinsPlan;
+  }>();
+  const selected = selection?.action;
+  const preview = selection?.plan;
   const [error, setError] = useState("");
   const lock = useRef(false);
   const blocked = busy || pending || !reset;
-  const preview = selected?.kind === "builtins" ? fillMissing(data) : undefined;
-  const affectsRules = selected?.kind === "builtins" && dirtyRules;
+  const stale = !!preview && preview.source !== data;
+  const resultOnly = !!preview && (!preview.changed || (stale && !pending));
+  const affectsRules = preview?.changed && !resultOnly && dirtyRules;
 
   const close = () => {
     if (lock.current) return;
@@ -83,12 +94,14 @@ export function ResetSection({
   };
   const confirm = async () => {
     // React 提交禁用状态之前仍可能收到第二个事件，先占用同步锁。失败后不自动重试。
-    if (!selected || !reset || blocked || lock.current) return;
+    if (!selected || !reset || blocked || lock.current || resultOnly || stale)
+      return;
     lock.current = true;
     setPending(true);
     setError("");
     try {
-      await reset(selected.kind);
+      if (preview) await reset(selected.kind, preview);
+      else await reset(selected.kind);
       if (affectsRules) discardRules();
       setSelected(undefined);
     } catch (reason) {
@@ -125,7 +138,13 @@ export function ResetSection({
               aria-haspopup="dialog"
               aria-describedby={"reset-" + action.kind}
               disabled={blocked}
-              onClick={() => setSelected(action)}
+              onClick={() =>
+                setSelected({
+                  action,
+                  plan:
+                    action.kind === "builtins" ? fillMissing(data) : undefined,
+                })
+              }
             >
               {action.name}
             </button>
@@ -137,8 +156,33 @@ export function ResetSection({
             : "当前环境不支持自动备份，无法执行恢复。"}
         </p>
       </div>
-      {selected && (
+      {selected && resultOnly && (
         <Modal
+          title={stale ? "提示词库已变化" : "内置内容已齐全"}
+          close={close}
+          confirmation="info"
+        >
+          <p className="muted">
+            {stale ? "请重新查看要补齐的内容。" : "没有需要补齐的内容。"}
+            未写入备份，保留当前输入。
+          </p>
+          <div className="buttons">
+            <button
+              className="btn primary"
+              type="button"
+              data-initial-focus
+              onClick={close}
+            >
+              知道了
+            </button>
+          </div>
+        </Modal>
+      )}
+      {selected && !resultOnly && (
+        <Modal
+          confirmation={
+            selected.kind === "factory" || affectsRules ? "danger" : "info"
+          }
           title={selected.name + "？"}
           close={close}
           locked={pending}
@@ -150,9 +194,7 @@ export function ResetSection({
             {preview && (
               <>
                 <p className="break-words">
-                  {preview.additions.length
-                    ? "将补齐 " + preview.additions.join("、")
-                    : "内置内容已齐全"}
+                  将补齐 {preview.additions.join("、")}
                 </p>
                 {preview.conflicts.map((c) => (
                   <p key={c}>{c}</p>
@@ -164,6 +206,11 @@ export function ResetSection({
                 项目规则尚未保存。请返回项目规则保存修改，或放弃本次修改并恢复内置内容。
               </p>
             )}
+            {selected.kind === "factory" && panelNotes && (
+              <p className="danger">
+                禅道面板尚未带入的{panelNotes}将丢弃，不会写入备份。
+              </p>
+            )}
             {selected.kind === "factory" && dirtySettings && (
               <p className="danger">
                 未保存的禅道地址或项目规则将被放弃，不会写入备份。
@@ -173,7 +220,7 @@ export function ResetSection({
               将先在本机备份提示词库、来源配置和缓存，不含系统凭据。即使已关闭草稿保存，当前输入、工作台保存点和临时草稿也会写入此次副本。备份失败时不会执行恢复。
             </p>
             {error && (
-              <p className="danger" role="alert">
+              <p ref={revealConfirmError} className="danger" role="alert">
                 {error}
               </p>
             )}

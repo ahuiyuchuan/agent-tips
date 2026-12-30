@@ -17,6 +17,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
+import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import { useOnlinePrompts, type Source } from "../src/hooks/useOnlinePrompts";
 
@@ -474,3 +475,43 @@ it("取消未完成的测试后立即重测，迟到的旧响应不能解除新�
   });
   expect(result.current.busy).toBe(false);
 });
+
+/** 目录结果仍要写回当前来源，提示只能出现在发起刷新的页面，不能占用随后打开的表单。 */
+it.each(["当前页", "离开", "抽屉"])(
+  "手动刷新在%s结束时，仅当原操作仍可见才提示成功",
+  async (view) => {
+    let finish!: (value: unknown) => void;
+    const { result, rerender, accepted, refresh } = session(
+      false,
+      { catalog, checkedAt: Date.now() },
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const success = vi.spyOn(toast, "success");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    try {
+      await waitFor(() => expect(result.current.catalog).toEqual(catalog));
+      rerender(true);
+      act(() => result.current.refresh());
+      expect(refresh).toHaveBeenCalledOnce();
+      if (view === "离开") rerender(false);
+      if (view === "抽屉") document.body.append(dialog);
+      await act(async () =>
+        finish({
+          catalog: { ...catalog, revision: "new" },
+          ticket: 3,
+          checkedAt: Date.now(),
+        }),
+      );
+      await waitFor(() => expect(result.current.catalog?.revision).toBe("new"));
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(success).toHaveBeenCalledTimes(view === "当前页" ? 1 : 0);
+    } finally {
+      dialog.remove();
+      toast.dismiss();
+    }
+  },
+);

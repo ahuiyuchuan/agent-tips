@@ -2,18 +2,35 @@
  * 工作区仅管理当前草稿的显示和交互。模板内容、历史、用户偏好统一由上层提交。
  * @author ahui
  */
+import { useListFocus } from "../hooks/useRowAnchor";
 import { Checkbox } from "./ui/checkbox";
 import { MaterialButton, ReferenceList, ReferenceLink } from "./References";
-import { references } from "../lib/references";
+import { createPortal } from "react-dom";
+import { references, replaceReference } from "../lib/references";
 import { roleOf } from "../lib/workflow";
-import { FragmentPicker } from "./FragmentPicker";
+import { FragmentPicker, type FragmentView } from "./FragmentPicker";
 import { PromptFields } from "./PromptFields";
-import { useReferences } from "../hooks/useReferences";
+import { useReferences, useReferenceSnapshot } from "../hooks/useReferences";
 import { SegmentedControl } from "./ui/segmented-control";
 import { HoverTip, IconButton } from "./ui/HoverTip";
 import { HelpTip } from "./ui/HelpTip";
-import { SearchInput } from "./ui/search-input";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { excerpt } from "../lib/fragmentSearch";
+import { Highlight, SearchInput } from "./ui/search-input";
+import { focusFieldError, revealItem } from "./ui/scroll";
+import {
+  readPosition,
+  restoreReading,
+  showCaret,
+  type ReadingPosition,
+} from "./ui/preview-position";
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Check,
   ChevronDown,
@@ -22,12 +39,15 @@ import {
   FileText,
   Maximize2,
   Pencil,
+  RefreshCw,
   X,
   Layers3,
   ListMinus,
 } from "lucide-react";
 import {
   compose,
+  materialIssue,
+  type PreviewIssue,
   validUrl,
   linkKey,
   notesKey,
@@ -37,12 +57,48 @@ import {
   type PreviewSourceSegment,
 } from "../lib/prompts";
 import { Glyph, Modal } from "./ui";
+import { rowLabels } from "./ui/row-labels";
 import { SortableList } from "./ui/sortable-list";
 import { reorderIds } from "../lib/order";
 
 import { TaskContext, type ContextProps } from "./zentao/TaskContext";
-import type { Kind } from "../lib/zentao";
+import type { Kind, indexMaterials } from "../lib/zentao";
+/** 只移动到能修复首错的入口，不代替用户切组。混合组的 Bug 主项需先通过原分组控件进入。 */
+export function focusCopyIssue(issue: PreviewIssue, mode: Kind | "all") {
+  const panel = document.querySelector(".workspace");
+  if (!panel || panel.closest("[hidden]")) return;
+  const target =
+    issue.target === "field"
+      ? document.getElementById("v-" + issue.field)
+      : issue.target === "tickets"
+        ? panel.querySelector<HTMLElement>(
+            ".task-context [aria-expanded], .task-context [data-open-tickets]",
+          )
+        : issue.group === "bug" && mode !== "bug"
+          ? panel.querySelector<HTMLElement>(
+              '.preview .segments button[data-value="bug"]:not(:disabled)',
+            )
+          : undefined;
+  const control = target ?? panel.querySelector<HTMLElement>(".field.picker");
+  // 错误定位包含标题和就地修复按钮。短窗不足一整组时优先保证实际控件可见。
+  focusFieldError(control, control?.closest(".group-field") ?? null);
+}
+/** 临时页面记忆只属于当前工作台，对应主项或任务变化时由上层整体释放，不进入草稿、历史或分享包。 */
+export interface WorkspaceView {
+  fragments: FragmentView;
+  position?: {
+    work: number;
+    builder: number;
+    selected: number;
+    preview: number;
+    text: string;
+    editing: boolean;
+    selection?: [number, number, "forward" | "backward" | "none"];
+  };
+}
+
 interface Props {
+  memory?: WorkspaceView;
   clear: () => void;
   clearExtras: () => void;
   openZen?: () => void;
@@ -57,23 +113,34 @@ interface Props {
   passive?: boolean;
   /** 与手改正文分开，避免每个输入事件再次写入自动生成的工单。 */
   editableText: string;
+  /** 工单已失权时暂时撤下包含远端信息的结果，保留本机原始填写，核实前也不能展开或编辑旧正文。 */
+  protectedPreview?: boolean;
   ticketTail: { text: string; segments: PreviewSourceSegment[] };
   stale: boolean;
   updatePreview: (text?: string) => void;
   organization?: Library["organization"];
   prompts: Prompt[];
   history: Library["history"];
-  star: (prompt: Prompt) => void;
+  star: (prompt: Prompt) => void | Promise<boolean>;
   chosen: Prompt[];
   select: (ids: string[]) => void;
+  append?: (prompt: Prompt) => void;
+  appendPlan?: (
+    ids: string[],
+    combo: boolean,
+  ) => { blocked: string; versions?: number };
+  scope?: string;
   values: Record<string, string>;
-  sources?: Record<string, string>;
-  sourceNames?: Record<string, string>;
+  projectMaterials?: ReturnType<typeof indexMaterials>;
   setField: (key: string, value: string, fromSource?: boolean) => void;
   invalidField?: string;
   result: ReturnType<typeof compose>;
-  edit: (p: Prompt) => void;
-  copy: () => void;
+  edit: (p: Prompt, path?: string) => void;
+  issue?: PreviewIssue;
+  copyFeedback?: ReactNode;
+  listBusy?: boolean;
+  copyBlock?: BlockCopy;
+  copy: (leavePreview?: (focus: () => void) => void) => void;
   busy: boolean;
 }
 
@@ -102,23 +169,50 @@ export function isPassivePreview(
   return true;
 }
 
+/** 单段沿用所在页面的复制、权限和历史规则。传给资料检查的区间以片段首字符为零点。 */
+type BlockCopy = (block: {
+  name: string;
+  text: string;
+  /** 独立说明和工单组没有模板来源，不能计入任一提示词的使用记录。 */
+  promptId?: string;
+  segments: PreviewSourceSegment[];
+}) => void;
+
 /**
  * 只渲染生成器提供的来源范围。每个模板、独立说明和独立工单组各用一块淡色背景，装饰不写入可复制正文。
  * @param text 最终纯文本，始终是复制、统计和历史记录使用的原始正文。
  * @param segments 生成过程中记录的 UTF-16 来源区间，手改部分不提供区间，自动追加的工单仍保留来源。
  * @param passive 来自在线目录的正文只显示文本，不发起本机路径探测或生成可点击链接。
+ * @param copyBlock 仅有可靠来源且支持分段的场景提供，复制当前生成结果，不带展示标题。
+ * @param blockHint 非空时阻止分段写入，例如工单待核实或提交中。
+ * @param statusTarget 工作台提供的固定提示位置，其他预览在正文前显示同一操作。
+ * @param referenceActions 按真实来源提供修改入口，只读预览和在线正文不参与修改。
  * @param highlightedIds 需要短暂强调的提示词 ID，不会触发自动滚动。
  */
 export function Preview({
   text,
   segments = [],
+  copyBlock,
+  blockHint,
+  statusTarget,
+  referenceActions,
   highlightedIds,
   passive = false,
 }: {
   passive?: boolean;
   text: string;
   segments?: PreviewSourceSegment[];
+  copyBlock?: BlockCopy;
+  blockHint?: string;
   highlightedIds?: ReadonlySet<string>;
+  statusTarget?: HTMLElement | null;
+  referenceActions?: (
+    source: PreviewSourceSegment | undefined,
+    path: string,
+  ) => Pick<
+    React.ComponentProps<typeof ReferenceLink>,
+    "replace" | "editSource" | "context" | "sourceKey"
+  >;
 }) {
   // 模板可能把路径紧贴在“资料：”后。逐段识别可保留变量的完整边界，
   // 也不会把远端前后缀拼入路径。受保护的正文只着色，绝不加入本地检查队列。
@@ -143,6 +237,33 @@ export function Preview({
   const invalid = files.paths.filter((path) =>
     ["missing", "denied", "unsupported"].includes(files.states.get(path) ?? ""),
   );
+  // 重新检查成功会卸载错误行及其按钮。仅在该按钮仍持有焦点、正文没有变化时，
+  // 将键盘交还本次核实的第一处问题路径。用户已转去填写、换页或取消时不抢回。
+  const previewBody = useRef<HTMLDivElement>(null);
+  const checking = useRef<{
+    button: HTMLButtonElement;
+    path: string;
+    text: string;
+  }>();
+  useLayoutEffect(() => {
+    const request = checking.current;
+    if (!request || files.pending) return;
+    checking.current = undefined;
+    if (
+      request.button.isConnected ||
+      request.text !== text ||
+      document.activeElement !== document.body ||
+      previewBody.current?.closest('[hidden],[inert],[aria-hidden="true"]')
+    )
+      return;
+    const target = Array.from(
+      previewBody.current?.querySelectorAll<HTMLButtonElement>(
+        "button.inline-reference",
+      ) ?? [],
+    ).find((link) => link.textContent === request.path);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [files.pending, files.error, files.states, text]);
   // 两个有序区间流依次消费。保留所有原始字符（包括空行和缩进），不向正文插入标签或占位空格。
   // 文件名可含花括号，按实际路径区间一次渲染为可定位链接，不在中途拆断路径。
   let fileIndex = 0,
@@ -156,6 +277,7 @@ export function Preview({
         promptIndex?: number;
         standalone?: PreviewSourceSegment["standalone"];
         caption?: string;
+        missingField?: string;
         start: number;
         label: string;
         end: number;
@@ -166,6 +288,8 @@ export function Preview({
   /** 将同一来源组的连续区间收进淡色容器，变量、工单和路径不会拆分背景。 */
   const flushSourceBlock = () => {
     if (!sourceBlock) return;
+    const { start, end, label, promptId, missingField } = sourceBlock;
+    const hint = blockHint || (missingField && "请先填写本段的" + missingField);
     content.push(
       <div
         className={
@@ -182,6 +306,8 @@ export function Preview({
             ? (sourceBlock.promptIndex - 1) % 6
             : undefined
         }
+        data-source-start={sourceBlock.start}
+        tabIndex={sourceBlock.promptId ? -1 : undefined}
         data-prompt-index={sourceBlock.promptIndex}
         data-prompt-id={sourceBlock.promptId}
         data-source-label={sourceBlock.caption}
@@ -198,6 +324,37 @@ export function Preview({
             : "prompt-" + sourceBlock.promptId + "-" + sourceBlock.promptIndex
         }
       >
+        {copyBlock && (
+          <IconButton
+            className="icon preview-copy"
+            title="仅复制这一段"
+            aria-label={"复制本段 · " + label}
+            disabled={!!hint}
+            disabledHint={hint}
+            onKeyDown={(event) => {
+              // 与整体复制快捷键分开，按住回车或空格不能连续提交。
+              if (event.repeat && (event.key === "Enter" || event.key === " "))
+                event.preventDefault();
+            }}
+            onClick={() => {
+              // 仅在点击时截取本段。重复正文、相同变量、路径和多组工单均按真实区间处理。
+              copyBlock({
+                name: label,
+                promptId,
+                text: text.slice(start, end),
+                segments: segments
+                  .filter((s) => s.start >= start && s.end <= end)
+                  .map((s) => ({
+                    ...s,
+                    start: s.start - start,
+                    end: s.end - start,
+                  })),
+              });
+            }}
+          >
+            <Copy />
+          </IconButton>
+        )}
         {sourceBlock.nodes}
       </div>,
     );
@@ -226,6 +383,7 @@ export function Preview({
           promptIndex,
           standalone: source.standalone,
           start: key,
+          missingField: source.missingField,
           // 独立说明与左侧可编辑字段同名，读屏需要明确区分预览和输入。
           label:
             source.standalone === "input"
@@ -264,7 +422,10 @@ export function Preview({
         <ReferenceLink
           inline
           path={file.path}
+          {...referenceActions?.(source, file.path)}
           state={files.states.get(file.path) ?? "unknown"}
+          failed={!!files.error}
+          limited={files.limited}
           refresh={files.refresh}
         />
       );
@@ -326,22 +487,43 @@ export function Preview({
     );
   }
   flushSourceBlock();
+  // 将反馈和重试放在同一处，检查进出忙碌状态时不重建正文或改变其滚动位置。
+  const warning =
+    files.error ||
+    (invalid.length ? `有 ${invalid.length} 处本地引用不可用` : "");
+  const status = warning && (
+    <div
+      role="status"
+      className="danger flex items-center justify-end gap-1 min-w-0 text-caption"
+    >
+      <HoverTip content={warning} overflowOnly>
+        <span className="truncate">{warning}</span>
+      </HoverTip>
+      <IconButton
+        title="重新检查"
+        disabled={files.limited}
+        disabledHint={files.error}
+        aria-busy={files.pending}
+        onClick={(event) => {
+          if (document.activeElement === event.currentTarget)
+            checking.current = {
+              button: event.currentTarget,
+              path: invalid[0] ?? files.paths[0],
+              text,
+            };
+          files.refresh();
+        }}
+      >
+        <RefreshCw className={files.pending ? "animate-spin" : undefined} />
+      </IconButton>
+    </div>
+  );
   return (
     <>
-      {!!invalid.length && (
-        <div role="status" className="danger p-3 text-caption">
-          有 {invalid.length} 处本地引用不可用，请检查标红路径。
-          <button
-            type="button"
-            className="btn ml-2 inline-flex"
-            onClick={files.refresh}
-          >
-            重新检查
-          </button>
-        </div>
-      )}
+      {statusTarget ? createPortal(status, statusTarget) : status}
       <div
         className="preview-text"
+        ref={previewBody}
         onCopy={(e) => {
           const selection = window.getSelection();
           if (!selection?.rangeCount || selection.isCollapsed) return;
@@ -360,20 +542,27 @@ export function Preview({
 
 /** 同一提示词既可作为主提示词，也可以在其他场景中作为附加段落。 */
 export function Composer({
+  memory,
   prompts,
   organization,
   history,
   star,
   chosen,
   select,
+  append,
+  appendPlan,
+  scope,
   values,
-  sources,
-  sourceNames,
+  projectMaterials,
   setField,
   invalidField,
   result,
   edit,
   copy,
+  copyBlock,
+  issue,
+  copyFeedback,
+  listBusy,
   busy,
   clear,
   openZen,
@@ -386,6 +575,7 @@ export function Composer({
   editing,
   passive,
   editableText,
+  protectedPreview,
   ticketTail,
   stale,
   updatePreview,
@@ -417,11 +607,127 @@ export function Composer({
   const [picker, setPicker] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const mainResults = useRef<HTMLDivElement>(null);
+  const mainCandidates = picker
+    ? prompts.filter((p) => matches(p, search))
+    : [];
+  const candidateName = rowLabels(mainCandidates);
+  const currentIndex = Math.min(cursor, mainCandidates.length - 1);
+  const candidate = mainCandidates[currentIndex];
+  const [searchFocused, setSearchFocused] = useState(false);
+  useLayoutEffect(() => {
+    const list = mainResults.current;
+    const row = list?.children[currentIndex];
+    if (list && row && searchFocused) revealItem(list, row);
+  }, [currentIndex, search, searchFocused, candidate?.id]);
+  const work = useRef<HTMLDivElement>(null);
+  const builder = useRef<HTMLElement>(null);
   const fragmentInput = useRef<HTMLInputElement>(null);
   const selectedList = useRef<HTMLDivElement>(null);
+  const returnTo = useListFocus();
   const previewScroll = useRef<HTMLDivElement>(null);
   const previousIds = useRef(new Set(chosen.map((prompt) => prompt.id)));
   const highlightTimer = useRef<number>();
+  const located = useRef<{ target: HTMLElement; text: string }>();
+  const editingAt = useRef<number>();
+  const reading = useRef<{ position: ReadingPosition; text: string }>();
+  // 仅在离开本页时记录位置。编辑开始时，保存旧容器的 cleanup 不得把阅读状态写回新文本框。
+  const currentText = useRef(result.text);
+  useLayoutEffect(() => {
+    currentText.current = result.text;
+  }, [result.text]);
+  // React 可能先卸载上方的流程栏，导致双栏在卸载前短暂变高、滚动上限被截短。
+  // 记录用户实际看到的偏移，只在卸载读数确实被新上限裁掉时使用。弱引用不保留已卸载节点。
+  const lastScroll = useRef(new WeakMap<HTMLElement, number>());
+  const savedTop = (el: HTMLElement | null) => {
+    if (!el) return 0;
+    const top = lastScroll.current.get(el);
+    return top !== undefined &&
+      top > el.scrollHeight - el.clientHeight &&
+      el.scrollTop >= el.scrollHeight - el.clientHeight - 1
+      ? top
+      : el.scrollTop;
+  };
+  useLayoutEffect(() => {
+    const workspace = work.current,
+      panel = builder.current;
+    if (!workspace || !panel) return;
+    const saved = memory?.position;
+    const area = editArea.current,
+      preview = area ?? previewScroll.current;
+    if (saved && memory) {
+      memory.position = undefined;
+      workspace.scrollTop = saved.work;
+      panel.scrollTop = saved.builder;
+      if (selectedList.current) selectedList.current.scrollTop = saved.selected;
+      if (
+        saved.text === currentText.current &&
+        saved.editing === editing &&
+        preview
+      ) {
+        if (area && saved.selection) area.setSelectionRange(...saved.selection);
+        preview.scrollTop = saved.preview;
+      }
+    }
+    if (area && editingAt.current !== undefined) {
+      const caret = editingAt.current;
+      editingAt.current = undefined;
+      area.focus({ preventScroll: true });
+      showCaret(area, caret);
+      revealItem(workspace, area);
+    }
+    return () => {
+      if (!memory) return;
+      memory.position = {
+        work: savedTop(workspace),
+        builder: savedTop(panel),
+        selected: savedTop(selectedList.current),
+        preview: savedTop(preview),
+        text: currentText.current,
+        editing,
+        selection: area
+          ? [area.selectionStart, area.selectionEnd, area.selectionDirection]
+          : undefined,
+      };
+    };
+  }, [editing, memory]);
+  const currentPosition = () => {
+    const area = editArea.current;
+    if (area) {
+      // 只读工单尾部不属于编辑框。文本框选区使用规范化换行，映射回实际原文的 UTF-16 偏移。
+      let offset = area.selectionStart;
+      if (editableText.includes("\r")) {
+        offset = 0;
+        for (let i = 0; i < area.selectionStart; i++) {
+          if (editableText.startsWith("\r\n", offset)) offset++;
+          offset++;
+        }
+      }
+      return { offset, inset: 0 };
+    }
+    return previewScroll.current
+      ? readPosition(
+          previewScroll.current,
+          result.text,
+          located.current?.text === result.text
+            ? located.current.target
+            : undefined,
+        )
+      : { offset: 0, inset: 0 };
+  };
+  const expand = () => {
+    reading.current = { position: currentPosition(), text: result.text };
+    setExpanded(true);
+  };
+  const editCurrent = () => {
+    if (editing) return updatePreview(undefined);
+    const start = Math.min(editableText.length, currentPosition().offset);
+    editingAt.current = editableText
+      .slice(0, start)
+      .replace(/\r\n?/g, "\n").length;
+    updatePreview(editableText);
+  };
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>();
   const highlight = (ids: string[]) => {
     window.clearTimeout(highlightTimer.current);
@@ -442,24 +748,27 @@ export function Composer({
       selectedList.current.scrollTop = selectedList.current.scrollHeight;
   }, [chosen, editing]);
   useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
-  const locatePreview = (promptId: string) => {
-    if (editing) return;
-    const container = previewScroll.current;
+  const locatePreview = (promptId: string, keyboard: boolean) => {
+    const panel = previewScroll.current,
+      workspace = work.current;
+    if (editing || !workspace || !panel) return;
     const target = Array.from(
-      container?.querySelectorAll<HTMLElement>("[data-prompt-id]") ?? [],
+      panel.querySelectorAll<HTMLElement>(
+        ".preview-source-block[data-prompt-id]",
+      ),
     ).find((element) => element.dataset.promptId === promptId);
-    if (!target || !container) return;
+    if (!target) return;
+    // 单栏的外层也在滚动。先使预览进入实际窗口，再对齐源段，双栏仅改右侧。
+    const single = getComputedStyle(workspace).overflowY === "auto";
+    if (single) revealItem(workspace, panel);
+    const top = Math.max(
+      workspace.getBoundingClientRect().top,
+      panel.getBoundingClientRect().top,
+    );
+    panel.scrollTop += target.getBoundingClientRect().top - top;
+    located.current = { target, text: result.text };
+    if (keyboard || single) target.focus({ preventScroll: true });
     highlight([promptId]);
-    // 只滚动右侧预览，超长片段也从首行开始。左侧焦点和输入位置不动。
-    container.scrollBy?.({
-      top:
-        target.getBoundingClientRect().top -
-        container.getBoundingClientRect().top -
-        12,
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "instant"
-        : "smooth",
-    });
   };
   const generated = new Set(result.segments.map((segment) => segment.promptId));
   const pick = (p: Prompt) => {
@@ -478,20 +787,175 @@ export function Composer({
     if (next.some((id, index) => id !== current[index]))
       select([primary.id, ...next]);
   };
+  const [statusTarget, setStatusTarget] = useState<HTMLDivElement | null>(null);
+  const [expandedStatus, setExpandedStatus] = useState<HTMLDivElement | null>(
+    null,
+  );
+  // 变量、任务说明和手改正文按字段重连，模板常量只进入其来源编辑器。不能全局替换相同路径。
+  const referenceActions = (
+    source: PreviewSourceSegment | undefined,
+    path: string,
+  ) => {
+    const key = source?.kind === "input" ? notesKey : source?.field;
+    if (key && values[key]) {
+      const text = values[key];
+      return {
+        context: text,
+        sourceKey: key,
+        replace: (next: string) =>
+          setField(key, replaceReference(text, path, next)),
+      };
+    }
+    // 同号任务和 Bug、同路径的其他工单都不能跟着修改。失权或尚未核实时不开放写入。
+    if (
+      source?.ticketLink &&
+      context &&
+      !context.restricted &&
+      !context.stale &&
+      !context.refreshing
+    ) {
+      const ticket = context.items.find(
+        (item) => item.link === source.ticketLink,
+      );
+      const note = ticket?.note;
+      if (ticket && note && !ticket.warning)
+        return {
+          context: note,
+          sourceKey: JSON.stringify([context.generation, ticket.link]),
+          replace: (next: string) =>
+            context.change(
+              context.items.map((item) =>
+                item === ticket
+                  ? { ...item, note: replaceReference(note, path, next) }
+                  : item,
+              ),
+            ),
+        };
+    }
+    if (editing && !source)
+      return {
+        context: editableText,
+        sourceKey: "preview",
+        replace: (next: string) =>
+          updatePreview(replaceReference(editableText, path, next)),
+      };
+    if (source?.kind === "prompt" || source?.kind === "extra") {
+      const template = prompts.find((p) => p.id === source.promptId);
+      if (template?.body.includes(path))
+        return { editSource: () => edit(template, path) };
+    }
+    return {};
+  };
+  const inspection = useReferenceSnapshot();
+  const mismatch = materialIssue(result, inspection.states);
+  const invalidPaths = editing
+    ? []
+    : result.segments.flatMap((s) =>
+        s.kind === "variable" ||
+        s.kind === "input" ||
+        s.kind === "ticket-note" ||
+        (!passivePreview && (s.kind === "prompt" || s.kind === "extra"))
+          ? references(result.text.slice(s.start, s.end)).map(
+              (file) => file.path,
+            )
+          : [],
+      );
+  const unavailable = new Set(
+    invalidPaths.filter((path) => inspection.states.get(path) === "unknown"),
+  );
+  const empty = !result.text.trim();
+  const disabled = busy || protectedPreview || (empty && !issue);
+  useLayoutEffect(() => {
+    if (protectedPreview) {
+      setExpanded(false);
+      located.current = undefined;
+      reading.current = undefined;
+    }
+  }, [protectedPreview]);
+  const reason =
+    issue?.message ||
+    mismatch?.message ||
+    (empty
+      ? "请输入内容或选择提示词"
+      : stale
+        ? "预览未同步，复制前需确认"
+        : unavailable.size
+          ? unavailable.size + " 处资料待确认"
+          : invalidPaths.length &&
+              (inspection.limit ||
+                invalidPaths.some((path) => inspection.errors.has(path)))
+            ? "资料未核实，复制前将重查"
+            : !editing && result.conflict
+              ? "分析与修改要求冲突，需确认"
+              : mixed && mode === "all"
+                ? "合并两组，复制前需确认"
+                : "");
+  // 推荐项目资料只依据套用的模板工单，或手填链接的匹配项。尾部另行追加的工单不参与映射。
+  // 旧快照仍可展示，待办重验或项目变化待确认期间不能把候选路径写入字段。
+  const materialStatus = context?.refreshing
+    ? "checking"
+    : context?.stale ||
+        context?.items
+          .slice(0, context.templateCount)
+          .some((item) => item.warning)
+      ? "unverified"
+      : undefined;
   const copyButton = (
-    <button className="btn primary copy" disabled={busy} onClick={copy}>
+    <button
+      className="btn primary copy"
+      disabled={disabled}
+      onClick={() => copy()}
+    >
       <Copy />
       复制提示词<kbd>Ctrl + Enter</kbd>
     </button>
   );
+  // 无关段落缺项不限制本段；权限、链接格式和工单状态仍由当前工作台统一把关。
+  const blockHint = busy
+    ? "正在处理上一项操作"
+    : issue?.target === "tickets" || issue?.target === "main"
+      ? issue.message
+      : result.errors[0];
   const summary = (
-    <span className="muted text-caption">
-      {Array.from(result.text).length.toLocaleString("zh-CN")} 字
-    </span>
+    <HoverTip content={reason || "当前预览字符数"} overflowOnly>
+      <span
+        className={
+          "max-w-full truncate text-caption " +
+          (issue || mismatch ? "danger" : "muted")
+        }
+        role="status"
+      >
+        {reason ||
+          Array.from(result.text).length.toLocaleString("zh-CN") + " 字"}
+      </span>
+    </HoverTip>
   );
+  // 先卸载完整预览再定位字段。关闭后的下一次输入已经属于用户，不能再被延后到下一帧的回焦覆盖。
+  const afterPreview = useRef<() => void>();
+  useLayoutEffect(() => {
+    const focus = afterPreview.current;
+    afterPreview.current = undefined;
+    if (!expanded) focus?.();
+  }, [expanded]);
+  const copyExpanded = () => {
+    const owner = document.activeElement?.closest('[role="dialog"]');
+    copy((focus) => {
+      // 资料核实返回前可能已主动关闭并重新打开预览。原操作不能关闭新一层。
+      if (owner && !owner.isConnected) return;
+      afterPreview.current = focus;
+      setExpanded(false);
+    });
+  };
   return (
-    <div className="workspace">
-      <section className="builder scroll">
+    <div
+      className="workspace"
+      ref={work}
+      onScrollCapture={(event) => {
+        if (event.target instanceof HTMLElement)
+          lastScroll.current.set(event.target, event.target.scrollTop);
+      }}
+    >
+      <section className="builder scroll" ref={builder}>
         <div className="label field-heading">
           <div className="field-title">
             <span>主提示词</span>
@@ -525,6 +989,8 @@ export function Composer({
           className="field picker"
           onClick={() => {
             setSearch("");
+            setCursor(0);
+            setSearchFocused(true);
             setPicker(true);
           }}
         >
@@ -540,8 +1006,8 @@ export function Composer({
           prefix="v-"
           result={result}
           values={values}
-          sources={sources}
-          sourceNames={sourceNames}
+          projectMaterials={projectMaterials}
+          ticketSource={materialStatus}
           setField={setField}
           invalidField={invalidField}
           batch={!!context?.active && !result.required.includes(linkKey)}
@@ -578,7 +1044,11 @@ export function Composer({
             </div>
             <div className="field-actions">
               {!hasLinks && !context?.items.length && openZen && (
-                <button className="mini accent" onClick={openZen}>
+                <button
+                  className="mini accent"
+                  data-open-tickets
+                  onClick={openZen}
+                >
                   从禅道选择
                 </button>
               )}
@@ -591,6 +1061,7 @@ export function Composer({
                 <MaterialButton
                   workbench
                   area={notes}
+                  value={values[notesKey] ?? ""}
                   change={(v) => setField(notesKey, v)}
                 />
               )}
@@ -622,7 +1093,10 @@ export function Composer({
           <span className="field-title">
             <Layers3 />
             附加片段{" "}
-            <small className="muted text-badge font-normal">
+            <small
+              className="muted text-badge font-normal"
+              aria-label={`已选附加片段 ${extras.length} 项`}
+            >
               已选 {extras.length}
             </small>
           </span>
@@ -653,8 +1127,11 @@ export function Composer({
               groupBy={() => "extras"}
               move={reorderExtras}
             >
-              {(prompt, index) => (
-                <div className="flex min-w-0 flex-1 items-center gap-1">
+              {(prompt, index, label) => (
+                <div
+                  data-extra-id={prompt.id}
+                  className="flex min-w-0 flex-1 items-center gap-1"
+                >
                   <span className="text-badge w-5 shrink-0">{index + 1}</span>
                   <HoverTip
                     content={
@@ -668,8 +1145,11 @@ export function Composer({
                     <button
                       type="button"
                       className="preview-jump truncate flex-1 text-left"
+                      aria-label={label}
                       disabled={editing || !generated.has(prompt.id)}
-                      onClick={() => locatePreview(prompt.id)}
+                      onClick={(event) =>
+                        locatePreview(prompt.id, event.detail === 0)
+                      }
                     >
                       {prompt.name}
                     </button>
@@ -677,8 +1157,23 @@ export function Composer({
                   <IconButton
                     className="icon"
                     title="从组合中移除附加片段"
-                    aria-label="移除片段"
-                    onClick={() => toggle(prompt)}
+                    aria-label={"移除片段 · " + label}
+                    onClick={() => {
+                      const neighbor = extras[index + 1] ?? extras[index - 1];
+                      returnTo(
+                        () =>
+                          Array.from(
+                            selectedList.current?.querySelectorAll<HTMLElement>(
+                              "[data-extra-id]",
+                            ) ?? [],
+                          )
+                            .find((el) => el.dataset.extraId === neighbor?.id)
+                            ?.querySelector<HTMLElement>(
+                              ".preview-jump:not(:disabled)",
+                            ) ?? fragmentInput.current,
+                      );
+                      toggle(prompt);
+                    }}
                   >
                     <X />
                   </IconButton>
@@ -688,171 +1183,312 @@ export function Composer({
           </div>
         )}
         <FragmentPicker
+          memory={memory?.fragments}
           organization={organization}
           prompts={prompts}
           history={history}
           chosen={chosen}
           input={fragmentInput}
-          add={toggle}
+          add={append ?? toggle}
+          appendPlan={appendPlan}
+          scope={scope}
           star={star}
-          busy={busy}
+          busy={listBusy ?? busy}
         />
       </section>
       <section className="preview">
-        <div className="preview-head">
-          <Eye />
-          <strong>{editing ? "临时编辑" : "实时预览"}</strong>
-          <HoverTip
-            content={
-              editing
-                ? "按当前输入重新生成，替换手动编辑内容"
-                : result.errors.length
-                  ? "请先修正输入错误"
-                  : result.missing.length
-                    ? "请先填写必填项"
-                    : "仅修改本次复制的正文，保留原提示词"
-            }
-          >
-            <button
-              className="btn"
-              disabled={
-                !editing &&
-                (result.missing.length > 0 || result.errors.length > 0)
-              }
-              onClick={() => updatePreview(editing ? undefined : editableText)}
-            >
-              {editing ? "重新生成" : "编辑预览"}
-            </button>
-          </HoverTip>
-          <span className="ml-auto">{summary}</span>
-          {editing && (
-            <MaterialButton
-              area={editArea}
-              value={editableText}
-              change={updatePreview}
-            />
-          )}
-          <IconButton
-            className="icon"
-            title="展开预览"
-            onClick={() => setExpanded(true)}
-          >
-            <Maximize2 />
-          </IconButton>
-        </div>
-        {mixed && (
-          <SegmentedControl
-            label="预览分组"
-            className="stage-list m-2 self-start"
-            value={mode}
-            onValueChange={setMode}
-            items={(
-              [
-                { value: "all", label: "合并" },
-                { value: "task", label: "仅任务" },
-                { value: "bug", label: "仅 Bug" },
-              ] as const
-            ).map((item) => ({ ...item, disabled: editing }))}
-          />
-        )}
-        {(stale || result.conflict || result.errors.length > 0) && (
-          <div className={"p-3 " + (result.errors.length ? "danger" : "muted")}>
-            {stale
-              ? "临时预览未同步。重新生成会替换手动编辑内容。"
-              : (result.errors[0] ?? "同时选择了仅分析和修改要求，请核实")}
+        {protectedPreview ? (
+          <div className="empty grow" role="status">
+            <p>{issue?.message}。核实前已隐藏相关预览，填写仍保留。</p>
+            {openZen && (
+              <button className="btn mt-3" data-open-tickets onClick={openZen}>
+                核实工单
+              </button>
+            )}
           </div>
-        )}
-        {editing ? (
+        ) : (
           <>
-            <p className="preview-edit-note text-caption muted" role="status">
-              正文为纯文本，片段定位暂不可用。重新生成会替换当前手动编辑内容。需要保留时，请先复制当前正文。
-              {ticketTail.text && "关联工单随正文复制，可在左侧调整。"}
-            </p>
-            <textarea
-              className="preview-text grow outline-none resize-none"
-              ref={editArea}
-              aria-label="临时编辑预览"
-              value={editableText}
-              onChange={(e) => updatePreview(e.target.value)}
-            />
-            {ticketTail.text && (
-              <div
-                className="scroll ticket-tail"
-                role="group"
-                aria-label="随正文复制的关联工单"
+            <div className="preview-head">
+              <Eye />
+              <strong>{editing ? "临时编辑" : "实时预览"}</strong>
+              <HoverTip
+                content={
+                  editing
+                    ? "按当前输入重新生成，替换手动编辑内容"
+                    : result.errors.length
+                      ? "请先修正输入错误"
+                      : result.missing.length
+                        ? "请先填写必填项"
+                        : "仅修改本次复制的正文，保留原提示词"
+                }
               >
-                <Preview {...ticketTail} passive={passivePreview} />
+                <button
+                  className="btn"
+                  disabled={
+                    !editing &&
+                    (result.missing.length > 0 || result.errors.length > 0)
+                  }
+                  onClick={editCurrent}
+                >
+                  {editing ? "重新生成" : "编辑预览"}
+                </button>
+              </HoverTip>
+              {/* 两类摘要各自保留完整提示，窄栏只压缩文字，重查和展开始终在同一行。 */}
+              <div className="preview-status">
+                {summary}
+                <div className="min-w-0" ref={setStatusTarget} />
+              </div>
+              {editing && (
+                <MaterialButton
+                  area={editArea}
+                  value={editableText}
+                  change={updatePreview}
+                />
+              )}
+              <IconButton className="icon" title="展开预览" onClick={expand}>
+                <Maximize2 />
+              </IconButton>
+            </div>
+            {mixed && (
+              <SegmentedControl
+                label="预览分组"
+                className="stage-list m-2 self-start"
+                value={mode}
+                onValueChange={setMode}
+                items={(
+                  [
+                    { value: "all", label: "合并" },
+                    { value: "task", label: "仅任务" },
+                    { value: "bug", label: "仅 Bug" },
+                  ] as const
+                ).map((item) => ({ ...item, disabled: editing }))}
+              />
+            )}
+            {(stale || result.conflict || result.errors.length > 0) && (
+              <div
+                className={"p-3 " + (result.errors.length ? "danger" : "muted")}
+              >
+                {stale
+                  ? "临时预览未同步。重新生成会替换手动编辑内容。"
+                  : (result.errors[0] ?? "同时选择了仅分析和修改要求，请核实")}
+              </div>
+            )}
+            {editing ? (
+              <>
+                <p
+                  className="preview-edit-note text-caption muted"
+                  role="status"
+                >
+                  正文为纯文本，片段定位暂不可用。重新生成会替换当前手动编辑内容。需要保留时，请先复制当前正文。
+                  {ticketTail.text && "关联工单随正文复制，可在左侧调整。"}
+                </p>
+                <textarea
+                  className="preview-text grow outline-none resize-none"
+                  ref={editArea}
+                  aria-label="临时编辑预览"
+                  value={editableText}
+                  onChange={(e) => updatePreview(e.target.value)}
+                />
+                {ticketTail.text && (
+                  <div
+                    className="scroll ticket-tail"
+                    role="group"
+                    aria-label="随正文复制的关联工单"
+                  >
+                    <Preview
+                      {...ticketTail}
+                      copyBlock={copyBlock}
+                      blockHint={blockHint}
+                      passive={passivePreview}
+                      statusTarget={statusTarget}
+                      referenceActions={referenceActions}
+                    />
+                  </div>
+                )}
+              </>
+            ) : (
+              <div
+                className="scroll grow"
+                key={primary?.id}
+                ref={previewScroll}
+              >
+                {result.text ? (
+                  <Preview
+                    text={result.text}
+                    segments={result.segments}
+                    passive={passivePreview}
+                    statusTarget={statusTarget}
+                    referenceActions={referenceActions}
+                    copyBlock={copyBlock}
+                    blockHint={blockHint}
+                    highlightedIds={highlightedIds}
+                  />
+                ) : (
+                  <div className="empty">
+                    <FileText className="mx-auto mb-3" />
+                    输入内容或选择提示词
+                  </div>
+                )}
               </div>
             )}
           </>
-        ) : (
-          <div className="scroll grow" key={primary?.id} ref={previewScroll}>
-            {result.text ? (
-              <Preview
-                text={result.text}
-                segments={result.segments}
-                passive={passivePreview}
-                highlightedIds={highlightedIds}
-              />
-            ) : (
-              <div className="empty">
-                <FileText className="mx-auto mb-3" />
-                输入内容或选择提示词
-              </div>
-            )}
-          </div>
         )}
-        <div className="copy-foot">{copyButton}</div>
+        <div className="copy-foot">
+          {!expanded && copyFeedback}
+          {copyButton}
+        </div>
       </section>
       {picker && (
         <Modal title="选择主提示词" close={() => setPicker(false)}>
-          <SearchInput
-            autoFocus
-            placeholder="搜索名称、分类或正文"
-            value={search}
-            onChange={setSearch}
-          />
-          <div className="scroll pick-list">
-            {prompts
-              .filter((p) => matches(p, search))
-              .map((p) => (
-                <button className="option" key={p.id} onClick={() => pick(p)}>
+          <div
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
+            className="shrink-0"
+          >
+            <SearchInput
+              autoFocus
+              placeholder="搜索名称、分类或正文"
+              value={search}
+              onChange={(v) => {
+                setCursor(0);
+                setSearch(v);
+              }}
+              onKeyDown={(e) => {
+                if (
+                  !candidate ||
+                  !searchFocused ||
+                  e.defaultPrevented ||
+                  e.shiftKey ||
+                  e.ctrlKey ||
+                  e.altKey ||
+                  e.metaKey
+                )
+                  return;
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setCursor(
+                    (currentIndex +
+                      (e.key === "ArrowUp" ? -1 : 1) +
+                      mainCandidates.length) %
+                      mainCandidates.length,
+                  );
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (e.repeat) return;
+                  const list = mainResults.current,
+                    row = list?.children[currentIndex];
+                  if (!row || !list || !row.classList.contains("active"))
+                    return;
+                  // 鼠标已滚走时首次回车仅重新显露活动行，不能替换看不见的主项。
+                  const rect = row.getBoundingClientRect(),
+                    view = list.getBoundingClientRect();
+                  if (
+                    rect.top < view.top - 1 ||
+                    rect.bottom > view.bottom + 1
+                  ) {
+                    revealItem(list, row);
+                    return;
+                  }
+                  pick(candidate);
+                }
+              }}
+            />
+            <span className="sr-only" role="status">
+              {candidate && searchFocused
+                ? `共 ${mainCandidates.length} 项，第 ${currentIndex + 1} 项，${candidate.name}，${candidate.category}，上下键选择，回车使用${candidate.id === primary?.id ? "，当前主项" : extras.some((p) => p.id === candidate.id) ? "，将移到主项" : ""}`
+                : ""}
+            </span>
+          </div>
+          <div className="scroll pick-list" ref={mainResults}>
+            {mainCandidates.map((p, i) => {
+              // 只解释名称与分类之外的正文命中，未检索和纯标题命中保持原行高。
+              const known = (p.name + " " + p.category).toLowerCase();
+              const bodyQuery = search
+                .toLowerCase()
+                .trim()
+                .split(/\s+/)
+                .filter((word) => !known.includes(word))
+                .join(" ");
+              return (
+                <button
+                  aria-label={candidateName(p) + " " + p.category}
+                  className={
+                    "option" +
+                    (searchFocused && i === currentIndex ? " active" : "")
+                  }
+                  key={p.id}
+                  onClick={() => pick(p)}
+                >
                   <Glyph category={p.category} />
-                  <span className="truncate">{p.name}</span>
+                  <span className="flex min-w-0 flex-col text-left">
+                    <span className="truncate">
+                      <Highlight text={p.name} query={search} />
+                    </span>
+                    {bodyQuery && (
+                      <span className="truncate muted text-caption">
+                        <Highlight
+                          text={excerpt(p.body, bodyQuery)}
+                          query={bodyQuery}
+                        />
+                      </span>
+                    )}
+                  </span>
                   {p.id === primary?.id && <Check className="accent" />}
                   <span className="ml-auto shrink-0 muted text-caption">
                     {p.category}
                   </span>
                 </button>
-              ))}
-            {!prompts.some((p) => matches(p, search)) && (
-              <div className="empty">没有匹配的提示词</div>
+              );
+            })}
+            {!candidate && (
+              <div className="empty" role="status">
+                没有匹配的提示词
+              </div>
             )}
           </div>
         </Modal>
       )}
-      {expanded && (
-        <Modal wide title="完整预览" close={() => setExpanded(false)}>
-          <div className="scroll grow">
+      {expanded && !protectedPreview && (
+        <Modal
+          wide
+          title="完整预览"
+          close={() => setExpanded(false)}
+          onCopyShortcut={() => {
+            if (!disabled) copyExpanded();
+          }}
+        >
+          <div ref={setExpandedStatus} />
+          <div
+            className="scroll grow"
+            tabIndex={0}
+            ref={(node) => {
+              // Portal 实际挂载后再测量，并且只执行一次。文件检查回包不能把用户拉回展开时的位置。
+              if (!node || !reading.current) return;
+              const saved = reading.current;
+              reading.current = undefined;
+              if (saved.text === result.text)
+                restoreReading(node, result.text, saved.position);
+            }}
+          >
             <Preview
               text={result.text}
               segments={result.segments}
               passive={passivePreview}
+              statusTarget={expandedStatus}
+              referenceActions={referenceActions}
+              copyBlock={copyBlock}
+              blockHint={blockHint}
               highlightedIds={highlightedIds}
             />
           </div>
-          <div className="mt-4 flex items-center justify-between">
-            {summary}
+          {copyFeedback}
+          {/* 与其他预览共用固定操作区，长问题只截断摘要，反馈避让和键盘焦点均按真实页脚测量。 */}
+          <div className="buttons">
+            <span className="min-w-0 flex flex-1">{summary}</span>
             <button
               className="btn primary"
-              disabled={busy || !result.text}
-              onClick={() => {
-                // 校验失败时先退出模态焦点范围，工作台才能把光标定位到缺失字段。
-                if (result.errors.length || result.missing.length) {
-                  setExpanded(false);
-                  requestAnimationFrame(copy);
-                } else copy();
-              }}
+              disabled={disabled}
+              onClick={copyExpanded}
             >
               <Copy />
               复制提示词

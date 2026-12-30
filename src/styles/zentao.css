@@ -100,7 +100,7 @@
   border-radius: 10px;
   gap: 8px;
   max-height: 48%;
-  overflow: hidden;
+  overflow: auto;
 }
 .zen-actions > * {
   flex-shrink: 0;
@@ -132,7 +132,9 @@
   padding: 4px 8px;
 }
 .zen-panel .scroll.grow {
-  min-height: 54px;
+  /* 一行包括工单标题、次行、上下内边距和分隔线。空间不足时由外层按顺序滚动。 */
+  min-height: calc(var(--lh-body) + 18px + 2 * 10px + 1px);
+  overscroll-behavior-y: auto;
 }
 .zen-panel {
   overflow-y: auto;
@@ -204,6 +206,8 @@
 }
 /* 徽标使用等宽计数，窄窗口保留任务和 Bug 名称。 */
 .zen-access {
+  /* 展开与关闭入口共用中号分段高度，切换面板不带动标题栏。 */
+  min-height: 36px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -281,6 +285,16 @@
 .zen-actions:has(.ticket-list) {
   max-height: 58%;
 }
+/* 短窗先让候选和已选区依次可达；详情至少能显示一个双行说明，避免固定操作挤压输入框。 */
+@media (max-height: 460px) {
+  .zen-panel .zen-actions {
+    max-height: none;
+  }
+  .zen-panel .zen-details {
+    max-height: calc(3 * var(--control));
+    overscroll-behavior-y: auto;
+  }
+}
 .zen-actions .buttons {
   z-index: 1;
 }
@@ -304,7 +318,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-height: 0;
+  min-height: calc(2 * var(--lh-body) + 14px);
   scrollbar-gutter: stable;
 }
 .zen-details > * {

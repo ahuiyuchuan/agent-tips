@@ -13,10 +13,14 @@ interface Props<T extends string> {
     value: T;
     label: ReactNode;
     hint?: string;
+    /** 完整名称只在文字确实被截断时显示，焦点仍归分段按钮。 */
+    overflowOnly?: boolean;
     disabled?: boolean;
   }[];
   onValueChange: (value: T) => void;
   onRepeat?: () => void;
+  /** 小号用于设置面板内的短枚举，默认档保留流程与分类原有空间。 */
+  size?: "sm" | "md";
   className?: string;
   children?: ReactNode;
 }
@@ -28,6 +32,7 @@ export function SegmentedControl<T extends string>({
   items,
   onValueChange,
   onRepeat,
+  size = "md",
   className = "stage-list",
   children,
 }: Props<T>) {
@@ -35,7 +40,9 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       ref={ref}
-      className={"segments " + className}
+      className={
+        "segments " + className + (size === "sm" ? " segments-sm" : "")
+      }
       role="group"
       aria-label={label}
       onKeyDown={navigateSelection}
@@ -47,7 +54,9 @@ export function SegmentedControl<T extends string>({
             type="button"
             key={item.value}
             disabled={item.disabled}
+            data-value={item.value}
             aria-pressed={value === item.value}
+            aria-description={item.overflowOnly ? undefined : item.hint}
             onClick={() => {
               if (value !== item.value) onValueChange(item.value);
               else onRepeat?.();
@@ -57,7 +66,11 @@ export function SegmentedControl<T extends string>({
           </button>
         );
         return item.hint ? (
-          <HoverTip key={item.value} content={item.hint}>
+          <HoverTip
+            key={item.value}
+            content={item.hint}
+            overflowOnly={item.overflowOnly}
+          >
             {button}
           </HoverTip>
         ) : (

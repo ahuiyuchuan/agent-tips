@@ -2,6 +2,8 @@
  * 提示词编辑器、补充描述、实时预览和历史共用文件引用。只展示和定位，绝不下载、上传或执行外部文本。
  * @author ahui
  */
+import { flushSync } from "react-dom";
+import { showCaret } from "./ui/preview-position";
 import { writeClipboardText } from "../lib/clipboard";
 import {
   useId,
@@ -12,6 +14,12 @@ import {
 } from "react";
 import * as Menu from "@radix-ui/react-context-menu";
 import {
+  guardLayerEscape,
+  guardMenuAction,
+  openContextMenu,
+} from "./ui/menu-keys";
+import { rowLabels } from "./ui/row-labels";
+import {
   FolderOpen,
   FileText,
   Copy,
@@ -19,6 +27,7 @@ import {
   Unlink,
   FileImage,
   Replace,
+  Pencil,
   TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -28,10 +37,12 @@ import {
   chooseMaterials,
   descriptions,
   insertReferences,
+  pathsIn,
   replaceReference,
   type FileState,
 } from "../lib/references";
 import { useReferences } from "../hooks/useReferences";
+import { useListFocus } from "../hooks/useRowAnchor";
 import { IconButton, HoverTip } from "./ui/HoverTip";
 import { HelpTip } from "./ui/HelpTip";
 const message = (error: unknown) =>
@@ -43,6 +54,7 @@ export function MaterialButton({
   value,
   change,
   kind,
+  reconnect = false,
   disabled,
   workbench = false,
 }: {
@@ -50,6 +62,8 @@ export function MaterialButton({
   value?: string;
   change: (value: string) => void;
   kind?: MaterialKind;
+  /** 失效字段沿用原按钮和原生单选，不重复创建文件选择入口。 */
+  reconnect?: boolean;
   disabled?: boolean;
   /** 仅快捷组合左侧工作台的标题操作使用文字样式。 */
   workbench?: boolean;
@@ -121,12 +135,25 @@ export function MaterialButton({
         end,
         selections.map((item) => item.path),
       );
-      change(result.text);
-      requestAnimationFrame(() => {
-        if (!node.isConnected || node.value !== result.text) return;
-        node.focus();
-        node.setSelectionRange(result.caret, result.caret);
-      });
+      // 和模板变量插入一致。系统选择器完成时 React 可能还在批处理，下一帧并不保证受控值已经更新。
+      // 在同一次用户操作内提交正文并定位。后续输入无需再等待一帧，也不能把焦点从另一栏拉回来。
+      flushSync(() => change(result.text));
+      if (
+        !node.isConnected ||
+        area?.current !== node ||
+        node.value !== result.text ||
+        node.closest("[hidden]")
+      )
+        return;
+      const active = document.activeElement;
+      if (
+        active === button.current ||
+        active === document.body ||
+        active === node
+      ) {
+        node.focus({ preventScroll: true });
+        showCaret(node, result.caret);
+      } else node.setSelectionRange(result.caret, result.caret);
     } catch (err) {
       // 选择器错误属于一次操作反馈，不在字段标题行追加内容或挤压右侧按钮。
       if (
@@ -144,7 +171,7 @@ export function MaterialButton({
     <>
       <HoverTip
         content={
-          "选择本地资料。" +
+          (reconnect ? "重新关联资料。" : "选择本地资料。") +
           (area
             ? "在光标处插入路径，可多选文件"
             : kind === "folder"
@@ -158,12 +185,14 @@ export function MaterialButton({
           className={workbench ? "mini" : "btn"}
           type="button"
           ref={button}
-          disabled={disabled || pending}
+          // 系统窗口取消后保留键盘入口。提交互斥由 pick 的同步锁负责，不通过失焦防重。
+          disabled={disabled}
+          aria-disabled={pending || undefined}
           aria-busy={pending}
           onMouseDown={(event) => event.preventDefault()}
           onClick={pick}
         >
-          选择本地资料
+          {reconnect ? "重新关联资料" : "选择本地资料"}
         </button>
       </HoverTip>
     </>
@@ -219,22 +248,41 @@ export function NoteField({
   );
 }
 
+/** 标签只取末级名称，重新关联、定位和移除始终按完整原路径处理。 */
+function fileName(path: string) {
+  return path.split(/[\\/]/).at(-1) || path;
+}
+
 type LinkProps = {
+  /** 仅同名索引项才附加可见顺序。原文里的可点击链接已经显示完整路径。 */
+  rowLabel?: string;
   kind?: MaterialKind;
+  /** 输入内容和来源分开比较，同一正文换字段也必须丢弃在途选择结果。 */
   context?: string;
+  sourceKey?: string;
   path: string;
   state: FileState;
+  /** 批次失败与从未检查分开显示。超限时只有改变可见范围才可能恢复。 */
+  failed?: boolean;
+  limited?: boolean;
   refresh: () => void;
   replace?: (path: string) => void;
+  /** 正文属于已保存模板时只打开对应编辑器，不能绕开保存和关联影响确认。 */
+  editSource?: () => void;
   inline?: boolean;
 };
 /** 默认定位，直接打开仅出现在右键菜单中，菜单也支持 Shift + F10。 */
 export function ReferenceLink({
   path,
+  rowLabel,
   context,
+  sourceKey,
   state,
+  failed,
+  limited,
   refresh,
   replace,
+  editSource,
   inline,
   kind,
 }: LinkProps) {
@@ -242,9 +290,16 @@ export function ReferenceLink({
   const status =
     state === "unknown"
       ? isTauri()
-        ? "尚未核实"
+        ? failed
+          ? "检查失败"
+          : "尚未检查"
         : "桌面端可检查"
       : descriptions[state];
+  const remedy = replace
+    ? "重新关联资料"
+    : editSource
+      ? "编辑提示词中的路径"
+      : "此处只读，请在原输入框修正路径，或右键复制路径";
   const action = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const pathEpoch = useRef(0);
@@ -253,19 +308,24 @@ export function ReferenceLink({
     () => () => {
       pathEpoch.current++;
     },
-    [path, kind, context],
+    [path, kind, context, sourceKey],
   );
+  // 路径复制、系统定位与重新关联使用同一个入口身份。迟到的失败也不能替新字段触发重查。
+  const current = (request: number) =>
+    request === pathEpoch.current &&
+    !!trigger.current?.isConnected &&
+    !trigger.current.closest("[hidden]");
   const copyPath = async () => {
+    if (action.current) return;
+    action.current = true;
     const request = pathEpoch.current;
-    const valid = () =>
-      request === pathEpoch.current &&
-      !!trigger.current?.isConnected &&
-      !trigger.current.closest("[hidden]");
     try {
-      await writeClipboardText(path, valid);
-      if (valid()) toast.success("已复制路径");
+      await writeClipboardText(path, () => current(request));
+      if (current(request)) toast.success("已复制路径");
     } catch {
-      if (valid()) toast.error("复制失败，请检查剪贴板权限");
+      if (current(request)) toast.error("复制失败，请检查剪贴板权限");
+    } finally {
+      action.current = false;
     }
   };
   const replaceNow = useRef(replace);
@@ -275,7 +335,14 @@ export function ReferenceLink({
       replaceNow.current = undefined;
     };
   }, [replace]);
-  const name = path.split(/[\\/]/).at(-1) || path;
+  const name = fileName(path);
+  const duplicate = !!rowLabel && rowLabel !== name;
+  const hint =
+    missing && replace
+      ? "重新关联资料"
+      : missing || state === "locationOnly" || state === "unknown"
+        ? status
+        : "";
   const Icon = missing
     ? TriangleAlert
     : state === "folder"
@@ -290,11 +357,14 @@ export function ReferenceLink({
     }
     if (action.current) return;
     action.current = true;
+    const request = pathEpoch.current;
     try {
       await invoke("open_reference", { path, direct });
     } catch (err) {
-      toast.error(message(err));
-      refresh();
+      if (current(request)) {
+        toast.error(message(err));
+        refresh();
+      }
     } finally {
       action.current = false;
     }
@@ -305,17 +375,15 @@ export function ReferenceLink({
     const request = pathEpoch.current;
     try {
       const [selection] = await chooseMaterials(false, kind);
-      if (
-        selection &&
-        request === pathEpoch.current &&
-        !trigger.current?.closest("[hidden]")
-      ) {
+      if (selection && current(request) && replaceNow.current) {
         if (kind && selection.kind !== kind)
           return toast.error(kind === "folder" ? "请选择文件夹" : "请选择文件");
-        replaceNow.current?.(selection.path);
+        // 在同一位置还原了文件时，原文无需改写。已有的窗口回焦检查和此处重查会合并。
+        if (selection.path === path) refresh();
+        else replaceNow.current(selection.path);
       }
     } catch (err) {
-      if (request === pathEpoch.current) toast.error(message(err));
+      if (current(request)) toast.error(message(err));
     } finally {
       action.current = false;
     }
@@ -324,21 +392,35 @@ export function ReferenceLink({
     <Menu.Root>
       <HoverTip
         content={
+          (duplicate ? path + " · " : "") +
           status +
           " · " +
-          (missing ? "右键查看更多操作" : "点击定位，右键更多操作")
+          (missing ? remedy + "，右键更多操作" : "点击定位，右键更多操作")
         }
       >
         <Menu.Trigger asChild>
           <button
             ref={trigger}
+            aria-label={
+              duplicate
+                ? [rowLabel, hint].filter(Boolean).join(" · ")
+                : undefined
+            }
+            aria-haspopup="menu"
+            aria-keyshortcuts="Shift+F10 ContextMenu"
+            onKeyDown={openContextMenu}
             type="button"
             className={
               "file-link " +
               (inline ? "inline-reference " : "") +
               (missing ? "danger" : "")
             }
-            onClick={() => open(false)}
+            onClick={() => {
+              if (!missing) void open(false);
+              else if (replace) void reconnect();
+              else if (editSource) editSource();
+              else toast.info(remedy);
+            }}
           >
             {!inline && <Icon />}
             {inline ? (
@@ -346,16 +428,19 @@ export function ReferenceLink({
             ) : (
               <>
                 <span className="truncate">{name}</span>
-                {(missing ||
-                  state === "locationOnly" ||
-                  state === "unknown") && <small>{status}</small>}
+                {hint && <small>{hint}</small>}
               </>
             )}
           </button>
         </Menu.Trigger>
       </HoverTip>
       <Menu.Portal>
-        <Menu.Content className="menu file-menu" collisionPadding={8}>
+        <Menu.Content
+          className="menu file-menu"
+          collisionPadding={8}
+          onEscapeKeyDown={guardLayerEscape}
+          onKeyDownCapture={guardMenuAction}
+        >
           <Menu.Label className="muted text-caption p-2 break-all path-label">
             {path}
             <br />
@@ -378,10 +463,16 @@ export function ReferenceLink({
             <Copy />
             复制路径
           </Menu.Item>
-          <Menu.Item disabled={!isTauri()} onSelect={refresh}>
+          <Menu.Item disabled={!isTauri() || limited} onSelect={refresh}>
             <RefreshCw />
             重新检查
           </Menu.Item>
+          {editSource && (
+            <Menu.Item onSelect={editSource}>
+              <Pencil />
+              编辑提示词中的路径
+            </Menu.Item>
+          )}
           {replace && (
             <>
               <Menu.Item disabled={!isTauri()} onSelect={reconnect}>
@@ -410,10 +501,44 @@ export function ReferenceList({
   text: string;
   change: (value: string) => void;
 }) {
-  const { paths, states, refresh } = useReferences(text);
+  const { paths, states, refresh, error, pending, limited } =
+    useReferences(text);
+  const list = useRef<HTMLDivElement>(null);
+  const focusAfterChange = useListFocus();
   if (!paths.length) return null;
+  const rows = paths.map((path) => ({ path, name: fileName(path) }));
+  const label = rowLabels(rows);
+  const replace = (path: string, value: string) => {
+    const next = replaceReference(text, path, value);
+    if (next === text) return;
+    const active = document.activeElement;
+    // 菜单收起、系统选择器返回和失效项直接重连可能先后移除原触发点。
+    // 回到对应输入时以列表前的编辑控件为准，不能跨到另一个说明栏。用户已切走则保持新焦点。
+    if (
+      active === document.body ||
+      list.current?.contains(active) ||
+      active?.closest(".file-menu")
+    ) {
+      const field = list.current?.previousElementSibling;
+      focusAfterChange(() => {
+        // 重连可与既存路径重合。按更新后的完整路径找回去重项，不能沿用旧序号或文件名。
+        const position = value ? pathsIn(next).indexOf(value) : -1;
+        const target = list.current?.querySelectorAll<HTMLButtonElement>(
+          ".file-chips button.file-link",
+        )[position];
+        return (
+          target ??
+          (field instanceof HTMLInputElement ||
+          field instanceof HTMLTextAreaElement
+            ? field
+            : null)
+        );
+      });
+    }
+    change(next);
+  };
   return (
-    <div className="file-list">
+    <div ref={list} className="file-list">
       <div className="flex items-center gap-1">
         <strong>本地引用 · {paths.length}</strong>
         <HelpTip title="文件引用怎么用">
@@ -423,23 +548,32 @@ export function ReferenceList({
         <IconButton
           className="icon ml-auto"
           title="检查文件状态"
-          disabled={!isTauri()}
-          disabledHint="请在桌面端检查本地文件"
+          aria-busy={pending}
+          disabled={!isTauri() || limited}
+          disabledHint={limited ? error : "请在桌面端检查本地文件"}
           onClick={refresh}
         >
-          <RefreshCw />
+          <RefreshCw className={pending ? "animate-spin" : undefined} />
         </IconButton>
       </div>
+      {error && (
+        <p className="danger text-caption break-words" role="status">
+          {error}
+        </p>
+      )}
       <div className="scroll file-chips">
-        {paths.map((path) => (
+        {rows.map((row) => (
           <ReferenceLink
-            key={path}
+            key={row.path}
+            rowLabel={label(row)}
             context={text}
             kind={kind}
-            path={path}
-            state={states.get(path) ?? "unknown"}
+            path={row.path}
+            state={states.get(row.path) ?? "unknown"}
+            failed={!!error}
+            limited={limited}
             refresh={refresh}
-            replace={(value) => change(replaceReference(text, path, value))}
+            replace={(value) => replace(row.path, value)}
           />
         ))}
       </div>

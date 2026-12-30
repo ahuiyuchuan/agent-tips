@@ -19,6 +19,25 @@ export interface BackupEntry {
   protected: boolean;
 }
 
+/**
+ * 与桌面端 label 采用相同的 Windows 名称规则。长度按 UTF-16 码元计算，
+ * 含扩展名的保留设备名也无效。重复名称仍须由原生层在写入前对最新目录复核。
+ * @param name 已去掉首尾空白的名称，不能作为路径使用。
+ * @returns 可提交时为空字符串，否则给出与输入相关的修复提示。
+ */
+export function backupNameProblem(name: string): string {
+  if (!name) return "请填写备份名称。";
+  const stem = name.split(".")[0].trimEnd();
+  if (
+    name.length > 80 ||
+    name.endsWith(".") ||
+    /[\p{Cc}\\/:*?"<>|]/u.test(name) ||
+    /^(?:CON|AUX|PRN|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])$/i.test(stem)
+  )
+    return "名称最多 80 个字符，不能使用非法字符、末尾句点或 Windows 保留名称。";
+  return "";
+}
+
 /** 选项数值与 IPC 一致，周期单位为小时，存储上限单位为 MiB。 */
 export const intervals = [6, 12, 24, 48, 168];
 export const counts = [3, 5, 10, 15, 20, 30, 50];

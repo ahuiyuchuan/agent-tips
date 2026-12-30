@@ -2,7 +2,14 @@
  * 渲染异常时保留独立的本机恢复入口。无需查询工作台状态，也不把原始异常交给反馈网站。
  * @author ahui
  */
-import { Component, useState, type ReactNode } from "react";
+import { openProjectLink } from "../lib/projectLinks";
+import {
+  Component,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   ExternalLink,
@@ -17,6 +24,14 @@ import { revealWindow } from "../lib/interfacePrefs";
 import { WindowBar } from "./WindowBar";
 
 type Kind = "library" | "render";
+const failures = {
+  data: "无法打开数据目录，请检查本机目录权限后重试。",
+  backups: "无法打开备份目录，请检查备份位置和访问权限后重试。",
+  link: "无法打开网页，请检查默认浏览器设置后重试。",
+  copy: "复制失败，请检查剪贴板权限或占用情况后重试。",
+  reload: "重新加载失败，请保留原数据，检查应用和目录权限后重试。",
+};
+type Action = keyof typeof failures;
 /** 只生成允许公开的固定字段，异常消息、堆栈和系统路径不会进入剪贴板。 */
 export function diagnostic(kind: Kind) {
   return [
@@ -35,17 +50,53 @@ export function RecoveryScreen({
 }: {
   kind: Kind;
   error?: unknown;
-  retry: () => void;
+  retry: () => void | Promise<unknown>;
 }) {
   const [message, setMessage] = useState("");
   const desktop = isTauri();
   const render = kind === "render";
-  const action = async (fn: () => Promise<unknown>, success = "") => {
+  // 目录、复制与外链可分别操作。同步占用防止连击，序号只决定谁能改写反馈，不假设原生派发可撤销。
+  const running = useRef(new Set<Action>());
+  const [busy, setBusy] = useState<ReadonlySet<Action>>(new Set());
+  const sequence = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      sequence.current++;
+      running.current.clear();
+    },
+    [],
+  );
+  const state = (key: Action) => ({
+    "aria-busy": busy.has(key),
+    disabled: busy.has(key),
+  });
+  const action = async (key: Action) => {
+    if (running.current.has(key)) return;
+    running.current.add(key);
+    setBusy(new Set(running.current));
+    const request = ++sequence.current;
+    const current = () => request === sequence.current;
     try {
-      await fn();
-      setMessage(success);
+      if (key === "reload") await retry();
+      else if (key === "copy")
+        await writeClipboardText(diagnostic(kind), current);
+      else if (key === "link") {
+        if (
+          !(await openProjectLink(
+            { target: render ? "issues" : "latest" },
+            "inline",
+          ))
+        ) {
+          if (current()) setMessage(failures.link);
+          return;
+        }
+      } else await invoke("backup_open", { target: key });
+      if (current())
+        setMessage(key === "copy" ? "已复制版本、运行环境和错误类别" : "");
     } catch {
-      setMessage("操作失败，请检查目录权限或系统设置后重试。");
+      if (current()) setMessage(failures[key]);
+    } finally {
+      if (running.current.delete(key)) setBusy(new Set(running.current));
     }
   };
   const detail =
@@ -74,9 +125,8 @@ export function RecoveryScreen({
                   <button
                     key={target}
                     className="btn"
-                    onClick={() =>
-                      void action(() => invoke("backup_open", { target }))
-                    }
+                    {...state(target)}
+                    onClick={() => void action(target)}
                   >
                     <FolderOpen />
                     {target === "data" ? "打开数据目录" : "查看本机备份"}
@@ -84,13 +134,8 @@ export function RecoveryScreen({
                 ))}
                 <button
                   className="btn"
-                  onClick={() =>
-                    void action(() =>
-                      invoke("open_link", {
-                        target: render ? "issues" : "latest",
-                      }),
-                    )
-                  }
+                  {...state("link")}
+                  onClick={() => void action("link")}
                 >
                   {render ? "问题反馈" : "下载兼容版本"}
                   <ExternalLink />
@@ -101,18 +146,20 @@ export function RecoveryScreen({
           <div className="buttons flex-wrap">
             <button
               className="btn"
-              onClick={() =>
-                void action(
-                  () => writeClipboardText(diagnostic(kind)),
-                  "已复制版本、运行环境和错误类别",
-                )
-              }
+              {...state("copy")}
+              onClick={() => void action("copy")}
             >
               <Copy />
               复制错误信息
             </button>
-            <button className="btn primary" onClick={retry}>
-              <RefreshCw />
+            <button
+              className="btn primary"
+              {...state("reload")}
+              onClick={() => void action("reload")}
+            >
+              <RefreshCw
+                className={busy.has("reload") ? "animate-spin" : undefined}
+              />
               重新加载
             </button>
           </div>

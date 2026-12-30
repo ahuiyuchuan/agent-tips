@@ -2,9 +2,11 @@
  * 单条场景预览只接收当前记录，不读取工作台变量或面板的批量说明。
  * @author ahui
  */
+import { TicketReview } from "./TicketList";
 import { NoteField } from "../References";
 import { useUnsaved } from "../../hooks/useUnsaved";
 import { useState } from "react";
+import { useCopyGuard } from "../../hooks/useCopyGuard";
 import { Copy } from "lucide-react";
 import { Modal } from "../ui";
 import { HoverTip } from "../ui/HoverTip";
@@ -14,6 +16,7 @@ import { Select } from "../ui/select";
 import { linkKey, type Library } from "../../lib/prompts";
 import {
   reconcile,
+  removedTicket,
   mergeTickets,
   names,
   renderBatch,
@@ -31,6 +34,13 @@ export type TicketCopy = (
   items: Ticket[],
   done?: () => void,
   passive?: boolean,
+  /** 回执只对应本次填写，后改内容保留在原窗口。 */
+  matches?: () => boolean,
+  /** 按生成区间限定实际检查范围，不从工单标题或在线正文推断本机路径。 */
+  source?: {
+    segments: ReturnType<typeof renderBatch>["segments"];
+    fieldPrefix?: string;
+  },
 ) => void;
 export type Apply = (
   batch: Batch,
@@ -45,9 +55,10 @@ export type Apply = (
 export function TicketPrompt({
   data,
   zen: z,
-  ticket: t,
+  ticket,
   close,
   copy,
+  copyFeedback,
   apply,
   associate,
   busy,
@@ -60,18 +71,21 @@ export function TicketPrompt({
   close: () => void;
   copy: TicketCopy;
   apply: Apply;
-  associate: (items: Ticket[], done?: () => void) => void;
+  associate: (items: Ticket[], done?: () => void, omitted?: string[]) => void;
   busy: boolean;
+  copyFeedback?: React.ReactNode;
 }) {
   const [manual, setManual] = useState("");
   const [discard, setDiscard] = useState(false);
   const [invalidField, setInvalidField] = useState<string>();
   const [values, setValues] = useState<Record<string, string>>({});
+  // 独立窗口内的确认只更新这一条的场景依据，不提前修改面板或工作台的确认状态和备注。
+  const [t, acceptTicket] = useState(ticket);
   const current = z.data ? reconcile([t], z.data)[0] : undefined;
-  const [initialNote] = useState(
-    z.selected.find((i) => i.link === t.link)?.note ?? "",
-  );
+  // 调用方已按会话和工单完整身份核实当前行。独立窗口只承接打开时的这一份说明。
+  const [initialNote] = useState(t.note ?? "");
   const [note, setNote] = useState(initialNote);
+  const copyGuard = useCopyGuard([values, note, manual, t]);
   const { options, option, match, uncertain } = resolveScenario(
     data,
     t.kind,
@@ -87,9 +101,16 @@ export function TicketPrompt({
   const result = renderBatch(prompts, values, batch, data.prompts, "all");
   const passive = isPassivePreview(result.segments, prompts);
   const stale =
-    !current || !!current.warning || z.expired || z.busy || !!z.error;
-  const blocked =
-    busy || stale || !option || !!result.errors.length || result.conflict;
+    !current ||
+    z.restricted ||
+    !!current.warning ||
+    z.expired ||
+    z.busy ||
+    !!z.error;
+  // 套用仍需通过原来的场景检查。复制可引导用户回到出错字段，不能据此放行实际写入。
+  const blocked = busy || stale || !option || result.conflict;
+  const copyDisabled =
+    blocked || (!!result.errors.length && !result.editableIssue);
   useUnsaved(
     Object.values(values).some(Boolean) || note !== initialNote,
     "工单说明",
@@ -100,23 +121,75 @@ export function TicketPrompt({
       setDiscard(true);
     else close();
   };
-  const text = names[t.kind] + " #" + t.id;
+  // 单项说明没有复制语义。完整场景从标题或表单触发快捷键，也要核对当前工单和遗漏字段。
+  const copyCurrent = () => {
+    if (copyDisabled || !option || discard || action === "note") return;
+    if (result.errors.length || result.missing.length) {
+      setInvalidField(result.editableIssue);
+      if (result.editableIssue)
+        document.getElementById("single-" + result.editableIssue)?.focus();
+      return;
+    }
+    copy(option.name, result.text, batch.items, close, passive, copyGuard(), {
+      segments: result.segments,
+      fieldPrefix: "single-",
+    });
+  };
+  // 保留用户本次填写，权限恢复前不展示工单、来源推荐及生成的标题或链接。
+  const masked = z.restricted || removedTicket(current);
+  // 仅关联无需通过模板校验，复制与套用另行核对场景。真实失效原因优先于普通操作提示。
+  const unavailable = busy
+    ? "正在处理上一项操作"
+    : z.busy
+      ? "正在核实工单，请稍候"
+      : stale
+        ? z.error ||
+          (masked ? "请重新核实工单" : current?.warning || "列表不可用")
+        : "";
+  const sceneReason =
+    unavailable ||
+    (!option
+      ? "请先选择适用场景"
+      : (result.errors[0] ??
+        (result.conflict ? "组合同时包含分析和修改要求，请更换场景" : "")));
+  const text = masked ? "工单" : names[t.kind] + " #" + t.id;
   return (
     <Modal
       title={text + (action === "note" ? " · 单项说明" : " · 使用场景")}
       close={cancel}
+      locked={busy}
+      onCopyShortcut={action === "note" ? undefined : copyCurrent}
       wide
     >
       <div className="scroll shortcut-content">
-        <strong className="block break-words">{t.title}</strong>
-        <p className="text-caption muted mt-1">
-          {[t.project, t.product, t.execution].filter(Boolean).join(" / ") ||
-            "归属未提供"}{" "}
-          ·{" "}
-          {match.choices.length
-            ? "建议核实 " + match.choices.map((r) => r.name).join(" / ")
-            : "未匹配项目，请核实使用场景"}
-        </p>
+        {masked ? (
+          <p className="danger">工单内容已隐藏，填写仍保留。</p>
+        ) : (
+          <>
+            <strong className="block break-words">{t.title}</strong>
+            <p className="text-caption muted mt-1">
+              {[t.project, t.product, t.execution]
+                .filter(Boolean)
+                .join(" / ") || "归属未提供"}{" "}
+              ·{" "}
+              {match.choices.length
+                ? "建议核实 " + match.choices.map((r) => r.name).join(" / ")
+                : "未匹配项目，请核实使用场景"}
+            </p>
+          </>
+        )}
+        {current && !z.restricted && !z.error && (
+          <TicketReview
+            items={[current]}
+            disabled={busy || z.busy || z.expired}
+            more={() => void z.load("more")}
+            accept={([latest]) => {
+              // 认可当前工单的归属和标题不等于改用新推荐。保留可见场景，用户仍可主动切换。
+              if (option) setManual(option.key);
+              acceptTicket(latest);
+            }}
+          />
+        )}
         {action !== "note" && (
           <>
             <Select
@@ -125,7 +198,10 @@ export function TicketPrompt({
               value={option?.key ?? ""}
               options={options.map((o) => [o.key, o.name])}
               placeholder="请手动选择使用场景"
-              onChange={setManual}
+              onChange={(key) => {
+                setInvalidField(undefined);
+                setManual(key);
+              }}
             />
             {(ids.length > 1 || uncertain) && (
               <p className="muted text-caption mt-1">
@@ -154,34 +230,38 @@ export function TicketPrompt({
           value={note}
           change={setNote}
         />
-        {action !== "note" && option && (
+        {!masked && action !== "note" && option && (
           <div className="shortcut-preview">
             <Preview
               text={result.text}
               segments={result.segments}
               passive={passive}
+              blockHint={sceneReason}
+              copyBlock={({ name, text, segments }) => {
+                // 单段未覆盖全部填写，不关闭预览，也不解除放弃输入保护。
+                copy(name, text, batch.items, undefined, passive, copyGuard(), {
+                  segments,
+                  fieldPrefix: "single-",
+                });
+              }}
             />
           </div>
         )}
       </div>
+      {copyFeedback}
       <div className="buttons mt-3">
         <span role="status" className="mr-auto text-caption muted">
-          {stale
-            ? z.busy
-              ? "正在核实工单…"
-              : z.error ||
-                (z.expired
-                  ? "正在自动核实工单…"
-                  : current?.warning
-                    ? "工单发生变化，请返回核实"
-                    : "列表不可用")
+          {stale && (!z.busy || masked)
+            ? z.error ||
+              (masked ? "请重新核实工单" : current?.warning || "列表不可用")
             : action === "note"
               ? "保存后加入面板已选"
               : result.conflict
                 ? "组合存在分析与修改冲突，请更换"
-                : result.missing.length
-                  ? "请填写" + result.missing.join("、")
-                  : (result.errors[0] ?? "只使用这一条工单")}
+                : (result.errors[0] ??
+                  (result.missing.length
+                    ? "请填写" + result.missing.join("、")
+                    : "只使用这一条工单"))}
         </span>
         {z.error && (
           <button
@@ -211,31 +291,32 @@ export function TicketPrompt({
           <>
             <HoverTip
               content={
-                stale
-                  ? "请先核实工单变化"
-                  : "保留工作台输入，将工单和单项说明追加到预览末尾"
+                unavailable || "保留工作台输入，将工单和单项说明追加到预览末尾"
               }
             >
               <button
                 className="btn"
                 disabled={busy || stale}
-                onClick={() => associate(batch.items, close)}
+                onClick={() =>
+                  associate(
+                    batch.items,
+                    close,
+                    Object.keys(values).filter((key) => values[key].trim()),
+                  )
+                }
               >
                 仅关联工单
               </button>
             </HoverTip>
             <HoverTip
               content={
-                stale
-                  ? "请先核实工单变化"
-                  : !option
-                    ? "请先选择适用场景"
-                    : "将场景、工单和填写内容带入工作台，核实变量后再复制"
+                sceneReason ||
+                "将场景、工单和填写内容带入工作台，核实变量后再复制"
               }
             >
               <button
                 className="btn"
-                disabled={blocked}
+                disabled={blocked || !!result.errors.length}
                 onClick={() => {
                   apply(
                     batch,
@@ -256,28 +337,16 @@ export function TicketPrompt({
             </HoverTip>
             <HoverTip
               content={
-                stale
-                  ? "请先核实工单变化"
-                  : !option
-                    ? "请先选择适用场景"
-                    : result.missing.length
-                      ? "请先填写必填内容"
-                      : "直接复制这一条的预览，保留工作台内容"
+                sceneReason ||
+                (result.missing.length
+                  ? "请先填写必填内容"
+                  : "直接复制这一条的预览，保留工作台内容")
               }
             >
               <button
-                disabled={blocked}
+                disabled={copyDisabled}
                 className="btn primary"
-                onClick={() => {
-                  if (result.missing.length) {
-                    setInvalidField(result.missing[0]);
-                    document
-                      .getElementById("single-" + result.missing[0])
-                      ?.focus();
-                    return;
-                  }
-                  copy(option!.name, result.text, batch.items, close, passive);
-                }}
+                onClick={copyCurrent}
               >
                 <Copy />
                 复制本条
@@ -287,7 +356,11 @@ export function TicketPrompt({
         )}
       </div>
       {discard && (
-        <Modal title="放弃本条填写内容？" close={() => setDiscard(false)}>
+        <Modal
+          confirmation="danger"
+          title="放弃本条填写内容？"
+          close={() => setDiscard(false)}
+        >
           <div className="buttons">
             <button
               data-initial-focus

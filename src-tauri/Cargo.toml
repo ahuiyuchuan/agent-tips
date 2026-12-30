@@ -1,6 +1,6 @@
 [package]
 name = "agent-tips"
-version = "1.1.0"
+version = "1.2.0"
 authors = ["ahui"]
 license = "GPL-3.0-or-later"
 edition = "2021"

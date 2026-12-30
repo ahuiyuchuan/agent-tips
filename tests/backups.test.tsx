@@ -21,6 +21,7 @@ import {
 } from "@testing-library/react";
 import { StrictMode, useState, type ReactNode } from "react";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { pendingEditors } from "../src/hooks/useUnsaved";
 import { defaults } from "../src/data/defaults";
 import type { ResetSession } from "../src/lib/reset";
 import {
@@ -39,6 +40,7 @@ import {
 import {
   BackupListSection,
   BackupStorageSection,
+  useBackupListState,
 } from "../src/components/settings/BackupSections";
 
 const { invoke, warning } = vi.hoisted(() => ({
@@ -99,13 +101,26 @@ function Provider({ children }: { children: ReactNode }) {
     </StrictMode>
   );
 }
-function View({ dirty = false }: { dirty?: boolean }) {
+function View({
+  dirty = false,
+  panelNotes,
+}: {
+  dirty?: boolean;
+  panelNotes?: string;
+}) {
   const [busy, setBusy] = useState(false);
   const manager = useBackupManager({ ...context, setBusy });
+  const listState = useBackupListState();
   return (
     <>
       <BackupStorageSection manager={manager} />
-      <BackupListSection manager={manager} busy={busy} dirty={dirty} />
+      <BackupListSection
+        state={listState}
+        manager={manager}
+        busy={busy}
+        dirty={dirty}
+        panelNotes={panelNotes}
+      />
     </>
   );
 }
@@ -304,8 +319,10 @@ it("删除前聚焦取消，操作失败保留真实对象并支持重试", asyn
   render(<View />, { wrapper: Provider });
   await screen.findByText(entry.name);
   async function open() {
-    fireEvent.keyDown(button("项目交付前的更多操作"), { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "删除备份" }));
+    // 与行内改名同列，删除仍需原有风险确认，不能在点击图标时直接删除。
+    const trigger = button("删除备份 · 项目交付前");
+    trigger.focus();
+    fireEvent.click(trigger);
   }
   await open();
   expect(document.activeElement).toBe(button("取消"));
@@ -315,8 +332,10 @@ it("删除前聚焦取消，操作失败保留真实对象并支持重试", asyn
   expect(invoke).not.toHaveBeenCalledWith("backup_delete", expect.anything());
   await open();
   invoke.mockRejectedValueOnce("文件占用");
+  button("取消").blur();
   fireEvent.click(button("确认删除"));
   expect((await screen.findByRole("alert")).textContent).toContain("文件占用");
+  expect(document.activeElement).toBe(button("取消"));
   expect(invoke).toHaveBeenCalledWith("backup_delete", { id: entry.id });
   invoke.mockImplementation(async (cmd: string) =>
     cmd === "backup_list" ? [] : undefined,
@@ -329,18 +348,17 @@ it("删除前聚焦取消，操作失败保留真实对象并支持重试", asyn
 it("重命名拒绝空名称，输入法选字和长按 Enter 不提交，成功只传 ID 与新名称", async () => {
   render(<View />, { wrapper: Provider });
   await screen.findByText(entry.name);
-  fireEvent.keyDown(button("项目交付前的更多操作"), { key: "Enter" });
-  fireEvent.click(await screen.findByRole("menuitem", { name: "修改名称" }));
-  const field = screen.getByRole("textbox", { name: "备份名称" });
+  const field = await openName(entry.name);
   fireEvent.change(field, { target: { value: " " } });
-  fireEvent.click(button("保存名称"));
+  expect(button("保存名称").hasAttribute("disabled")).toBe(true);
+  fireEvent.keyDown(field, { key: "Enter" });
   expect((await screen.findByRole("alert")).textContent).toContain("请填写");
   fireEvent.change(field, { target: { value: " 交付完成 " } });
   fireEvent.keyDown(field, { key: "Enter", isComposing: true });
   fireEvent.keyDown(field, { key: "Enter", repeat: true });
   expect(invoke).not.toHaveBeenCalledWith("backup_rename", expect.anything());
   fireEvent.keyDown(field, { key: "Enter" });
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(field.isConnected).toBe(false));
   expect(invoke).toHaveBeenCalledWith("backup_rename", {
     id: entry.id,
     name: "交付完成",
@@ -758,4 +776,331 @@ it("重启复查迟到时，不能清除新一轮清理警告", async () => {
   await act(async () => done(null));
   expect(result.current.cleanup).toBe("新的清理异常");
   expect(pendingCleanup()).toBe(true);
+});
+
+/** 通过实际的行内按钮打开，必须留在原条目中并能直接输入，不能再叠加一层弹窗。 */
+async function openName(title: string) {
+  const trigger = button("修改名称 · " + title);
+  const row = trigger.closest(".backup-item");
+  trigger.focus();
+  fireEvent.click(trigger);
+  const field = await screen.findByRole<HTMLInputElement>("textbox", {
+    name: "备份名称",
+  });
+  expect(row?.contains(field)).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(field);
+  return field;
+}
+
+it.each([
+  ["auto", false],
+  ["auto", true],
+  ["manual", true],
+] as const)(
+  "%s 副本保留状态 %s，原名及首尾空格不会写入别名",
+  async (kind, kept) => {
+    const one = {
+      ...entry,
+      kind,
+      protected: kept,
+      name: kept ? entry.name : entry.id,
+    };
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "backup_locations" ? paths : [one],
+    );
+    render(<View />, { wrapper: Provider });
+    const title = (await screen.findByText(kept ? entry.name : /^定期自动 · /))
+      .textContent!;
+    const field = await openName(title);
+    expect(
+      field.closest(".backup-item")?.textContent?.includes("不再自动清理"),
+    ).toBe(!kept);
+    expect(field.value).toBe(title);
+    expect(button("保存名称").hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.change(field, { target: { value: "  " + title + " " } });
+    fireEvent.click(button("保存名称"));
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyDown(field, { key: "Escape" });
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    expect(document.activeElement).toBe(button("修改名称 · " + title));
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "backup_rename"),
+    ).toHaveLength(0);
+  },
+);
+
+it("保留名、同名和非法名称定位输入，目录写入失败保留有效名称，只重试一次", async () => {
+  const other = { ...entry, id: "other", name: "交付 A" };
+  let writes = 0;
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "backup_locations") return paths;
+    if (cmd === "backup_list") return [entry, other];
+    if (cmd === "backup_rename" && ++writes === 1)
+      throw "无法保存名称，请检查目录权限";
+  });
+  render(<View />, { wrapper: Provider });
+  await screen.findByText(entry.name);
+  const field = await openName(entry.name);
+  for (const value of [
+    "CON .md",
+    "LPT²",
+    "交付 a",
+    "末尾.",
+    "目录/名称",
+    "x".repeat(79) + "😀",
+  ]) {
+    fireEvent.change(field, { target: { value } });
+    button("保存名称").focus();
+    fireEvent.click(button("保存名称"));
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(field);
+    expect(field.getAttribute("aria-describedby")?.split(" ")).toContain(
+      screen.getByRole("alert").id,
+    );
+  }
+  expect(writes).toBe(0);
+  fireEvent.change(field, { target: { value: "保留本次结果" } });
+  fireEvent.click(button("保存名称"));
+  await screen.findByText(/无法保存名称/);
+  expect(field.value).toBe("保留本次结果");
+  expect(field.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(field.isConnected).toBe(false));
+  expect(writes).toBe(2);
+});
+
+it.each([true, false])(
+  "刷新保留统计和空态或原列表，连续点击只请求一次（有数据 %s）",
+  async (hasRows) => {
+    const rows = hasRows ? [entry] : [];
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "backup_locations" ? paths : rows,
+    );
+    render(<View />, { wrapper: Provider });
+    const text = hasRows ? entry.name : "暂无本机备份";
+    const original = await screen.findByText(text);
+    const count = screen.getByText(hasRows ? "1 份 · 2.0 KiB" : /^0 份 · /);
+    let finish!: (v: BackupEntry[]) => void;
+    invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const refresh = button("刷新备份列表");
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    await waitFor(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+    expect(refresh.querySelector("svg.animate-spin")).toBeTruthy();
+    expect(original.isConnected && count.isConnected).toBe(true);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "backup_list"),
+    ).toHaveLength(2);
+    finish(rows);
+    await waitFor(() =>
+      expect(refresh.getAttribute("aria-busy")).toBe("false"),
+    );
+    expect(screen.getByText(text)).toBe(original);
+  },
+);
+
+it("备份已写入但刷新失败时保留旧行，停用过期操作，刷新不重放备份且不抢焦点", async () => {
+  render(<View />, { wrapper: Provider });
+  const first = await screen.findByText(entry.name);
+  fireEvent.click(button("立即备份"));
+  invoke
+    .mockResolvedValueOnce({ id: "created" })
+    .mockRejectedValueOnce("目录只读");
+  fireEvent.click(button("确认备份"));
+  const message = await screen.findByRole("alert");
+  expect(message.textContent).toMatch(/已创建.*目录只读.*刷新/);
+  expect(first.isConnected).toBe(true);
+  expect(button("恢复「项目交付前」").hasAttribute("disabled")).toBe(true);
+  expect(button("立即备份").hasAttribute("disabled")).toBe(true);
+  const trigger = button("打开数据目录");
+  trigger.focus();
+  invoke.mockResolvedValueOnce([
+    { ...entry, id: "created", name: "已保存" },
+    entry,
+  ]);
+  fireEvent.click(button("刷新备份列表"));
+  await screen.findByText("已保存");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "backup_create"),
+  ).toHaveLength(1);
+});
+
+it("打开目录或复制路径时按用途互斥，迟到的失败不能展开另一个路径", async () => {
+  render(<View />, { wrapper: Provider });
+  await screen.findByText(entry.name);
+  let fail!: (reason: string) => void;
+  invoke.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const open = button("打开数据目录");
+  fireEvent.click(open);
+  fireEvent.click(open);
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "backup_open"),
+  ).toHaveLength(1);
+  fail("无法打开数据目录");
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "无法打开数据目录",
+  );
+  let reject!: (reason: string) => void;
+  invoke.mockImplementationOnce(
+    () =>
+      new Promise((_, failCopy) => {
+        reject = failCopy;
+      }),
+  );
+  const copy = button("复制数据目录路径");
+  fireEvent.click(copy);
+  fireEvent.click(copy);
+  fireEvent.click(screen.getByText(paths.backups));
+  reject("剪贴板不可用");
+  await waitFor(() => expect(copy.hasAttribute("disabled")).toBe(false));
+  expect(screen.getByText(paths.backups).getAttribute("aria-expanded")).toBe(
+    "true",
+  );
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "write_clipboard_text"),
+  ).toHaveLength(1);
+});
+
+it("双库恢复遇到独立面板填写时先说明处理入口，未核实前不检查和写入文件", async () => {
+  render(<View panelNotes="单项说明、本批补充说明" />, { wrapper: Provider });
+  await screen.findByText(entry.name);
+  fireEvent.click(button("恢复「项目交付前」"));
+  expect(screen.getByRole("alert").textContent).toMatch(
+    /单项说明、本批补充说明.*管理已选/,
+  );
+  expect(
+    invoke.mock.calls.some(
+      ([cmd]) => cmd === "backup_inspect" || cmd === "backup_restore",
+    ),
+  ).toBe(false);
+});
+
+it("创建成功提示不会掩盖目录失败，失去焦点时只回到可以重试的刷新键", async () => {
+  render(<View />, { wrapper: Provider });
+  await screen.findByText(entry.name);
+  fireEvent.click(button("立即备份"));
+  invoke
+    .mockResolvedValueOnce({ id: "created" })
+    .mockRejectedValueOnce("目录暂时不可读");
+  fireEvent.click(button("确认备份"));
+  const issue = await screen.findByRole("alert");
+  const retry = button("刷新备份列表");
+  await waitFor(() => expect(document.activeElement).toBe(retry));
+  expect(retry.getAttribute("aria-describedby")).toContain(issue.id);
+  invoke.mockRejectedValueOnce("目录仍在占用");
+  fireEvent.click(retry);
+  await screen.findByText(/已创建.*目录仍在占用/);
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "backup_create"),
+  ).toHaveLength(1);
+});
+
+it("同名备份按真实目标改名，刷新移除当前项时保留输入但不能写到另一项", async () => {
+  const repeat = { ...entry, id: "another" };
+  invoke.mockImplementation(async (cmd: string) =>
+    cmd === "backup_locations" ? paths : [entry, repeat],
+  );
+  render(<View />, { wrapper: Provider });
+  await screen.findAllByText(entry.name);
+  const field = await openName(entry.name + " · 第 2 项");
+  expect(pendingEditors()).not.toContain("备份名称");
+  fireEvent.change(field, { target: { value: "保留在本次设置" } });
+  expect(pendingEditors()).toContain("备份名称");
+  fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(field, { key: "Escape", repeat: true });
+  expect(field.isConnected).toBe(true);
+  invoke.mockResolvedValueOnce([entry]);
+  fireEvent.click(button("刷新备份列表"));
+  await screen.findByText(/原备份已变化/);
+  const retained = screen.getByDisplayValue("保留在本次设置");
+  expect(button("保存名称").hasAttribute("disabled")).toBe(true);
+  fireEvent.keyDown(retained, { key: "Enter" });
+  expect(invoke.mock.calls.some(([cmd]) => cmd === "backup_rename")).toBe(
+    false,
+  );
+  fireEvent.keyDown(retained, { key: "Escape" });
+  expect(pendingEditors()).not.toContain("备份名称");
+});
+
+it("行内改名提交中不能再次保存、取消或跳到另一份改名，成功后只读列表", async () => {
+  const other = { ...entry, id: "other", name: "其他副本" };
+  let complete!: () => void,
+    writes = 0;
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "backup_locations") return paths;
+    if (cmd === "backup_list")
+      return [writes ? { ...entry, name: "改名完成" } : entry, other];
+    if (cmd === "backup_rename") {
+      writes++;
+      return new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+    }
+  });
+  render(<View />, { wrapper: Provider });
+  await screen.findByText(entry.name);
+  const field = await openName(entry.name);
+  fireEvent.change(field, { target: { value: "改名完成" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(field.disabled).toBe(true);
+  expect(button("取消改名").hasAttribute("disabled")).toBe(true);
+  expect(button("修改名称 · 其他副本").hasAttribute("disabled")).toBe(true);
+  expect(writes).toBe(1);
+  complete();
+  const next = await screen.findByText("改名完成");
+  expect(pendingEditors()).not.toContain("备份名称");
+  await waitFor(() => expect(document.activeElement).toBe(next));
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "backup_list"),
+  ).toHaveLength(2);
+});
+
+it("自动备份先于目录首读完成，只接受提交后新目录，迟到的旧列表不能抹掉新副本", async () => {
+  saveBackupPolicy({ ...defaultPolicy, enabledAt: Date.now() - 2 * day });
+  const next = { ...entry, id: "auto-new", name: "唤醒后新增副本" };
+  let finish!: (rows: BackupEntry[]) => void;
+  let reads = 0;
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "backup_locations") return paths;
+    if (cmd === "backup_list") {
+      reads++;
+      if (reads === 1)
+        return new Promise<BackupEntry[]>((resolve) => {
+          finish = resolve;
+        });
+      return [next, entry];
+    }
+    if (cmd === "backup_create") return { id: next.id, warning: null };
+  });
+  render(<View />, { wrapper: Provider });
+  await waitFor(() =>
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "backup_create"),
+    ).toHaveLength(1),
+  );
+  await waitFor(() => expect(reads).toBe(2));
+  await screen.findByText(next.name);
+  await act(async () => finish([entry]));
+  expect(screen.getByText(next.name)).toBeTruthy();
+  expect(screen.getByText(entry.name)).toBeTruthy();
+  expect(reads).toBe(2);
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "backup_create"),
+  ).toHaveLength(1);
 });

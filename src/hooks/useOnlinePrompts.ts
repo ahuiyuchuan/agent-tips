@@ -237,7 +237,13 @@ export function useOnlinePrompts(visible: boolean, resumed = false) {
           cache = { catalog, checkedAt: result.checkedAt };
         }
         publish();
-        if (force)
+        // 目录由真实响应更新。若操作时已离开或打开了上层表单，迟到的普通成功不应覆盖新任务。
+        // 错误和失权仍通过下方独立路径处理，不能因为用户离开而把失败当成成功。
+        if (
+          force &&
+          showing.current &&
+          !document.querySelector('[role="dialog"]')
+        )
           toast.success(
             cache.preview
               ? "正在查看预览目录"

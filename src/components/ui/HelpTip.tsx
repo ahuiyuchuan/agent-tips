@@ -5,6 +5,7 @@
 import * as Popover from "@radix-ui/react-popover";
 import { CircleHelp } from "lucide-react";
 import { useCallback, useLayoutEffect, useId, useRef, useState } from "react";
+import { guardLayerEscape } from "./menu-keys";
 import { useTipFocus } from "./tip-focus";
 
 /**
@@ -112,7 +113,10 @@ export function HelpTip({
           collisionPadding={8}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
-          onEscapeKeyDown={(e) => e.stopPropagation()}
+          onEscapeKeyDown={(event) => {
+            guardLayerEscape(event);
+            event.stopPropagation();
+          }}
           onPointerEnter={stop}
           onPointerLeave={leave}
         >

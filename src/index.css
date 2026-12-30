@@ -36,7 +36,9 @@
   --inverse-bg: #18181b;
   --inverse-fg: #fff;
   --danger: #b91c1c;
+  --danger-fill: #dc2626;
   --warning-text: #a64a00;
+  --warning-soft: #fef3c7;
   --source-extra-1: rgb(249 115 22 / 6%);
   --source-extra-2: rgb(14 165 233 / 6%);
   --source-extra-3: rgb(168 85 247 / 6%);
@@ -86,7 +88,9 @@
   --inverse-bg: #f4f4f5;
   --inverse-fg: #18181b;
   --danger: #fda4af;
+  --danger-fill: #f87171;
   --warning-text: #fcd34d;
+  --warning-soft: #33260a;
   --source-extra-1: rgb(251 146 60 / 8%);
   --source-extra-2: rgb(56 189 248 / 8%);
   --source-extra-3: rgb(192 132 252 / 8%);
@@ -97,9 +101,27 @@
   --source-primary: rgb(148 163 184 / 6%);
   --overlay: rgba(0, 0, 0, 0.55);
 }
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+/* 桌面滚动条始终使用相同槽宽；悬停只改变滑块的内边，不改变内容宽度。高对比度下保留系统绘制。 */
+@media (forced-colors: none) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: padding-box;
+    background-color: var(--border-strong);
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    border-width: 1px;
+    background-color: var(--text-3);
+  }
 }
 body {
   margin: 0;
@@ -112,14 +134,32 @@ button {
     color 0.14s,
     border-color 0.14s;
 }
-button:disabled {
+/* 需要留住键盘位置的操作用 aria-disabled，并由事件入口拦截。视觉与原生禁用一致。 */
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;
 }
 button:focus-visible,
 [role="menuitem"]:focus-visible {
-  outline: 2px solid var(--action-bg);
+  outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+/* 实心按钮不能把焦点画进同色背景。突出按钮外侧的环，滚动到边缘时为环预留空间。 */
+.btn {
+  scroll-margin: 4px;
+}
+.btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 1px var(--ring);
+}
+html:not([data-keyboard])
+  :is(button, [role="tab"], [role="menuitem"]):focus-visible {
+  outline: none;
+}
+html:not([data-keyboard]) .btn:focus-visible {
+  box-shadow: none;
 }
 input,
 textarea,
@@ -150,6 +190,12 @@ strong {
 }
 .danger {
   color: var(--danger);
+}
+/* 将读屏说明、禁用提示等绝对定位节点限制在各自的滚动区。
+   否则它们会按未滚动的长正文撑大外层弹窗，让标题和页脚也能被滚走。
+   保持低优先级，明确设置了 sticky 等定位的容器仍沿用自身布局。 */
+:where(.scroll) {
+  position: relative;
 }
 .scroll {
   min-height: 0;
@@ -236,7 +282,10 @@ aside > .side-heading {
 .nav:hover,
 .combo:hover,
 .icon:not(:disabled):hover,
-.btn:not(.primary, .inverse):not(:disabled):hover,
+.btn:not(.primary, .inverse, .danger):not(
+    :disabled,
+    [aria-disabled="true"]
+  ):hover,
 .option:hover,
 .menu [role="menuitem"][data-highlighted] {
   background: var(--bg-subtle);
@@ -258,11 +307,13 @@ aside > .side-heading {
   padding: 10px 4px 4px 10px;
   margin-top: 14px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
 }
 .side-bottom {
   padding: 10px 4px 0 0;
   font-size: var(--fs-body);
+  line-height: var(--lh-body);
 }
 .combo {
   border-radius: 6px;
@@ -275,14 +326,6 @@ aside > .side-heading {
 }
 .combo svg.lucide {
   width: 15px;
-}
-.combo .icon {
-  opacity: 0;
-}
-.combo:hover .icon,
-.combo:focus-within .icon,
-.combo .icon[aria-expanded="true"] {
-  opacity: 1;
 }
 header {
   border-bottom: 1px solid var(--border);
@@ -302,7 +345,7 @@ header {
 .btn {
   height: var(--control);
   border: 1px solid var(--border-strong);
-  padding: 0 13px;
+  padding: 0 14px;
   font-weight: 500;
 }
 .btn svg.lucide,
@@ -347,11 +390,12 @@ header {
 }
 .mini {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
   gap: 4px;
   height: 24px;
 }
-.mini:hover {
+.mini:not(:disabled, [aria-disabled="true"]):hover {
   color: var(--action-text);
 }
 /* 管理流程、阶段和分类共用整行间距。卡片本身不留底边距，拖拽手柄才能与卡片居中。 */
@@ -401,7 +445,6 @@ header {
 /* 任务类型与阶段独立于滚动的模板选区，长文复核时随时可换阶段。 */
 .workflow {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   width: 100%;
@@ -494,7 +537,7 @@ header {
 .required-mark {
   white-space: nowrap;
   color: var(--danger);
-  font-size: 14px;
+  font-size: var(--fs-strong);
   font-weight: 600;
   line-height: 18px;
 }
@@ -506,7 +549,7 @@ header {
   align-items: center;
   flex: none;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   font-weight: 400;
   line-height: 18px;
   white-space: nowrap;
@@ -663,6 +706,7 @@ textarea.field {
 .fragment-row + .fragment-row {
   border-top: 1px solid var(--border);
 }
+.pick-list .option.active,
 .fragment-row.active {
   background: var(--action-soft);
 }
@@ -675,6 +719,13 @@ textarea.field {
   gap: 8px;
   padding: 8px;
   background: transparent;
+}
+.pick-list .option > .text-caption,
+.fragment-row .option > .text-caption {
+  max-width: 40%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 .fragment-row .icon {
   width: var(--control-sm);
@@ -723,11 +774,30 @@ textarea.field {
 .preview-head {
   gap: 8px;
   min-height: 48px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   padding: 8px 12px 8px 16px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+/* 引用检查通过时移除空插槽及分隔线，状态切换不挤动正文。 */
+.preview-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.preview-status > div:empty {
+  display: none;
+}
+.preview-status > div:not(:empty) {
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  min-width: var(--control-sm);
+  max-width: 60%;
 }
 .preview-head > svg {
   color: var(--text-2);
@@ -753,12 +823,31 @@ textarea.field {
   overflow-wrap: anywhere;
   background: var(--source-background);
 }
+/* 复制按钮占标题行右侧，不向正文插入文字。长标题自然换行，保留原有选区与阅读偏移。 */
+.preview-source-block:has(> .preview-copy) {
+  position: relative;
+}
+.preview-source-block:has(> .preview-copy)::before {
+  padding-right: var(--control-sm);
+  /* 标题与正文间已有 4px 间距，两种密度下首行文字都应落在按钮命中区下方。 */
+  min-height: calc(var(--control-sm) - 8px);
+}
+/* 正文自带说明或工单标题时没有伪元素。为真实文字留出右侧空间，不能覆盖链接。 */
+.preview-source-block:not([data-source-label]):has(> .preview-copy) {
+  padding-right: calc(var(--control-sm) + 8px);
+}
+.preview-source-block > .preview-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  user-select: none;
+}
 .preview-source-block::before {
   content: attr(data-source-label);
   display: block;
   margin-bottom: 4px;
   white-space: normal;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 18px;
   font-weight: 600;
   color: var(--text-2);
@@ -844,6 +933,20 @@ textarea.field {
 .preview-text .inline-reference {
   user-select: text;
 }
+/* 仅在本机历史写入失败时显示。长原因可滚动，补记与关闭操作不能挤出短窗。 */
+.history-feedback {
+  min-width: 0;
+  flex: none;
+  padding-block: var(--panel-gap);
+}
+.history-feedback > span {
+  flex: 1;
+  max-height: 3lh;
+  overflow: auto;
+}
+.history-feedback > button {
+  flex: none;
+}
 .copy-foot {
   flex-shrink: 0;
   border-top: 1px solid var(--border);
@@ -851,14 +954,15 @@ textarea.field {
 }
 .copy {
   width: 100%;
+  /* 主工作流保留大号按钮的固定高度，文字与其余主操作一起响应密度。 */
   height: 36px;
-  font-size: 14px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   gap: 8px;
-  font-weight: 600;
 }
 kbd {
   font:
-    11px "Segoe UI",
+    var(--fs-badge)/16px "Segoe UI",
     sans-serif;
   background: rgba(0, 0, 0, 0.12);
   padding: 2px 6px;
@@ -916,6 +1020,8 @@ kbd {
 .filters.library-categories {
   max-width: 100%;
   max-height: 100px;
+  /* 单行按实际密度自然撑开，多行保持相同的组内上限；结果多少只影响下方滚动区。 */
+  flex: none;
   overflow-y: auto;
 }
 .library-categories button {
@@ -949,14 +1055,6 @@ kbd {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-sm);
 }
-.record > .icon {
-  opacity: 0;
-}
-.record:is(:hover, :focus-within) > .icon,
-.record > .icon.accent,
-.record > .icon[aria-expanded="true"] {
-  opacity: 1;
-}
 .empty {
   padding: 40px 12px;
   text-align: center;
@@ -977,17 +1075,122 @@ kbd {
   box-shadow: var(--shadow-lg);
   z-index: 11;
 }
+/* 四边约束和自动外边距让奇数高度的标题、细边框也在整像素上绘制。
+   标题和同层页脚不压缩，较长的正文优先在自己的滚动区阅读。 */
 .modal {
   position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 20px;
-  width: min(460px, 94vw);
-  max-height: 88vh;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  padding: 20px 24px;
+  width: min(512px, 94vw);
+  max-height: 90dvh;
   overflow-x: clip;
   overflow-y: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
+}
+/* 风险确认只保留一个退出操作。说明可滚动，两个确认动作始终在同一页脚。 */
+.modal[data-confirmation]:not(.wide) {
+  width: min(384px, 94vw);
+}
+.modal[data-confirmation] > .dialog-header {
+  padding-bottom: 0;
+}
+.modal[data-confirmation] > .dialog-header:has(+ :not(.buttons)) {
+  padding-bottom: 12px;
+}
+.modal[data-confirmation] > p:not(.scroll) {
+  overflow: auto;
+  min-height: 0;
+}
+.modal[data-confirmation] > :not(.buttons):has(+ .buttons:last-child) {
+  margin-bottom: 0;
+}
+.modal[data-confirmation] > .buttons:last-child {
+  padding-top: 8px;
+}
+.modal[data-confirmation] > .buttons .btn.danger {
+  background: var(--danger-fill);
+  border-color: transparent;
+  color: white;
+}
+.modal[data-confirmation] > .buttons .btn.danger:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.modal.compact {
+  width: min(448px, 94vw);
+}
+.dialog-header {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 12px;
+}
+.dialog-header [data-dialog-title] {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+}
+.dialog-header [data-dialog-title] svg.lucide {
+  width: 20px;
+  height: 20px;
+}
+.dialog-header p {
+  color: var(--text-2);
+}
+/* 编辑提示词与组合都只滚动字段区。外层表单不再二次裁切，向弹窗内边距借出
+   焦点环所需的 2px 描边和 2px 偏移，保持标题、输入和页脚原有的对齐位置。 */
+.modal > form {
+  margin: -4px;
+  padding: 4px;
+}
+/* 标题和保存区固定。两张列表先共同缩小，至少保留完整一行，再由整个正文承担短窗滚动。 */
+.prompt-order-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.prompt-order-fields > :not(.scroll) {
+  flex: none;
+}
+.prompt-order-fields > .order {
+  flex: 0 1 auto;
+  min-height: calc(var(--control-sm) + 14px);
+  overflow-y: auto;
+  margin-bottom: 0;
+}
+.prompt-order-fields > .prompt-choices {
+  flex: 1 1 auto;
+  min-height: calc(2 * (var(--lh-body) + 15px));
+}
+.prompt-order-fields > .scroll {
+  overscroll-behavior-y: auto;
+}
+.prompt-order-fields .option > small {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* display: contents 仍参与样式继承，字段容器和页脚沿用表单的同档间距。 */
+.modal > form > fieldset.contents {
+  gap: inherit;
+}
+.modal > form > fieldset.contents > .buttons:last-child {
+  flex: none;
+  gap: 8px;
+}
+.modal > .buttons:last-child {
+  flex: none;
+  margin-top: 0;
+  padding-top: 12px;
+  gap: 8px;
+}
+.modal > .buttons:last-child > .btn {
+  height: var(--control);
+  padding-inline: 14px;
 }
 .wide {
   width: min(760px, 94vw);
@@ -995,7 +1198,7 @@ kbd {
 .wide .preview-text {
   padding: 0 10px;
 }
-.editor {
+textarea.field.editor {
   height: 45vh;
   resize: none;
 }
@@ -1010,9 +1213,10 @@ kbd {
 }
 .menu [role="menuitem"] {
   cursor: pointer;
-  border-radius: 5px;
+  min-height: 32px;
+  border-radius: 6px;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 6px 10px;
   outline: 0;
 }
 /* 最小桌面窗口仍保留双栏，浏览器窄屏改为上下阅读。 */
@@ -1111,9 +1315,6 @@ kbd {
   .window-buttons {
     display: flex;
   }
-  h1 {
-    display: none;
-  }
   .workspace,
   .page {
     padding: 10px;
@@ -1125,30 +1326,33 @@ kbd {
     padding: 4px 7px;
   }
 }
-/* 桌面标题栏与侧栏遵循统一的 28px 导航和 52px 窗口操作区。 */
+/* 品牌和展开导航跟随密度，顶部窗口操作区独立占据 52px。 */
 .brand {
   height: 44px;
   padding: 0 0 0 6px;
-  font-size: 14px;
+  font-size: var(--fs-strong);
+  line-height: var(--lh-strong);
   letter-spacing: 0;
-  gap: 7px;
+  gap: 8px;
   flex-shrink: 0;
 }
 .brand img {
   pointer-events: none;
 }
 .combo .icon {
-  width: 21px;
+  flex: none;
+  width: var(--control-sm);
 }
 
 .combo .nav .truncate {
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
 }
 
 header {
   min-height: 52px;
   flex-wrap: wrap;
-  padding: 8px 14px 8px 24px;
+  padding: 7px 16px 7px 24px;
   gap: 12px;
   user-select: none;
 }
@@ -1158,29 +1362,34 @@ header .header-title > svg.lucide {
   stroke-width: 1.55;
 }
 h1 {
-  font-size: 18px;
-  font-weight: 650;
+  font-size: var(--fs-page);
+  line-height: var(--lh-page);
+  font-weight: 600;
   white-space: nowrap;
 }
 .window-buttons {
   flex: none;
   display: flex;
-  margin-left: 12px;
+  gap: 4px;
+}
+.modal-drag-strip {
+  position: absolute;
+  inset: 0 0 auto;
 }
 .window-buttons button {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   color: var(--text-2);
-  border-radius: 5px;
+  border-radius: var(--r-control);
 }
 .window-buttons button:hover {
   background: var(--bg-subtle);
 }
 .window-buttons button:last-child:hover {
-  background: #c42b1c;
-  color: white;
+  background: color-mix(in srgb, var(--danger-fill) 10%, transparent);
+  color: var(--danger);
 }
 .preview textarea {
   width: 100%;
@@ -1193,6 +1402,7 @@ h1 {
   height: auto;
 }
 .workflow .stage-list {
+  /* 流程选择器、帮助与管理入口保留原尺寸，只有阶段区占用剩余宽度并在内部换行。 */
   min-width: 0;
   max-height: 92px;
   overflow-y: auto;
@@ -1205,9 +1415,6 @@ h1 {
   header {
     gap: 7px;
     padding-left: 14px;
-  }
-  .window-buttons {
-    margin-left: 2px;
   }
 }
 @media (max-width: 980px) {
@@ -1224,6 +1431,14 @@ h1 {
   .btn {
     padding-inline: 8px;
   }
+}
+/* 与本地提示词共用列表面板。时间在摘要列内换行，右侧操作始终同排可见，公共操作从右侧对齐。 */
+.history-records .record {
+  flex-wrap: nowrap;
+}
+.history-records .record > button.text-left {
+  width: auto;
+  flex-basis: 0;
 }
 /* 展开与图标模式保留相同导航顺序，常用组合通过弹出菜单访问。 */
 /* 组合与追问独立滚动，长列表不会把另一组的标题和操作挤出桌面窗口。 */
@@ -1285,7 +1500,7 @@ h1 {
 }
 .rail .nav {
   flex-shrink: 0;
-  width: 48px;
+  width: var(--rail-item-width);
   height: 32px;
   position: relative;
   justify-content: center;
@@ -1356,10 +1571,14 @@ h1 {
   min-width: 0;
 }
 header .window-buttons {
-  margin-left: 0;
+  margin-left: auto;
 }
 header .header-title {
   flex: none;
+  gap: 10px;
+}
+header .header-title > svg.lucide {
+  pointer-events: none;
 }
 header .header-actions:empty {
   display: none;
@@ -1369,9 +1588,39 @@ main {
   container-type: inline-size;
 }
 @container (max-width: 735px) {
-  header:has(.draft-trigger) .header-actions {
+  header:has(.draft-trigger) .header-actions,
+  header:has(.zen-access) .header-actions:has(> :nth-child(2)) {
     order: 1;
     flex-basis: 100%;
+  }
+}
+/* 窄栏先收起次要操作的文字。图标保留原按钮、提示、读屏名和命中区域；窗口控制始终靠右。 */
+@container (max-width: 610px) {
+  .header-actions .header-icon {
+    width: var(--control);
+    padding-inline: 0;
+  }
+  .header-actions .header-icon span {
+    display: none;
+  }
+  header .header-title > svg.lucide {
+    display: none;
+  }
+  header .header-actions .draft-trigger {
+    max-width: 125px;
+  }
+}
+@container (max-width: 520px) {
+  .zen-access .zen-top svg.lucide {
+    display: none;
+  }
+  header .header-title {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  header .header-title h1 {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 @container (max-width: 1010px) {
@@ -1399,23 +1648,18 @@ main {
     flex: none;
   }
   .workflow {
-    flex-wrap: wrap;
-    gap: 6px 8px;
+    gap: 8px;
   }
   .workflow .stage-list,
   .filters {
     max-width: 100%;
     overflow-x: auto;
-    flex-shrink: 1;
   }
   .workspace .builder {
     max-height: none;
     overflow: visible;
   }
-  /* 单栏时片段区不再单独滚动，工具栏随内容自然离开，避免盖住下一块预览。 */
-  .workspace .fragment-toolbar {
-    position: static;
-  }
+  /* 单栏时仅片段范围内吸顶。到达预览后由片段容器的下边界带走工具栏。 */
   .workspace .fragment-picker {
     min-height: 0;
   }
@@ -1435,29 +1679,6 @@ main {
   }
 }
 @media (max-height: 619px) {
-  .modal {
-    max-height: calc(100dvh - 16px);
-    padding: 14px;
-  }
-  .modal > .buttons:last-child {
-    flex: none;
-  }
-  .modal .draft-list {
-    min-height: 66px;
-  }
-  .modal form {
-    overflow-y: auto;
-  }
-  .modal form > .buttons:last-child {
-    position: sticky;
-    bottom: 0;
-    background: var(--bg-app);
-    padding-block: 6px;
-    z-index: 1;
-  }
-  .modal .editor {
-    min-height: 88px;
-  }
   .workflow {
     padding-top: 6px;
   }
@@ -1482,10 +1703,21 @@ main {
     overflow-y: auto;
   }
 }
-/* 高缩放下可见正文区变短，通知移到预览操作上方。 */
+/* 短窗不允许多行阶段挤占编辑空间，继续使用同一个可键盘导航的分段组件。 */
 @media (max-height: 460px) {
-  :root {
-    --copy-notice-offset: 138px;
+  .workflow .stage-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .workflow .stage-list button {
+    white-space: nowrap;
+  }
+  .workflow [role="status"] {
+    min-width: 0;
+    max-height: calc(2 * var(--lh-body));
+    overflow: auto;
+    overflow-wrap: anywhere;
   }
 }
 @media (max-width: 730px), (max-height: 460px) {
@@ -1498,14 +1730,11 @@ main {
   .header-actions .draft-trigger {
     max-width: 125px;
   }
-  .header-title h1 {
-    font-size: 15px;
-  }
   .workflow .select-trigger {
     width: 90px;
   }
   .workflow .stage-list button {
-    padding-inline: 5px;
+    padding-inline: 7px;
   }
   .settings-content {
     padding: 12px;

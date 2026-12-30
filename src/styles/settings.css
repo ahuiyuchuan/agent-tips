@@ -5,16 +5,23 @@
 .settings .scroll.grow {
   scrollbar-gutter: stable;
 }
+/* 设置目录分组和版本说明使用不同的文字角色。侧栏本身已有两侧 8px、底部 10px。 */
 .settings-caption,
 .version {
-  font-size: 11px;
-  line-height: 16px;
   color: var(--text-3);
-  padding: 11px 8px 3px;
+  flex-shrink: 0;
+}
+.settings-caption {
+  font-size: var(--fs-badge);
+  line-height: 16px;
+  font-weight: 500;
+  padding: 12px 8px 4px;
 }
 .version {
   margin-top: auto;
-  padding-bottom: 5px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
+  padding: 0 8px 6px;
 }
 .new-dot {
   width: 6px;
@@ -39,9 +46,6 @@
   overflow: hidden;
   background: var(--bg-card);
 }
-.about-card > * {
-  padding: 16px 20px;
-}
 .settings-card > * {
   min-width: 0;
   padding: var(--panel-inset) 16px;
@@ -53,12 +57,13 @@
 }
 .setting-note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 18px;
 }
 .settings-card p.muted {
   margin: 2px 0 0;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
   line-height: 18px;
   overflow-wrap: anywhere;
 }
@@ -73,6 +78,25 @@
   align-items: center;
   overflow-wrap: anywhere;
 }
+/* 普通设置行单独控制标签与控件的间距。表单、组合按钮、备份列表仍按各自的内容排布。 */
+.settings
+  .settings-card:not(.about-card)
+  > .setting-row:not(.buttons, .links, .backup-item) {
+  column-gap: 16px;
+  padding: 12px 16px;
+  min-height: calc(28px + 24px);
+}
+.settings-card :is(.setting-row, .setting-stack) strong {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: 500;
+}
+.settings-card .setting-row > .grow {
+  min-width: 0;
+}
+.settings-card label[for^="pref-"] {
+  cursor: pointer;
+}
 .setting-stack {
   align-items: stretch;
   flex-direction: column;
@@ -81,20 +105,27 @@
 .setting-stack > .setting-row {
   padding: 0;
 }
-.setting-row img {
-  border-radius: 8px;
-  margin-right: 4px;
-}
-.about-identity {
-  align-items: center;
-}
-.setting-row.links {
-  gap: 8px;
+/* 关于卡片的产品名、版本和更新按钮共用一行，空间不足时整组换行。
+   保持与链接组相同的卡片留白，独立于通用偏好行的标签和控件间距。 */
+.about-card > .setting-row {
+  padding: 16px 20px;
   flex-wrap: wrap;
+  gap: 16px;
 }
-.setting-row.links .btn,
-.star-strip .btn,
-.settings-card .btn {
+.about-identity img {
+  flex: none;
+  padding: 4px;
+}
+.about-identity .text-caption {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.about-card .links {
+  gap: 8px;
+}
+/* 卡片按钮通常为紧凑档，产品首行的主操作沿用全局常规档。 */
+.settings-card:not(.about-card) .btn,
+.about-card > :not(.about-identity) .btn {
   height: var(--control-sm);
   padding: 0 12px;
 }
@@ -226,7 +257,7 @@
   padding: 8px 12px;
   background: color-mix(in srgb, var(--danger) 6%, transparent);
   border-radius: var(--r-control);
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 18px;
 }
 .setting-stack .notice .ui-checkbox {
@@ -258,12 +289,11 @@
   margin-bottom: 2px;
 }
 .setting-stack .field-name {
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 18px;
   color: var(--text-2);
 }
-.settings-card .setting-row > label[for],
-.setting-stack label[for^="pref-"] {
+.settings-card .setting-row > label[for] {
   cursor: pointer;
 }
 .setting-row .server-field {

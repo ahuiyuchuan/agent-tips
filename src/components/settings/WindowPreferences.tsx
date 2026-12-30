@@ -8,13 +8,14 @@ import {
   autoLaunch,
   trayPreference,
   type Registration,
+  windowPreferenceWrite,
 } from "../../lib/windowPreferences";
+import { useListFocus } from "../../hooks/useRowAnchor";
 import { HelpTip } from "../ui/HelpTip";
 import { Switch } from "../ui/switch";
 
-const readError = "无法读取当前状态，请重试。";
-function message(error: unknown) {
-  return typeof error === "string" ? error : readError;
+function message(error: unknown, fallback = "请重试。") {
+  return typeof error === "string" && error.trim() ? error : fallback;
 }
 
 /** 失焦后系统设置可能被用户修改。重新激活时核实一次，旧查询不能覆盖较新的保存结果。 */
@@ -22,29 +23,73 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
   const desktop = isTauri();
   const [startup, setStartup] = useState<Registration>();
   const [tray, setTray] = useState<boolean>();
-  const [error, setError] = useState("");
+  const [errors, setErrors] = useState({ startup: "", tray: "", write: "" });
   const [pending, setPending] = useState(false);
+  const [reading, setReading] = useState(false);
   const generation = useRef(0);
+  const retry = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useListFocus();
   const writing = useRef(false);
-  const refresh = async (problem = "") => {
+  const currentRead = useRef<number>();
+  // 只合并用户在同一轮核实时的重复点击。激活和保存后的读取需要看到更新的系统状态。
+  const refresh = async (problem = "", manual = false) => {
+    if (manual && (writing.current || currentRead.current !== undefined))
+      return;
     const request = ++generation.current;
+    currentRead.current = request;
+    const fromRetry = manual && document.activeElement === retry.current;
+    setReading(true);
+    // 切到其他设置再回来时，先等已经提交给 Windows 的写入结束，不能用写入前的旧值解锁。
+    const change = windowPreferenceWrite();
+    if (change) {
+      try {
+        await change;
+      } catch (e) {
+        problem = message(e, "保存失败，请核对当前状态。");
+      }
+      if (generation.current !== request) return;
+    }
     const [launchState, trayState] = await Promise.allSettled([
       autoLaunch(),
       trayPreference(),
     ]);
     if (generation.current !== request) return;
-    setStartup(
-      launchState.status === "fulfilled" ? launchState.value : undefined,
-    );
-    setTray(trayState.status === "fulfilled" ? trayState.value : undefined);
-    setError(
-      problem ||
-        (launchState.status === "rejected"
-          ? message(launchState.reason)
-          : trayState.status === "rejected"
-            ? message(trayState.reason)
-            : ""),
-    );
+    currentRead.current = undefined;
+    setReading(false);
+    // 保留最后一次确认的读数，未知项停用并关联到自己这一条错误，不能把失败显示为已关闭。
+    if (launchState.status === "fulfilled") setStartup(launchState.value);
+    if (trayState.status === "fulfilled") setTray(trayState.value);
+    if (
+      fromRetry &&
+      !problem &&
+      launchState.status === "fulfilled" &&
+      trayState.status === "fulfilled" &&
+      (document.activeElement === retry.current ||
+        document.activeElement === document.body)
+    ) {
+      // 成功后错误行撤下。回到发生问题的开关，系统禁用时优先回到同一行的帮助按钮。
+      restoreFocus(() => {
+        const target = document.getElementById(
+          errors.tray && !errors.startup ? "pref-tray" : "pref-startup",
+        );
+        return target?.matches(":disabled")
+          ? target
+              .closest(".setting-row")
+              ?.querySelector<HTMLElement>(".help-trigger")
+          : target;
+      });
+    }
+    setErrors({
+      startup:
+        launchState.status === "rejected"
+          ? "开机自动启动未读取，" + message(launchState.reason)
+          : "",
+      tray:
+        trayState.status === "rejected"
+          ? "关闭到系统托盘未读取，" + message(trayState.reason)
+          : "",
+      write: problem,
+    });
   };
   useEffect(() => {
     if (!desktop) return;
@@ -59,16 +104,16 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
     };
   }, [desktop]);
   const change = async (save: () => Promise<unknown>) => {
-    if (!desktop || busy || writing.current) return;
+    if (!desktop || busy || writing.current || windowPreferenceWrite()) return;
     const request = ++generation.current;
     writing.current = true;
     setPending(true);
-    setError("");
+    setErrors((old) => ({ ...old, write: "" }));
     let problem = "";
     try {
-      await save();
+      await windowPreferenceWrite(save);
     } catch (e) {
-      problem = message(e);
+      problem = message(e, "保存失败，请核对当前状态。");
     }
     if (request !== generation.current) return;
     await refresh(problem);
@@ -76,7 +121,9 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
     if (request + 1 === generation.current) setPending(false);
   };
   const locked = busy || pending || !desktop;
-  const blocked = startup === "disabled" || startup === "blocked";
+  // 未读取时保留最后一次确认的开关位置，但不再用上次的状态提供改写或移除系统登记的动作。
+  const registration = errors.startup ? undefined : startup;
+  const blocked = registration === "disabled" || registration === "blocked";
   return (
     <>
       <div className="setting-row">
@@ -95,7 +142,7 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
               Windows 已停用该启动项，请在任务管理器中核对。
             </p>
           )}
-          {startup === "moved" && (
+          {registration === "moved" && (
             <p className="muted">
               启动项指向其他位置。可改用当前程序，或关闭开机启动。
             </p>
@@ -104,7 +151,7 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
             <p className="muted">请在 Windows 桌面端设置启动和托盘。</p>
           )}
         </div>
-        {startup === "moved" && (
+        {registration === "moved" && (
           <button
             type="button"
             className="btn"
@@ -114,7 +161,7 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
             改用当前程序
           </button>
         )}
-        {startup === "disabled" && (
+        {registration === "disabled" && (
           <button
             type="button"
             className="btn"
@@ -128,7 +175,8 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
           id="pref-startup"
           label="开机自动启动"
           checked={startup === "enabled" || startup === "moved"}
-          disabled={locked || !startup || blocked}
+          describedBy={errors.startup ? "startup-unavailable" : undefined}
+          disabled={locked || !!errors.startup || !startup || blocked}
           onChange={(value) => void change(() => autoLaunch(value))}
         />
       </div>
@@ -147,20 +195,25 @@ export function WindowPreferences({ busy }: { busy: boolean }) {
           id="pref-tray"
           label="关闭到系统托盘"
           checked={tray === true}
-          disabled={locked || typeof tray !== "boolean"}
+          describedBy={errors.tray ? "tray-unavailable" : undefined}
+          disabled={locked || !!errors.tray || typeof tray !== "boolean"}
           onChange={(value) => void change(() => trayPreference(value))}
         />
       </div>
-      {error && (
+      {(errors.write || errors.startup || errors.tray) && (
         <div className="setting-row">
-          <p role="alert" className="danger grow">
-            {error}
-          </p>
+          <div role="alert" className="danger grow">
+            {errors.write && <p>{errors.write}</p>}
+            {errors.startup && <p id="startup-unavailable">{errors.startup}</p>}
+            {errors.tray && <p id="tray-unavailable">{errors.tray}</p>}
+          </div>
           <button
             type="button"
             className="btn"
-            disabled={locked}
-            onClick={() => void refresh()}
+            ref={retry}
+            disabled={locked || reading}
+            aria-busy={reading}
+            onClick={() => void refresh("", true)}
           >
             重新读取
           </button>

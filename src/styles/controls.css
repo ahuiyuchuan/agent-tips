@@ -22,7 +22,7 @@ input.field,
 .btn.primary {
   font-weight: 600;
 }
-.btn:not([aria-haspopup]):active:not(:disabled),
+.btn:not([aria-haspopup]):active:not(:disabled, [aria-disabled="true"]),
 .icon:not([aria-haspopup]):active:not(:disabled) {
   scale: 0.96;
 }
@@ -216,7 +216,7 @@ input.field,
   background: var(--inverse-bg);
   color: var(--inverse-fg);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   font-weight: 500;
   box-shadow: var(--shadow-md);
 }
@@ -237,6 +237,37 @@ input.field,
 button:disabled:has(+ .disabled-tip:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+/* 遮罩背后的操作无法命中，撤销在所属管理层显示。关闭后原通知按剩余时间继续。 */
+body:has(:is(.modal, .source-panel)[role="dialog"])
+  .ui-toast:has([data-action]),
+.ui-toast[data-retiring][data-type="success"]:not(
+    :has([data-action], [data-cancel])
+  ) {
+  visibility: hidden;
+}
+/* 右上角通知原位淡入淡出，进退过程中也不经过窗口和抽屉关闭按钮。 */
+.ui-toast[data-y-position="top"]:is(
+    [data-mounted="false"],
+    [data-removed="true"]
+  ) {
+  --y: translateY(0);
+}
+.ui-toast[data-y-position="top"] {
+  transition-property: opacity, height, box-shadow;
+}
+/* 已经退出的卡片会在 Sonner 中短暂保留，透明的扩展命中区也要一并退出。 */
+.ui-toast[data-removed="true"] {
+  pointer-events: none;
+}
+.undo-list {
+  max-height: 25vh;
+  flex: none;
+  margin-top: var(--panel-gap);
+  padding: 4px;
+}
+.undo-list > div + div {
+  margin-top: var(--panel-gap);
 }
 .ui-toast[data-sonner-toast] {
   overflow-wrap: anywhere;
@@ -314,6 +345,32 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   background: var(--bg-card);
   border-radius: 7px;
   box-shadow: var(--shadow-sm);
+}
+/* 设置等面板内的小分段。外轨高度跟随小号控件，3px 内衬与内外圆角保持同心。 */
+.segments.segments-sm {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  align-self: center;
+  gap: 0;
+  min-height: var(--control-sm);
+  max-width: 100%;
+  padding: 3px;
+  border-radius: 8px;
+}
+.segments-sm .segment-indicator,
+.segments-sm button {
+  border-radius: 5px;
+}
+.segments.segments-sm button {
+  min-height: calc(var(--control-sm) - 6px);
+  padding: 0 10px;
+  gap: 6px;
+  font-size: var(--fs-caption);
+}
+.segments-sm button svg.lucide {
+  width: 14px;
+  height: 14px;
 }
 .segment-indicator[data-slide],
 .tab-underline[data-slide] {
@@ -409,7 +466,8 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
 }
 .transfer-warning {
   color: var(--action-text) !important;
@@ -486,7 +544,7 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
   color: var(--text-1);
-  font-size: 12px;
+  font-size: var(--fs-caption);
   line-height: 18px;
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -522,7 +580,8 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-sidebar);
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
 }
 .file-link small {
   flex: none;
@@ -554,8 +613,6 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
 .file-menu {
   width: min(310px, 80vw);
   z-index: 110;
-  max-height: var(--radix-context-menu-content-available-height);
-  overflow-y: auto;
 }
 .file-menu [role="presentation"],
 .file-menu .path-label {
@@ -601,9 +658,17 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
 .modal .file-list {
   margin: 0;
 }
-.modal form > .field.editor {
+/* 窗口不足时先收缩正文输入框，再滚动整组字段。引用说明不压缩成第二个滚动区。 */
+.prompt-editor-fields {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+.prompt-editor-fields > :not(.editor) {
+  flex: none;
+}
+.prompt-editor-fields > .editor {
   flex: auto;
-  resize: none;
   min-height: 84px;
 }
 @media (max-height: 700px) {
@@ -624,13 +689,10 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   color: var(--text-3);
   padding: 0;
 }
-.ticket-menu,
-.text-menu {
-  max-height: var(--radix-context-menu-content-available-height);
-  overflow-y: auto;
-}
 /* 追问面板只滚动填写项和预览，操作栏在小窗口和长正文下仍然可见。 */
 .shortcut-content {
+  /* 首项由弹窗聚焦时也为输入框外环保留原内边距。 */
+  scroll-padding-block: 3px;
   padding: 3px 6px 3px 3px;
   min-height: 80px;
 }
@@ -652,12 +714,6 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
 .modal [data-dialog-title] {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-@media (hover: none) {
-  .record > .icon,
-  .combo .icon {
-    opacity: 1;
-  }
 }
 /* 手柄与记录共用一行，拖动只移动当前组内的可见行。操作区始终预留宽度。 */
 .sort-row {
@@ -734,11 +790,15 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   font-size: var(--fs-badge);
   line-height: 16px;
 }
+/* 同一搜索命中只加柔和底色，保留行本身的字色、字重及选中状态。 */
 .search-result mark,
-.fragment-row mark {
-  color: var(--action-text);
-  background: var(--action-soft);
-  border-radius: 2px;
+.fragment-row mark,
+.online-summary mark,
+.ticket mark {
+  color: inherit;
+  background: var(--warning-soft);
+  padding-inline: 0.125rem;
+  border-radius: 0.375rem;
 }
 .reference-impact {
   display: flex;
@@ -761,9 +821,8 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   border-radius: var(--r-panel);
   background: var(--bg-card);
 }
+/* 本地和在线试填均由上层正文滚动，版本对比的两列也保持同步阅读。 */
 .trial-preview {
-  max-height: 35vh;
-  overflow: auto;
   margin-top: 14px;
 }
 .version-compare {
@@ -775,8 +834,6 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
 }
 .version-compare pre {
   margin: 8px 0 0;
-  max-height: 52vh;
-  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
@@ -789,6 +846,15 @@ button:disabled:has(+ .disabled-tip:focus-visible) {
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
+}
+/* 面板滚动区为输入框和按钮的焦点环留出与按键滚动相同的边界，不额外压缩正文宽度。 */
+.draft-content,
+.prompt-editor-fields,
+.prompt-order-fields,
+.trial-content {
+  margin-inline: -4px;
+  padding: 4px;
+  scroll-padding-block: 4px;
 }
 .draft-list {
   display: flex;
@@ -838,10 +904,18 @@ label[for]:has(+ .ui-switch:enabled) {
 .ui-switch:hover:not(:disabled) {
   filter: brightness(1.08);
 }
+.menu.action-menu {
+  max-width: min(240px, calc(100vw - 16px));
+}
+.menu.prompt-menu {
+  width: 240px;
+}
 .menu {
   max-width: calc(100vw - 16px);
-  max-height: min(
-    80vh,
+  /* 下拉与右键菜单由不同的 Radix 触发器定位。按实际弹出方向提供的空间滚动，
+     避免通用样式覆盖右键菜单高度后，最下方的操作超出窗口。 */
+  max-height: var(
+    --radix-context-menu-content-available-height,
     var(--radix-dropdown-menu-content-available-height, 80vh)
   );
   overflow: auto;
@@ -860,7 +934,7 @@ label[for]:has(+ .ui-switch:enabled) {
 }
 .transfer-line small,
 .file-link small {
-  font-size: 11px;
+  font-size: var(--fs-badge);
   line-height: 16px;
   flex: none;
 }
@@ -869,8 +943,21 @@ label[for]:has(+ .ui-switch:enabled) {
 .transfer > * {
   overflow-wrap: anywhere;
 }
-.transfer > :not(.transfer-list) {
+.transfer > :not(.transfer-list, textarea) {
   flex-shrink: 0;
+}
+/* 初始聚焦粘贴区时仍能看到文件和剪贴板入口，短窗内正文可缩至两行并自行滚动。 */
+.transfer > textarea.field {
+  min-height: calc(2lh + var(--panel-gap));
+}
+@media (max-height: 460px) {
+  /* 首屏优先留给列表行。短窗让滚轮在列表边界继续进入外层，便于核对下方的依赖和阶段。 */
+  .transfer {
+    gap: 0.25rem;
+  }
+  .transfer > .transfer-list {
+    overscroll-behavior-y: auto;
+  }
 }
 .source-action {
   max-width: 100%;

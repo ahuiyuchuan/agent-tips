@@ -16,7 +16,7 @@ import {
 } from "@testing-library/react";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { toast } from "sonner";
-import { BookOpen } from "lucide-react";
+import { BookOpen, ListPlus } from "lucide-react";
 import { WindowBar } from "../src/components/WindowBar";
 import { Sidebar } from "../src/components/shell/Sidebar";
 import { Editor, LibraryView } from "../src/components/Library";
@@ -28,7 +28,10 @@ import { Picker } from "../src/components/zentao/Picker";
 import { QuickAccess } from "../src/components/zentao/QuickAccess";
 import { TicketList } from "../src/components/zentao/TicketList";
 import { useZentao } from "../src/hooks/useZentao";
+import { NoticeHost } from "../src/components/ui/NoticeHost";
 import { useUpdates } from "../src/hooks/useUpdates";
+import * as exportApi from "../src/hooks/useImportExport";
+import * as clipboard from "../src/lib/clipboard";
 import * as references from "../src/lib/references";
 import { defaults } from "../src/data/defaults";
 import { promptDetail } from "../src/lib/importPlan";
@@ -105,6 +108,7 @@ it("本地列表逐个核实拖动、收藏、使用、复制和更多，收藏�
         setFilter={vi.fn()}
         toggleShortcut={vi.fn()}
         usePrompt={vi.fn()}
+        appendAction={() => ["追加到工作台末尾", ListPlus, vi.fn()]}
         create={vi.fn()}
         edit={vi.fn()}
         remove={vi.fn()}
@@ -124,7 +128,7 @@ it("本地列表逐个核实拖动、收藏、使用、复制和更多，收藏�
   const hints = [
     "拖动调整组内顺序",
     "添加到收藏",
-    "仅使用这条提示词，替换当前组合",
+    "仅用这条，替换当前组的主提示词和附加片段",
     "复制原文，保留变量占位符",
     "更多操作",
   ];
@@ -135,8 +139,12 @@ it("本地列表逐个核实拖动、收藏、使用、复制和更多，收藏�
   }
   rerender(view(true));
   // 收藏后行移入独立排序分组，不能继续对已卸载的原节点发事件。
-  expect(button("取消收藏").getAttribute("aria-pressed")).toBe("true");
-  await checkTip(button("取消收藏"), "取消收藏");
+  expect(
+    button("取消收藏 · " + defaults.prompts[0].name).getAttribute(
+      "aria-pressed",
+    ),
+  ).toBe("true");
+  await checkTip(button("取消收藏 · " + defaults.prompts[0].name), "取消收藏");
 });
 
 it("提示词库管理分类沿用标准按钮样式，与导入导出操作保持一致", () => {
@@ -151,6 +159,7 @@ it("提示词库管理分类沿用标准按钮样式，与导入导出操作保�
         setFilter={vi.fn()}
         toggleShortcut={vi.fn()}
         usePrompt={vi.fn()}
+        appendAction={() => ["追加到工作台末尾", ListPlus, vi.fn()]}
         create={vi.fn()}
         edit={vi.fn()}
         remove={vi.fn()}
@@ -230,7 +239,10 @@ it("组合保存提示随缺少名称、未选内容依次变化，禁用时仍�
   fireEvent.click(button("保存"));
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText(defaults.prompts[0].name));
-  await checkTip(button("从组合移除这条提示词"), "从组合移除这条提示词");
+  await checkTip(
+    button("从组合移除这条提示词 · " + defaults.prompts[0].name),
+    "从组合移除这条提示词",
+  );
   await checkTip(button("保存"), "保存提示词及顺序到常用组合");
 });
 
@@ -288,9 +300,9 @@ it("禅道全页只有一组待办类型和刷新按钮，复制与选择场景�
       .classList.contains("stage-list"),
   ).toBe(true);
   await checkTip(button("刷新"), "刷新任务和 Bug");
-  await checkTip(button("复制工单链接"), "复制工单链接");
+  await checkTip(button("复制工单链接 · 任务 #8"), "复制工单链接");
   await checkTip(button("复制任务 #8 提示词"), "复制本条提示词");
-  await checkTip(button("选择使用场景"), "选择使用场景");
+  await checkTip(button("选择使用场景 · 任务 #8"), "选择使用场景");
   fireEvent.keyDown(window, { altKey: true, code: "Digit2" });
   expect(hook.result.current.kind).toBe("bug");
 });
@@ -308,9 +320,15 @@ it("同一张工单在面板和工作台提示不同移除范围", async () => {
     </TooltipProvider>
   );
   const { rerender } = render(view(false));
-  await checkTip(button("从面板已选中移除工单"), "从面板已选中移除工单");
+  await checkTip(
+    button("从面板已选中移除工单 · 任务 #8"),
+    "从面板已选中移除工单",
+  );
   rerender(view(true));
-  await checkTip(button("移除此关联工单"), "移除此关联工单");
+  await checkTip(
+    button("移除此关联工单 · 任务 #8"),
+    "移除此关联工单并取消对应勾选",
+  );
 });
 
 it("冲突对比对所有已支持用途采用中文名称，同时保留原始正文", () => {
@@ -429,7 +447,10 @@ it("工作台按是否选了附加片段解释移除主项的效果，预览缺�
   await checkTip(button("编辑预览"), "请先填写必填项");
   rerender(view(2));
   await checkTip(button("移除"), "将首个片段设为主提示词");
-  await checkTip(button("移除片段"), "从组合中移除附加片段");
+  await checkTip(
+    button("移除片段 · " + defaults.prompts[1].name),
+    "从组合中移除附加片段",
+  );
   fireEvent.click(button("任务说明会添加到哪里"));
   expect(screen.getByRole("tooltip").textContent).toContain("{{补充需求}}");
   expect(screen.getByRole("tooltip").textContent).toContain(
@@ -458,4 +479,723 @@ it("分享明确区分当前结果与全部，清空后恢复未选择状态", a
   expect(button("预览分享")).toHaveProperty("disabled", false);
   fireEvent.click(button("清空选择"));
   expect(button("预览分享")).toHaveProperty("disabled", true);
+});
+
+it("本地试填仅使用仍存在的变量，改回模板能续填，空正文回到编辑区", () => {
+  render(
+    <TooltipProvider>
+      <Editor
+        initial={{ ...defaults.prompts[0], id: "", name: "", body: "  " }}
+        shortcut={false}
+        references={[]}
+        close={vi.fn()}
+        save={vi.fn()}
+        busy={false}
+      />
+    </TooltipProvider>,
+  );
+  const body = screen.getByLabelText("提示词正文");
+  fireEvent.click(button("试填预览"));
+  expect(document.activeElement).toBe(body);
+  expect(screen.queryByText("试填提示词变量")).toBeNull();
+  const template = "检查 {{补充需求}} {{范围}}";
+  fireEvent.change(body, { target: { value: template } });
+  fireEvent.click(button("试填预览"));
+  fireEvent.change(screen.getByLabelText("任务说明"), {
+    target: { value: "临时说明" },
+  });
+  fireEvent.change(screen.getByLabelText("范围"), {
+    target: { value: "临时范围" },
+  });
+  expect(document.querySelector(".trial-preview")?.textContent).toContain(
+    "临时说明",
+  );
+  fireEvent.click(button("返回编辑"));
+  fireEvent.change(body, { target: { value: "纯文本" } });
+  fireEvent.click(button("试填预览"));
+  expect(document.querySelector(".trial-preview")?.textContent).toBe("纯文本");
+  fireEvent.click(button("返回编辑"));
+  fireEvent.change(body, { target: { value: template } });
+  fireEvent.click(button("试填预览"));
+  expect(screen.getByDisplayValue("临时说明")).toBeTruthy();
+  expect(screen.getByDisplayValue("临时范围")).toBeTruthy();
+});
+
+it("采用上一版先列出实际覆盖的名称、分类与正文，取消及采用均不直接保存", () => {
+  const save = vi.fn();
+  const initial = {
+    ...defaults.prompts[0],
+    name: "已保存名称",
+    category: "Bug",
+    body: "上次保存",
+  };
+  const previous = {
+    ...initial,
+    name: "更早名称",
+    category: "需求",
+    body: "更早正文",
+    star: !initial.star,
+  };
+  render(
+    <TooltipProvider>
+      <Editor
+        initial={initial}
+        previous={previous}
+        shortcut={false}
+        references={[]}
+        close={vi.fn()}
+        save={save}
+        busy={false}
+      />
+    </TooltipProvider>,
+  );
+  const name = screen.getByLabelText("名称");
+  fireEvent.change(name, { target: { value: "新填写名称" } });
+  fireEvent.click(button("自定义"));
+  fireEvent.change(screen.getByLabelText("自定义分类"), {
+    target: { value: "临时分类" },
+  });
+  fireEvent.click(button("上一版"));
+  const dialog = screen.getByRole("dialog", { name: "查看并采用上一版" });
+  for (const label of [
+    "新填写名称",
+    "临时分类",
+    "更早名称",
+    "需求",
+    "更早正文",
+    "上次保存",
+  ])
+    expect(dialog.textContent).toContain(label);
+  expect(document.activeElement).toBe(button("返回"));
+  fireEvent.click(button("返回"));
+  expect(name).toHaveProperty("value", "新填写名称");
+  expect(screen.getByDisplayValue("临时分类")).toBeTruthy();
+  fireEvent.click(button("上一版"));
+  fireEvent.click(button("采用上一版"));
+  expect(screen.getByLabelText("名称")).toHaveProperty("value", previous.name);
+  expect(screen.getByLabelText("提示词正文")).toHaveProperty(
+    "value",
+    previous.body,
+  );
+  expect(screen.getByRole("checkbox", { name: "收藏" })).toHaveProperty(
+    "checked",
+    initial.star,
+  );
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(button("保存提示词"));
+  expect(save.mock.calls[0][0].category).toBe("需求");
+});
+
+/** 对比依据实际会保存的字段。旧库省略默认标记、属性顺序不同都不等于用户改动过。 */
+it("采用上一版再还原正文不会误报修改，单改收藏不要求更新引用", () => {
+  const initial = {
+    ...defaults.prompts[0],
+    id: "general",
+    role: undefined,
+    name: "复查名称",
+    body: "保留缩进",
+    star: false,
+  };
+  const previous = {
+    ...initial,
+    body: "更早的正文",
+    role: "general" as const,
+    constraint: false,
+    passive: false,
+  };
+  const save = vi.fn();
+  const close = vi.fn();
+  render(
+    <TooltipProvider>
+      <Editor
+        initial={initial}
+        previous={previous}
+        organization={defaults.organization}
+        shortcut={false}
+        references={["工作台"]}
+        close={close}
+        save={save}
+        busy={false}
+      />
+    </TooltipProvider>,
+  );
+  fireEvent.click(button("上一版"));
+  fireEvent.click(button("采用上一版"));
+  const body = screen.getByLabelText("提示词正文");
+  fireEvent.change(body, { target: { value: "  " + initial.body } });
+  expect(button("保存提示词")).toHaveProperty("disabled", false);
+  fireEvent.change(body, { target: { value: initial.body } });
+  expect(button("保存提示词")).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByLabelText("名称"), {
+    target: { value: " " + initial.name + " " },
+  });
+  expect(button("保存提示词")).toHaveProperty("disabled", true);
+  fireEvent.click(button("取消"));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "收藏" }));
+  fireEvent.click(button("保存提示词"));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0][0]).toMatchObject({
+    star: true,
+    id: initial.id,
+    body: initial.body,
+  });
+});
+
+/** 已绑定的旧分类只按原标识解析。同名重建的分类不能接管历史模板。 */
+it.each(["改名", "删除", "停用"])(
+  "采用上一版遇到分类%s时，对比和保存指向同一分类并保留来源边界",
+  (action) => {
+    const save = vi.fn();
+    const config = structuredClone(defaults.organization);
+    const original = config.categories.find((row) => row.name === "需求")!;
+    const current = config.categories.find((row) => row.name === "Bug")!;
+    const initial = {
+      ...defaults.prompts[0],
+      id: "custom",
+      name: "自定义模板",
+      category: current.name,
+      categoryId: current.id,
+      role: "general" as const,
+      body: "新正文",
+      constraint: false,
+    };
+    const previous = {
+      ...initial,
+      category: original.name,
+      categoryId: original.id,
+      role: "commit" as const,
+      body: "旧正文",
+      constraint: true,
+      online: {
+        origin: "sample",
+        id: crypto.randomUUID(),
+        version: 1,
+        base: crypto.randomUUID(),
+        upstream: crypto.randomUUID(),
+      },
+    };
+    if (action === "改名") original.name = "研发说明";
+    if (action === "删除") original.deleted = true;
+    if (action === "停用") original.enabled = false;
+    else
+      config.categories.push({
+        id: "new",
+        name: previous.category,
+        enabled: true,
+      });
+    const expected = original.deleted
+      ? config.categories.find((row) => row.id === config.fallbackId)!
+      : original;
+    render(
+      <TooltipProvider>
+        <Editor
+          initial={initial}
+          previous={previous}
+          organization={config}
+          shortcut={false}
+          references={[]}
+          close={vi.fn()}
+          save={save}
+          busy={false}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(button("上一版"));
+    const dialog = screen.getByRole("dialog", { name: "查看并采用上一版" });
+    expect(dialog.textContent).toContain("分类 · " + expected.name);
+    expect(dialog.textContent).toContain("模板用途 · 需求开发");
+    expect(dialog.textContent).toContain("模板用途 · Git 收尾");
+    expect(dialog.textContent).toContain("约束片段");
+    if (action === "停用") expect(dialog.textContent).toContain("已停用");
+    if (action === "删除") expect(dialog.textContent).toContain("原分类已失效");
+    fireEvent.click(button("采用上一版"));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(button("保存提示词"));
+    expect(save.mock.calls[0][0]).toMatchObject({
+      id: initial.id,
+      category: expected.name,
+      categoryId: expected.id,
+      role: previous.role,
+      body: previous.body,
+      constraint: true,
+      passive: true,
+    });
+    expect(save.mock.calls[0][0].online).toBeUndefined();
+  },
+);
+
+it("延迟保存时锁定编辑字段及排序，失败恢复原草稿继续填写", () => {
+  const save = vi.fn();
+  const initial = defaults.prompts[0];
+  const edit = (busy: boolean) => (
+    <TooltipProvider>
+      <Editor
+        initial={initial}
+        shortcut={false}
+        references={[]}
+        close={vi.fn()}
+        save={save}
+        busy={busy}
+      />
+    </TooltipProvider>
+  );
+  const view = render(edit(false));
+  fireEvent.change(screen.getByLabelText("提示词正文"), {
+    target: { value: "待保存" },
+  });
+  fireEvent.click(button("保存提示词"));
+  view.rerender(edit(true));
+  for (const field of ["提示词正文", "名称"])
+    expect(screen.getByLabelText(field).matches(":disabled")).toBe(true);
+  expect(button("自定义变量").matches(":disabled")).toBe(true);
+  view.rerender(edit(false));
+  expect(screen.getByLabelText("提示词正文")).toHaveProperty("value", "待保存");
+  expect(save).toHaveBeenCalledOnce();
+  const group = (busy: boolean) => (
+    <TooltipProvider>
+      <OrderedPromptEditor
+        kind="combo"
+        initial={{ id: "", name: "", ids: [initial.id], star: false }}
+        prompts={defaults.prompts}
+        save={save}
+        close={vi.fn()}
+        busy={busy}
+      />
+    </TooltipProvider>
+  );
+  view.rerender(group(false));
+  const field = screen.getByLabelText("组合名称");
+  fireEvent.change(field, { target: { value: "临时组合" } });
+  fireEvent.click(button("保存"));
+  view.rerender(group(true));
+  expect(field.matches(":disabled")).toBe(true);
+  expect(
+    screen.getByRole("button", { name: /从组合移除/ }).matches(":disabled"),
+  ).toBe(true);
+  view.rerender(group(false));
+  expect(field).toHaveProperty("value", "临时组合");
+  expect(save).toHaveBeenCalledTimes(2);
+});
+
+it("同一次分享中增减模板和依赖后保留路径转换，冲突不导出，副本与预览一致", async () => {
+  const file = "D:\\资料\\合同.md";
+  const source = structuredClone(defaults);
+  source.prompts[0].body = [file, file].join("\n");
+  source.prompts[1].body = "补充 {{约定名称}}\nD:\\客户\\合同.md";
+  source.prompts[2].body = "`【" + file + "】`\nD:\\资料\\核对.md";
+  source.combos = [
+    { id: "selected", name: "审查材料", ids: [source.prompts[2].id] },
+  ];
+  const copy = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
+  const save = vi.spyOn(exportApi, "saveLocal").mockResolvedValue(true);
+  const view = (
+    <TooltipProvider>
+      <ExportPanel
+        data={source}
+        transfer={{ mode: "export" }}
+        busy={false}
+        run={(action) => void action()}
+        close={vi.fn()}
+      />
+    </TooltipProvider>
+  );
+  const page = render(view);
+  const pick = (index: number) =>
+    fireEvent.click(
+      document
+        .querySelectorAll(".transfer-list label")
+        [index].querySelector("input")!,
+    );
+  const edit = () => screen.getByLabelText("路径变量 " + file);
+  const toggle = () => screen.getByRole("checkbox", { name: /将可转换/ });
+  pick(0);
+  fireEvent.click(button("预览分享"));
+  fireEvent.click(toggle());
+  fireEvent.change(edit(), { target: { value: "约定名称" } });
+  fireEvent.click(button("返回选择"));
+  pick(1);
+  fireEvent.click(button("预览分享"));
+  expect(toggle()).toHaveProperty("checked", true);
+  expect(edit()).toHaveProperty("value", "约定名称");
+  expect(screen.getByRole("alert").textContent).toContain("重名");
+  expect(button("导出文件")).toHaveProperty("disabled", true);
+  fireEvent.change(edit(), { target: { value: "合同原件" } });
+  await act(async () => fireEvent.click(button("复制分享内容")));
+  await act(async () => fireEvent.click(button("导出文件")));
+  const raw = copy.mock.calls[0][0];
+  expect(raw).toBe(save.mock.calls[0][1]);
+  expect(JSON.parse(raw).prompts[0].body).toBe("{{合同原件}}\n{{合同原件}}");
+  expect(raw).not.toContain(JSON.stringify(file));
+  expect(source.prompts[0].body).toBe(file + "\n" + file);
+  fireEvent.click(button("返回选择"));
+  pick(1);
+  fireEvent.click(screen.getByText(/^常用组合 0/));
+  pick(0);
+  fireEvent.click(screen.getByRole("checkbox", { name: /包含所选提示词/ }));
+  fireEvent.click(button("预览分享"));
+  expect(edit()).toHaveProperty("value", "合同原件");
+  expect(screen.getByText(/部分位置保留原文/)).toBeTruthy();
+  fireEvent.click(toggle());
+  fireEvent.click(button("返回选择"));
+  fireEvent.click(button("全部内容"));
+  fireEvent.click(button("预览分享"));
+  expect(toggle()).toHaveProperty("checked", false);
+  fireEvent.click(toggle());
+  fireEvent.click(button("返回选择"));
+  fireEvent.click(button("清空选择"));
+  fireEvent.click(screen.getByText(/^提示词 0/));
+  pick(0);
+  fireEvent.click(button("预览分享"));
+  expect(edit()).not.toHaveProperty("value", "合同原件");
+  page.unmount();
+  render(view);
+  pick(0);
+  fireEvent.click(button("预览分享"));
+  expect(toggle()).toHaveProperty("checked", false);
+});
+
+/** 分享路径是普通必填字段，用任务说明或链接作为名称会改变接收方的填写语义。 */
+it.each(["补充需求", "任务链接", "禅道链接"])(
+  "分享的路径变量不得变成 %s，修正后才能导出正常的必填项",
+  async (reserved) => {
+    const source = structuredClone(defaults);
+    const file = "D:\\合成目录\\对照表.md";
+    source.prompts[0].body = file;
+    const write = vi
+      .spyOn(clipboard, "writeClipboardText")
+      .mockRejectedValueOnce(new Error("不可用"))
+      .mockResolvedValue();
+    render(
+      <TooltipProvider>
+        <ExportPanel
+          data={source}
+          transfer={{
+            mode: "export",
+            selection: {
+              prompts: [source.prompts[0].id],
+              combos: [],
+              shortcuts: [],
+            },
+          }}
+          busy={false}
+          run={(action) => void action()}
+          close={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /将可转换/ }));
+    await act(async () => fireEvent.click(button("复制分享内容")));
+    expect(screen.getByRole("alert").textContent).toContain("剪贴板不可用");
+    const variable = screen.getByLabelText("路径变量 " + file);
+    fireEvent.change(variable, { target: { value: " " + reserved + " " } });
+    expect(button("导出文件")).toHaveProperty("disabled", true);
+    expect(button("复制分享内容")).toHaveProperty("disabled", true);
+    const issue = screen.getByRole("alert");
+    expect(issue.textContent).toContain("专用");
+    expect(variable.getAttribute("aria-invalid")).toBe("true");
+    expect(variable.getAttribute("aria-describedby")).toBe(issue.id);
+    expect(screen.queryByText(/转换 1 条/)).toBeNull();
+    expect(screen.getByLabelText("可导入的分享内容")).toHaveProperty(
+      "value",
+      "",
+    );
+    fireEvent.change(variable, { target: { value: "对照表路径" } });
+    expect(variable.getAttribute("aria-invalid")).not.toBe("true");
+    await act(async () => fireEvent.click(button("复制分享内容")));
+    expect(write).toHaveBeenCalledTimes(2);
+    const prompt = JSON.parse(write.mock.calls[1][0]).prompts[0];
+    expect(prompt.body).toBe("{{对照表路径}}");
+    expect(
+      compose([{ ...source.prompts[0], body: prompt.body }], {}).missing,
+    ).toEqual(["对照表路径"]);
+  },
+);
+
+/** 快速浏览时先终止无操作成功提示，错误、查看和可恢复操作仍然可达。 */
+it("历史滚动时首帧只撤下普通成功提示，保留撤销和失败", async () => {
+  render(
+    <>
+      <NoticeHost dark={false} workspace={false} />
+      <div className="library-records" aria-label="记录列表" />
+    </>,
+  );
+  toast.success("刚刚复制");
+  toast.success("可恢复的删除", {
+    action: { label: "撤销", onClick: vi.fn() },
+  });
+  toast.error("未能保存记录");
+  const success = (await screen.findByText("刚刚复制")).closest(
+    "[data-sonner-toast]",
+  )!;
+  const recover = (await screen.findByText("可恢复的删除")).closest(
+    "[data-sonner-toast]",
+  )!;
+  const error = (await screen.findByText("未能保存记录")).closest(
+    "[data-sonner-toast]",
+  )!;
+  fireEvent.scroll(screen.getByLabelText("记录列表"));
+  expect(success.hasAttribute("data-retiring")).toBe(true);
+  expect(recover.hasAttribute("data-retiring")).toBe(false);
+  expect(error.hasAttribute("data-retiring")).toBe(false);
+  expect(
+    within(recover as HTMLElement).getByRole("button", { name: "撤销" }),
+  ).toBeTruthy();
+});
+
+it.each(["保存失败", "主动滚动", "再次选择"])(
+  "收藏后%s，后续列表重排不应抢回原条目",
+  async (reason) => {
+    let resolve!: (value: boolean) => void;
+    const saving = new Promise<boolean>((done) => (resolve = done));
+    const view = (star: boolean) => (
+      <TooltipProvider>
+        <LibraryView
+          prompts={[
+            { ...defaults.prompts[0], star },
+            { ...defaults.prompts[1], star: false },
+          ]}
+          shortcutIds={[]}
+          filter="全部"
+          setFilter={vi.fn()}
+          toggleShortcut={vi.fn()}
+          usePrompt={vi.fn()}
+          appendAction={() => ["追加", ListPlus, vi.fn()]}
+          create={vi.fn()}
+          edit={vi.fn()}
+          remove={vi.fn()}
+          move={vi.fn()}
+          star={() => saving}
+          copy={vi.fn()}
+          share={vi.fn()}
+          importContent={vi.fn()}
+          exportContent={vi.fn()}
+        />
+      </TooltipProvider>
+    );
+    const { rerender } = render(view(false));
+    const origin = button("收藏 · " + defaults.prompts[0].name);
+    origin.focus();
+    fireEvent.click(origin);
+    if (reason === "主动滚动") fireEvent.wheel(origin, { deltaY: 100 });
+    if (reason === "再次选择")
+      button("收藏 · " + defaults.prompts[1].name).focus();
+    await act(async () => resolve(reason !== "保存失败"));
+    rerender(view(true));
+    expect(document.activeElement).not.toBe(
+      button("取消收藏 · " + defaults.prompts[0].name),
+    );
+  },
+);
+
+it("同名组合成员按当前可见顺序区分拖动和移除，移除第二行只保留第一条", () => {
+  const prompts = defaults.prompts.slice(0, 2).map((p) => ({
+    ...p,
+    name: "同名规范",
+    body: "不可写入操作名的正文" + p.id,
+  }));
+  const submit = vi.fn();
+  render(
+    <TooltipProvider>
+      <OrderedPromptEditor
+        kind="combo"
+        initial={{
+          id: "combo",
+          name: "检查",
+          ids: prompts.map((p) => p.id),
+          star: false,
+        }}
+        prompts={prompts}
+        close={vi.fn()}
+        busy={false}
+        save={submit}
+      />
+    </TooltipProvider>,
+  );
+  for (const number of [1, 2]) {
+    const label = "同名规范 · 第 " + number + " 项";
+    const row = button("排序 " + label).closest<HTMLElement>(".sort-row")!;
+    expect(
+      within(row).getByRole("button", {
+        name: "从组合移除这条提示词 · " + label,
+      }),
+    ).toBeTruthy();
+    expect(row.textContent).not.toContain("不可写入操作名的正文");
+  }
+  fireEvent.click(button("从组合移除这条提示词 · 同名规范 · 第 2 项"));
+  expect(button("排序 同名规范")).toBeTruthy();
+  fireEvent.click(button("保存"));
+  expect(submit.mock.calls[0][0].ids).toEqual([prompts[0].id]);
+});
+
+it("补记操作出现时旧成功立即退场，错误和撤销仍保留", async () => {
+  const view = (recoveryBar?: HTMLElement) => (
+    <>
+      <NoticeHost dark={false} workspace recoveryBar={recoveryBar} />
+      <div className="history-feedback" role="status">
+        本次未记入历史
+      </div>
+    </>
+  );
+  const { rerender } = render(view());
+  toast.success("上一笔已复制");
+  toast.success("临时移除", { action: { label: "撤销", onClick: vi.fn() } });
+  toast.error("其他保存失败");
+  const previous = (await screen.findByText("上一笔已复制")).closest(
+    "[data-sonner-toast]",
+  )!;
+  const undo = (await screen.findByText("临时移除")).closest(
+    "[data-sonner-toast]",
+  )!;
+  const failure = (await screen.findByText("其他保存失败")).closest(
+    "[data-sonner-toast]",
+  )!;
+  rerender(view(screen.getByText("本次未记入历史")));
+  expect(previous.hasAttribute("data-retiring")).toBe(true);
+  expect(undo.hasAttribute("data-retiring")).toBe(false);
+  expect(failure.hasAttribute("data-retiring")).toBe(false);
+});
+
+it("分享预览从顶部开始，返回选择保留两层滚动和当前查询，禁止直接聚焦复制", () => {
+  render(
+    <TooltipProvider>
+      <ExportPanel
+        data={defaults}
+        transfer={{ mode: "export" }}
+        busy={false}
+        run={(action) => void action()}
+        close={vi.fn()}
+      />
+    </TooltipProvider>,
+  );
+  const criteria = screen.getByPlaceholderText("搜索分享内容");
+  fireEvent.change(criteria, { target: { value: "通用" } });
+  fireEvent.click(document.querySelector(".transfer-list input")!);
+  const outer = criteria.closest<HTMLElement>(".transfer")!;
+  outer.scrollTop = 35;
+  outer.querySelector<HTMLElement>(".transfer-list")!.scrollTop = 128;
+  fireEvent.click(button("预览分享"));
+  expect(outer.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(outer.querySelector(".transfer-summary"));
+  fireEvent.click(button("返回选择"));
+  expect(outer.scrollTop).toBe(35);
+  expect(outer.querySelector(".transfer-list")?.scrollTop).toBe(128);
+  expect(screen.getByPlaceholderText("搜索分享内容")).toHaveProperty(
+    "value",
+    "通用",
+  );
+  expect(document.activeElement).toBe(button("预览分享"));
+});
+
+it("进入下一次输入时原成功不再盖住编辑区，保留上次失败和撤销", async () => {
+  render(
+    <>
+      <NoticeHost dark={false} workspace />
+      <textarea aria-label="另一项说明" />
+    </>,
+  );
+  toast.success("已成功关联");
+  toast.success("可以撤销", { action: { label: "撤销", onClick: vi.fn() } });
+  toast.error("前一操作未完成");
+  const previous = (await screen.findByText("已成功关联")).closest(
+    "[data-sonner-toast]",
+  )!;
+  const recover = (await screen.findByText("可以撤销")).closest(
+    "[data-sonner-toast]",
+  )!;
+  const failure = (await screen.findByText("前一操作未完成")).closest(
+    "[data-sonner-toast]",
+  )!;
+  expect(previous.hasAttribute("data-retiring")).toBe(false);
+  fireEvent.input(screen.getByLabelText("另一项说明"), {
+    target: { value: "下一项" },
+  });
+  expect(previous.hasAttribute("data-retiring")).toBe(true);
+  expect(recover.hasAttribute("data-retiring")).toBe(false);
+  expect(failure.hasAttribute("data-retiring")).toBe(false);
+});
+
+/** 通知只跟随窗口标题区，底部复制按钮滚入滚出都不应改变位置。 */
+it("工作台通知固定在标题下方右侧，滚动不跳动，换页重新测量", async () => {
+  const scene = (workspace: boolean) => (
+    <>
+      <header>窗口操作</header>
+      <NoticeHost dark={false} workspace={workspace} />
+      {workspace && (
+        <div className="workspace">
+          <div className="copy-foot">
+            <button className="copy">测试复制区</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+  const { rerender } = render(scene(true));
+  const area = button("测试复制区");
+  const header = screen.getByText("窗口操作");
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 800, 52),
+  );
+  const root = area.closest(".workspace")!;
+  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, window.innerHeight - 45, 180, 36),
+  );
+  toast.success("工作台操作成功");
+  const host = (await screen.findByText("工作台操作成功")).closest("section")!;
+  expect(
+    host.querySelector(
+      '[data-sonner-toaster][data-x-position="right"][data-y-position="top"]',
+    ),
+  ).toBeTruthy();
+  const offset = () => host.style.getPropertyValue("--notice-top");
+  fireEvent.scroll(root);
+  expect(offset()).toBe("calc(52px + var(--panel-gap))");
+  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, window.innerHeight + 10, 180, 36),
+  );
+  fireEvent.scroll(root);
+  expect(offset()).toBe("calc(52px + var(--panel-gap))");
+  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, window.innerHeight - 64, 180, 36),
+  );
+  fireEvent(window, new Event("resize"));
+  expect(offset()).toBe("calc(52px + var(--panel-gap))");
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 800, 88),
+  );
+  rerender(scene(false));
+  expect(offset()).toBe("calc(88px + var(--panel-gap))");
+});
+
+/** 行内提交先把焦点交回列表，再把整行滚入视口。滚动事件可以早于 Sonner 创建第一张卡片。 */
+it("列表回焦后滚动，首条成功入列时按当前位置避让整组操作", async () => {
+  render(
+    <>
+      <NoticeHost dark={false} workspace={false} />
+      <div data-notice-region>
+        <button>返回记录</button>
+        <button>相邻操作</button>
+      </div>
+    </>,
+  );
+  const trigger = button("返回记录");
+  const list = trigger.closest("[data-notice-region]")!;
+  const rect = vi.spyOn(list, "getBoundingClientRect");
+  rect.mockReturnValue(new DOMRect(0, window.innerHeight - 84, 360, 156));
+  trigger.focus();
+  // 同一节点的位置变了，但高宽不变，不能只靠 ResizeObserver 得知此变化。
+  rect.mockReturnValue(new DOMRect(0, 21, 360, 156));
+  toast.success("记录更名完成");
+  const host = (await screen.findByText("记录更名完成")).closest("section")!;
+  expect(host.style.getPropertyValue("--notice-top")).toBe(
+    "calc(177px + var(--panel-gap))",
+  );
+  expect(document.activeElement).toBe(trigger);
+  rect.mockReturnValue(new DOMRect(0, window.innerHeight - 90, 360, 156));
+  fireEvent.scroll(list);
+  expect(host.style.getPropertyValue("--notice-top")).toBe(
+    "calc(0px + var(--panel-gap))",
+  );
 });

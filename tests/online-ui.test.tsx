@@ -109,7 +109,11 @@ const work = {
 function View({
   cfg = config,
   state = "添加",
+  scope,
+  hasMain,
 }: {
+  scope?: string;
+  hasMain?: boolean;
   cfg?: OnlineLibrary;
   state?: OnlineStatus;
 }) {
@@ -120,6 +124,8 @@ function View({
         active={active}
         setActive={setActive}
         online={cfg}
+        scope={scope}
+        hasMain={hasMain}
         status={() => state}
         {...work}
       >
@@ -185,7 +191,7 @@ it("同一在线行逐个鼠标经过与移出，提示准确且状态变化不�
     screen.getByRole("group", { name: "接口变更影响检查的操作" }),
   );
   const tips = [
-    "作为主提示词进入快捷组合",
+    "更换工作台主提示词，保留其他片段",
     "保留当前内容，追加到组合末尾",
     "保存一份可独立编辑的本地副本",
     "更多操作",
@@ -213,7 +219,9 @@ it("同一在线行逐个鼠标经过与移出，提示准确且状态变化不�
     ["存在差异", "在线和本地均有变化，查看差异"],
   ] as const) {
     app.rerender(<View state={state} />);
-    expect(row.getByRole("button", { name: state })).toBe(save);
+    expect(
+      row.getByRole("button", { name: state + " · 接口变更影响检查" }),
+    ).toBe(save);
     expect(screen.getByRole("tooltip").textContent).toBe(text);
   }
   app.unmount();
@@ -549,6 +557,26 @@ it("模态内查看入口支持鼠标和键盘交替阅读，两者离开后短�
   }
 });
 
+/** 片段不依赖主项未填的字段。复制不覆盖试填状态，切换成员后不能重放旧范围。 */
+it("在线组合仅复制已选片段，重新计算检查区间且不解除输入保护", () => {
+  const { box, field } = trial(catalog, true);
+  const segment = box.getByRole("button", { name: /复制本段 · 附加片段 1/ });
+  click(segment);
+  const [, text, done, source] = work.copy.mock.calls[0];
+  expect(text).toBe(prompts[1].body);
+  expect(done).toBeUndefined();
+  expect(source.segments).toHaveLength(1);
+  expect(source.segments[0]).toMatchObject({ start: 0, end: text.length });
+  expect(source.matches()).toBe(true);
+  input(field("检查范围"), "另一次填写");
+  expect(source.matches()).toBe(false);
+  click(box.getAllByRole("checkbox")[2]);
+  expect(
+    box.queryByRole("button", { name: /复制本段.*最小范围修复/ }),
+  ).toBeNull();
+  expect(field("检查范围").value).toBe("另一次填写");
+});
+
 it("部分勾选只用于复制及工作台，查看差异和另存按整套提交，成功定位新副本", () => {
   const { box, action, field, replace } = trial(catalog, true);
   replace(<View state="存在差异" />);
@@ -618,7 +646,11 @@ it("无关条目刷新或仅变更目录 revision 不打断试填，切换新版
   expect(field("补充说明").getAttribute("aria-required")).toBe("true");
   expect(field("交付范围").getAttribute("aria-required")).toBe("true");
   expect(box.getByText(/尚缺必填项.*补充说明.*交付范围/)).toBeTruthy();
-  expect(action("复制结果").hasAttribute("disabled")).toBe(true);
+  expect(action("复制结果").hasAttribute("disabled")).toBe(false);
+  click(action("复制结果"));
+  expect(document.activeElement).toBe(field("补充说明"));
+  expect(field("补充说明").getAttribute("aria-invalid")).toBe("true");
+  expect(work.copy).not.toHaveBeenCalled();
   input(field("补充说明"), "回归验证");
   input(field("交付范围"), "变更清单");
   click(action("复制结果"));
@@ -645,7 +677,11 @@ it("切换新版保留链接、路径和特殊补充需求，重新校验无效�
   expect(field("任务链接").value).toBe("invalid");
   expect(field("说明文档路径").value).toBe("docs/guide.md");
   expect(field("任务说明").value).toBe("附加内容");
-  expect(action("复制结果").hasAttribute("disabled")).toBe(true);
+  expect(action("复制结果").hasAttribute("disabled")).toBe(false);
+  click(action("复制结果"));
+  expect(document.activeElement).toBe(field("任务链接"));
+  expect(field("任务链接").getAttribute("aria-invalid")).toBe("true");
+  expect(work.copy).not.toHaveBeenCalled();
   input(field("任务链接"), "https://issues.example/bug-7.html");
   click(action("复制结果"));
   const result = work.copy.mock.calls[0][1];
@@ -773,7 +809,11 @@ it("全选组合的新增成员与依赖变化只在主动查看新版后生效"
   expect(box.getByText(/新增 1 个成员.*已按新版顺序选中/)).toBeTruthy();
   expect(field("检查范围").value).toBe("组合范围");
   expect(box.getByText(/尚缺必填项.*交接细则/)).toBeTruthy();
-  expect(action("复制结果").hasAttribute("disabled")).toBe(true);
+  expect(action("复制结果").hasAttribute("disabled")).toBe(false);
+  click(action("复制结果"));
+  expect(document.activeElement).toBe(field("交接细则"));
+  expect(field("交接细则").getAttribute("aria-invalid")).toBe("true");
+  expect(work.copy).not.toHaveBeenCalled();
   expect(work.save).not.toHaveBeenCalled();
   expect(work.useItems).not.toHaveBeenCalled();
 });
@@ -840,7 +880,8 @@ it("搜索数量包含未渲染页，不计隐藏依赖，分类与关键字组�
   expect(rendered()).toBe(40);
   expect(fetch).not.toHaveBeenCalled();
 });
-it("类型筛选与排序组合时数量准确，空目录、无匹配和加载失败有独立提示", async () => {
+/** jsdom 缺少 Radix Select 用于定位当前选项的浏览器方法，只在打开下拉的用例中补充。 */
+async function withSelect(run: () => Promise<void>) {
   const previous = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "scrollIntoView",
@@ -850,6 +891,16 @@ it("类型筛选与排序组合时数量准确，空目录、无匹配和加载�
     configurable: true,
   });
   try {
+    await run();
+  } finally {
+    if (previous)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+}
+
+it("类型筛选与排序组合时数量准确，空目录、无匹配和加载失败有独立提示", () =>
+  withSelect(async () => {
     const v = render(<View cfg={{ ...internal, checkedAt: 1 }} />);
     click(tab("在线提示词库"));
     const choose = async (label: string, name: string) => {
@@ -861,7 +912,9 @@ it("类型筛选与排序组合时数量准确，空目录、无匹配和加载�
       fireEvent.keyDown(option, { key: "Enter" });
       await waitFor(() => expect(trigger.textContent).toBe(name));
     };
-    expect(screen.getByText(/共 3 项 · 上次检查/)).toBeTruthy();
+    expect(
+      document.querySelector(".online-filter [role=status]")?.textContent,
+    ).toMatch(/共 3 项 · 上次检查/);
     await choose("内容类型", "组合");
     expect(screen.getByText(/匹配 1 项，共 3 项/)).toBeTruthy();
     await choose("排序方式", "最近更新");
@@ -894,12 +947,7 @@ it("类型筛选与排序组合时数量准确，空目录、无匹配和加载�
     );
     expect(screen.getByText("暂时无法获取目录")).toBeTruthy();
     expect(screen.queryByText("当前来源暂无内容")).toBeNull();
-  } finally {
-    if (previous)
-      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-  }
-});
+  }));
 
 it("页签完整保留筛选和输入，在线搜索不发送请求", async () => {
   render(<View />);
@@ -939,8 +987,25 @@ it("试填值独立，复制保留特殊字符及用户选择", () => {
   click(screen.getByText("接口变更影响检查"));
   const detail = within(screen.getByRole("dialog"));
   const filled = detail.getByRole("button", { name: "复制结果" });
-  expect(filled.hasAttribute("disabled")).toBe(true);
-  input(detail.getByLabelText("检查范围"), "<address>临时输入$&");
+  // 鼠标和 Ctrl+Enter 都能定位缺项，不能因允许定位就绕过实际复制校验。
+  const target = detail.getByLabelText("检查范围");
+  expect(target.getAttribute("aria-required")).toBe("true");
+  expect(target.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.blur(target);
+  expect(target.getAttribute("aria-invalid")).toBe("false");
+  expect(filled.hasAttribute("disabled")).toBe(false);
+  click(filled);
+  expect(document.activeElement).toBe(target);
+  expect(target.getAttribute("aria-invalid")).toBe("true");
+  expect(work.copy).not.toHaveBeenCalled();
+  input(target, "已更正");
+  expect(target.getAttribute("aria-invalid")).toBe("false");
+  input(target, "");
+  expect(target.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.keyDown(target, { key: "Enter", ctrlKey: true });
+  expect(target.getAttribute("aria-invalid")).toBe("true");
+  expect(work.copy).not.toHaveBeenCalled();
+  input(target, "<address>临时输入$&");
   input(detail.getByLabelText("任务说明"), "追加项");
   expect(filled.hasAttribute("disabled")).toBe(false);
   click(filled);
@@ -1040,10 +1105,10 @@ it("修改已有来源后误关抽屉，继续编辑保留未保存输入，确�
   click(button("管理来源"));
   await sourceAction("编辑来源");
   input(screen.getByLabelText(/来源名称/), "变更中的配置");
-  click(button("关闭"));
+  click(button("关闭来源管理"));
   click(button("继续编辑"));
   expect(screen.getByDisplayValue("变更中的配置")).toBeTruthy();
-  click(button("关闭"));
+  click(button("关闭来源管理"));
   click(button("放弃修改"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(config.saveSource).not.toHaveBeenCalled();
@@ -1225,4 +1290,204 @@ it("所有条目均不兼容时仅给出升级途径，不同时报告空目录"
   click(tab("在线提示词库"));
   expect(button("检查更新")).toBeTruthy();
   expect(screen.queryByText("当前来源暂无内容")).toBeNull();
+});
+
+it("有缓存时刷新沿用上次检查时间和同一筛选行，不用忙碌文字替换", () => {
+  const tree = (refreshing: boolean) => (
+    <View cfg={{ ...config, preview: false, checkedAt: 1000, refreshing }} />
+  );
+  const v = render(tree(false));
+  click(tab("在线提示词库"));
+  const heading = document.querySelector(".online-filter")!;
+  const text = heading.textContent;
+  expect(text).toContain("上次检查");
+  v.rerender(tree(true));
+  expect(heading.textContent).toBe(text);
+  expect(button("正在刷新").getAttribute("aria-busy")).toBe("true");
+  v.rerender(tree(false));
+  expect(heading.textContent).toBe(text);
+});
+
+it("在线目录用现有摘要解释正文末尾和标签命中，不带试填数据或更换匹配顺序", () => {
+  const sample = structuredClone(catalog);
+  sample.prompts[0].body = "普通内容".repeat(50) + "冷链检查清单";
+  sample.prompts[0].tags = ["复测尾差"];
+  render(<View cfg={{ ...config, catalog: sample }} />);
+  click(tab("在线提示词库"));
+  const find = screen.getByPlaceholderText("搜索提示词、组合、标签或贡献者");
+  for (const word of ["冷链检查清单", "复测尾差", "冷链检查清单 复测尾差"]) {
+    input(find, word);
+    const summary = document.querySelector(".online-description")?.textContent;
+    for (const token of word.split(" ")) expect(summary).toContain(token);
+  }
+  input(find, "");
+  expect(document.querySelector(".online-description")?.textContent).toBe(
+    sample.prompts[0].description,
+  );
+});
+
+it("在线列表和详情共享工作台作用范围，空组首项成为主项，部分选择分别解释每个动作", () => {
+  const app = render(<View hasMain={false} scope="禅道 Bug 组" />);
+  click(tab("在线提示词库"));
+  const name = catalog.combinations[0].name;
+  const row = within(screen.getByRole("group", { name: name + "的操作" }));
+  const action = (label: string) =>
+    row.getByRole("button", { name: label + " · " + name });
+  expect(action("追加到组合").getAttribute("aria-description")).toMatch(
+    /禅道 Bug 组.*主提示词/,
+  );
+  expect(action("使用").getAttribute("aria-description")).toContain(
+    "禅道 Bug 组",
+  );
+  expect(action("添加到常用组合").getAttribute("aria-description")).toContain(
+    "整套",
+  );
+  app.rerender(<View hasMain scope="禅道任务组" />);
+  expect(action("使用").getAttribute("aria-description")).toMatch(
+    /替换禅道任务组/,
+  );
+  click(screen.getByText(name));
+  const box = within(screen.getByRole("dialog"));
+  const desc = (label: string) =>
+    box.getByRole("button", { name: label }).getAttribute("aria-description");
+  click(box.getAllByRole("checkbox")[2]);
+  expect(desc("使用所选")).toMatch(/所选 2 项.*替换禅道任务组/);
+  expect(desc("追加所选")).toMatch(/所选 2 项.*禅道任务组/);
+  expect(desc("复制所选")).toContain("检查范围");
+  expect(desc("添加到常用组合")).toContain("先全选");
+  click(box.getAllByRole("checkbox")[3]);
+  expect(desc("使用所选")).toMatch(
+    /所选 1 项.*禅道任务组主提示词.*保留其他片段/,
+  );
+  input(screen.getByLabelText("检查范围"), "不会透露试填");
+  expect(desc("复制所选")).toContain("不修改工作台");
+  expect(desc("复制所选")).not.toContain("不会透露试填");
+  click(box.getAllByRole("checkbox")[1]);
+  for (const label of ["复制所选", "使用所选", "追加所选"]) {
+    expect(desc(label)).toContain("至少选择");
+    expect(box.getByRole("button", { name: label })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  }
+});
+
+it("同名在线模板、组合按当前筛选后的行区分，打开详情仍使用原身份", () => {
+  const sample = structuredClone(catalog);
+  sample.prompts[0].name = sample.combinations[0].name = "同名入口";
+  sample.prompts[0].body = "筛选专用词 {{检查范围}}";
+  render(<View cfg={{ ...config, catalog: sample }} />);
+  click(tab("在线提示词库"));
+  for (const i of [1, 2]) {
+    const label = "同名入口 · 第 " + i + " 项";
+    const row = within(screen.getByRole("group", { name: label + "的操作" }));
+    expect(row.getByRole("button", { name: "使用 · " + label })).toBeTruthy();
+    expect(
+      row.getByRole("button", { name: label + "的更多操作" }),
+    ).toBeTruthy();
+    click(row.getByRole("button", { name: "追加到组合 · " + label }));
+    expect(work.useItems.mock.calls.at(-1)?.[0]).toHaveLength(i === 1 ? 1 : 3);
+  }
+  input(
+    screen.getByPlaceholderText("搜索提示词、组合、标签或贡献者"),
+    sample.prompts[1].name,
+  );
+  expect(button("使用 · 同名入口")).toBeTruthy();
+  click(button("查看详情 · 同名入口"));
+  expect(
+    screen.getByRole("dialog").querySelectorAll(".prompt-member"),
+  ).toHaveLength(4);
+});
+
+it("同时命中目录描述、标签、组合分类和长正文两端时保留每一处依据", () => {
+  const sample = structuredClone(catalog);
+  sample.prompts[0].body = "货物入库" + "模拟".repeat(120) + "发货追踪";
+  sample.combinations[0].description = "收货确认";
+  sample.combinations[0].tags = ["冷链"];
+  sample.combinations[0].category = "规范";
+  render(<View cfg={{ ...config, catalog: sample }} />);
+  click(tab("在线提示词库"));
+  const search = screen.getByPlaceholderText("搜索提示词、组合、标签或贡献者");
+  const terms = ["收货确认", "冷链", "货物入库", "发货追踪", "规范"];
+  for (const query of [terms.join(" "), [...terms].reverse().join(" ")]) {
+    input(search, query);
+    const description = document.querySelector(
+      ".online-description",
+    )!.textContent;
+    for (const term of terms) expect(description).toContain(term);
+  }
+  // 超过高亮长度仍然按全量关键词查找，不能因为末尾不匹配就返回命中。
+  input(search, "收货确认 ".repeat(60) + "发货追踪");
+  expect(document.querySelectorAll(".online-row")).toHaveLength(1);
+  input(search, "收货确认 ".repeat(60) + "没有的词");
+  expect(document.querySelectorAll(".online-row")).toHaveLength(0);
+});
+
+it("在线精选按相关度，同日同分保持目录顺序，日期模式先用所选日期再比较得分", () =>
+  withSelect(async () => {
+    const feed = structuredClone(catalog);
+    feed.combinations = [];
+    feed.prompts = Array.from({ length: 3 }, (_, i) => ({
+      ...catalog.prompts[0],
+      id: catalog.prompts[i].id,
+      name: i === 0 ? "首条精确内容" : "顺序 " + i,
+      updatedAt: i === 0 ? "2026-01-02" : "2026-01-03",
+      body: "精确内容",
+    }));
+    render(<View cfg={{ ...config, catalog: feed }} />);
+    click(tab("在线提示词库"));
+    const names = () =>
+      Array.from(
+        document.querySelectorAll(".online-summary strong"),
+        (s) => s.textContent,
+      );
+    const field = screen.getByPlaceholderText("搜索提示词、组合、标签或贡献者");
+    input(field, "精确内容");
+    expect(names()).toEqual(["首条精确内容", "顺序 1", "顺序 2"]);
+    const sort = screen.getByRole("combobox", { name: "排序方式" });
+    fireEvent.keyDown(sort, { key: "Enter" });
+    const latest = await screen.findByRole("option", { name: "最近更新" });
+    latest.focus();
+    fireEvent.keyDown(latest, { key: "Enter" });
+    await waitFor(() =>
+      expect(names()).toEqual(["顺序 1", "顺序 2", "首条精确内容"]),
+    );
+    input(field, "");
+    expect(names()).toEqual(["顺序 1", "顺序 2", "首条精确内容"]);
+  }));
+
+it("在线试填只在当前选择内标记首个缺项，隐藏再选回后重新校验", () => {
+  const base = structuredClone(catalog);
+  base.prompts[1].body = "提交 {{交付范围}}";
+  const { box, action, field } = trial(base, true);
+  const rows = box.getAllByRole("checkbox");
+  input(field("检查范围"), "接口");
+  click(action("复制结果"));
+  expect(document.activeElement).toBe(field("交付范围"));
+  expect(field("交付范围").getAttribute("aria-invalid")).toBe("true");
+  click(rows[2]);
+  expect(box.queryByLabelText("交付范围")).toBeNull();
+  click(rows[2]);
+  expect(field("交付范围").getAttribute("aria-invalid")).toBe("false");
+  expect(work.copy).not.toHaveBeenCalled();
+  expect(action("使用").hasAttribute("disabled")).toBe(false);
+});
+
+/** 成员详情是独立阅读层，退出不能应用、复制或重置仍在填写的组合。 */
+it("查看组合成员后回到该行，保持部分选择和试填", async () => {
+  const { box, field } = trial(catalog, true);
+  input(field("检查范围"), "已有填写");
+  const check = box.getAllByRole("checkbox")[2];
+  click(check);
+  const inspect = box.getByRole("button", { name: "查看最小范围修复" });
+  inspect.focus();
+  click(inspect);
+  const dialog = screen.getByRole("dialog", { name: "最小范围修复" });
+  expect(document.activeElement).toBe(within(dialog).getByRole("heading"));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(inspect));
+  expect(check).toHaveProperty("checked", false);
+  expect(field("检查范围").value).toBe("已有填写");
+  expect(work.useItems).not.toHaveBeenCalled();
+  expect(work.copy).not.toHaveBeenCalled();
 });

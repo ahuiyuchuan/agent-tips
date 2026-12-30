@@ -5,16 +5,23 @@
 import { useLayoutEffect, useRef, useId } from "react";
 import { ClipboardPaste } from "lucide-react";
 import { toast } from "sonner";
-import { linkKey, validUrl, type compose } from "../lib/prompts";
+import {
+  linkKey,
+  validUrl,
+  materialTypeError,
+  type compose,
+} from "../lib/prompts";
 import {
   materialFieldKinds,
   materialHint,
   isMaterialField,
 } from "../lib/material-fields";
 import { MaterialButton, ReferenceList } from "./References";
+import type { indexMaterials } from "../lib/zentao";
 import { useReferences } from "../hooks/useReferences";
 import { descriptions, pathsIn } from "../lib/references";
 import { FieldLabel } from "./ui";
+import { focusFieldError } from "./ui/scroll";
 import { HelpTip } from "./ui/HelpTip";
 import { HoverTip } from "./ui/HoverTip";
 
@@ -26,7 +33,8 @@ export function PromptFields({
   invalidField,
   prefix,
   sources,
-  sourceNames,
+  ticketSource,
+  projectMaterials,
   batch,
   openZen,
   workbench = false,
@@ -38,7 +46,9 @@ export function PromptFields({
   invalidField?: string;
   prefix: string;
   sources?: Record<string, string>;
-  sourceNames?: Record<string, string>;
+  /** 仅保护依赖工单的项目资料与当前链接。纯手填和本机选择不依赖待办核实。 */
+  ticketSource?: "checking" | "ready" | "unverified";
+  projectMaterials?: ReturnType<typeof indexMaterials>;
   batch?: boolean;
   openZen?: () => void;
   /** 同一字段可用于编辑弹窗和工作台，只有工作台左栏使用文字操作。 */
@@ -57,12 +67,24 @@ export function PromptFields({
     },
     [context, values],
   );
+  // 提交事件已将焦点移到目标控件，新增的错误说明要等本次渲染后才能计算范围。
+  // 仅调整仍在焦点内的这一组。返回页面、切换场景或其他字段正在输入时不主动抢焦点。
+  useLayoutEffect(() => {
+    if (!invalidField) return;
+    const field = document.getElementById(prefix + invalidField);
+    if (field && field === document.activeElement)
+      focusFieldError(field, field.closest(".group-field"));
+  }, [prefix, invalidField]);
   const paths = result.fields.flatMap((key) =>
     isMaterialField(key) && Object.hasOwn(values, key)
       ? pathsIn(values[key])
       : [],
   );
-  const { states } = useReferences(paths.length ? paths : "");
+  const {
+    states,
+    error: inspectionError,
+    refresh,
+  } = useReferences(paths.length ? paths : "");
   const paste = async () => {
     const request = generation.current;
     const node = links.current;
@@ -90,7 +112,8 @@ export function PromptFields({
       );
     } catch {
       if (request !== generation.current) return;
-      links.current?.focus();
+      if (document.activeElement === document.body)
+        links.current?.focus({ preventScroll: true });
       toast.error("无法读取剪贴板，请按 Ctrl + V 粘贴");
     }
   };
@@ -107,38 +130,33 @@ export function PromptFields({
         const label =
           key === linkKey ? (batch ? "手动追加链接" : "任务链接") : key;
         const id = uid + "-feedback-" + index;
-        const path = material ? pathsIn(value)[0] : undefined;
+        const files = material ? pathsIn(value) : [];
+        const path = files[0];
         const state = path ? (states.get(path) ?? "unknown") : undefined;
+        const unavailable = files
+          .map((p) => states.get(p))
+          .find(
+            (s) => s === "missing" || s === "denied" || s === "unsupported",
+          );
+        const mismatch = materialTypeError(key, value, states);
         let error =
-          invalidField && result.missing.includes(key) ? "请填写" + label : "";
-        if (key === linkKey && result.errors.length) error = result.errors[0];
-        if (material && value.trim()) {
-          if (kind === "file" && state === "folder") error = "请选择文件";
-          else if (
-            kind === "folder" &&
-            (state === "file" || state === "locationOnly")
-          )
-            error = "请选择文件夹";
-          else if (
-            state === "missing" ||
-            state === "denied" ||
-            state === "unsupported"
-          )
-            error = descriptions[state];
-          else if (
-            /^https?:/i.test(value.trim()) &&
-            (kind || !validUrl(value.trim()))
-          )
-            error = kind
-              ? kind === "folder"
-                ? "请选择文件夹"
-                : "请选择文件"
-              : "请填写完整的 HTTP 或 HTTPS 网址";
-        }
+          invalidField === key && result.missing.includes(key)
+            ? "请填写" + label
+            : "";
+        if (
+          key === linkKey &&
+          result.issue?.target === "field" &&
+          result.issue.field === key
+        )
+          error = result.issue.message;
+        if (mismatch) error = mismatch;
+        else if (unavailable) error = descriptions[unavailable];
         const hint = material ? materialHint(key, material) : "";
         const status =
           state === "unknown"
-            ? "尚未检查"
+            ? inspectionError
+              ? ""
+              : "尚未检查"
             : state === "locationOnly"
               ? "仅支持定位"
               : state === "folder"
@@ -149,7 +167,28 @@ export function PromptFields({
                     ? "按原文保留，未检查本地路径"
                     : "";
         // 填写规则按需阅读，字段下方只保留当前值的检查结果或错误。
-        const feedback = error || status;
+        // 历史规则中已存在的同名异值不能由数组顺序决定。手填始终优先，核对前不提供自动候选。
+        const entry = !value.trim() ? projectMaterials?.get(key) : undefined;
+        const source = entry
+          ? entry.conflict
+            ? undefined
+            : entry.first.value
+          : sources && Object.hasOwn(sources, key) && !value.trim()
+            ? sources[key]
+            : undefined;
+        const dependsOnTicket = !!entry || key === linkKey;
+        const sourceHint = !dependsOnTicket
+          ? ""
+          : ticketSource === "checking"
+            ? "正在核实工单，请稍候"
+            : ticketSource === "unverified"
+              ? "请先核实工单再填入项目资料"
+              : "";
+        const feedback =
+          error ||
+          (entry?.conflict
+            ? "同名变量对应不同资料，请核对项目规则或手动填写"
+            : status);
         const validation = {
           "aria-invalid": !!error,
           "aria-describedby": feedback ? id : undefined,
@@ -167,18 +206,32 @@ export function PromptFields({
                 {hint && <HelpTip title={label + "可填写什么"}>{hint}</HelpTip>}
               </div>
               <div className="field-actions">
-                {sources && Object.hasOwn(sources, key) && !values[key] && (
-                  <button
-                    className={action + " source-action"}
-                    type="button"
-                    onClick={() => setField(key, sources[key], true)}
-                  >
-                    {sourceNames?.[key]
-                      ? "填入「" + sourceNames[key] + "」"
-                      : key === linkKey
-                        ? "引用当前工单"
-                        : "引用工作台"}
-                  </button>
+                {source !== undefined && (
+                  <HoverTip content={sourceHint}>
+                    <button
+                      className={action + " source-action"}
+                      type="button"
+                      // 后台刷新不移走工作台上正在浏览的键盘焦点。快捷追问沿用原生禁用和相邻说明。
+                      disabled={!entry && !!sourceHint}
+                      aria-disabled={!!sourceHint || undefined}
+                      aria-description={sourceHint || undefined}
+                      aria-busy={
+                        (dependsOnTicket && ticketSource === "checking") ||
+                        undefined
+                      }
+                      onClick={() => {
+                        if (!sourceHint) setField(key, source, true);
+                      }}
+                    >
+                      {entry
+                        ? "填入「" + entry.first.name + "」"
+                        : key === linkKey
+                          ? ticketSource
+                            ? "引用当前工单"
+                            : "引用工作台链接"
+                          : "引用工作台"}
+                    </button>
+                  </HoverTip>
                 )}
                 {key === linkKey && openZen && (
                   <button type="button" className={action} onClick={openZen}>
@@ -198,8 +251,13 @@ export function PromptFields({
                     key={context}
                     workbench={workbench}
                     kind={kind}
+                    reconnect={!!unavailable || !!mismatch}
                     value={value}
-                    change={(v) => setField(key, v)}
+                    change={(v) => {
+                      // 路径文字没有变化也可能是原文件刚恢复。沿用合并检查，不制造一次空的填写修改。
+                      if (v === value) refresh();
+                      else setField(key, v);
+                    }}
                   />
                 )}
               </div>

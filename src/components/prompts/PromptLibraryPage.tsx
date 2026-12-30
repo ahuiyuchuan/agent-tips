@@ -6,12 +6,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { ExternalLink, Database, RefreshCw, Settings2 } from "lucide-react";
 import { toast } from "sonner";
-import type { OnlineLibrary } from "../../hooks/useOnlinePrompts";
-import type {
-  OnlineItem,
-  OnlinePrompt,
-  OnlineStatus,
-} from "../../lib/online/catalog";
+import type { OnlineActions } from "./onlineActions";
 import { Actions } from "../ui";
 import { openHelp } from "./HelpLink";
 import { onlineError } from "../../lib/online/errors";
@@ -22,27 +17,6 @@ import { Select } from "../ui/select";
 import { OnlinePromptList } from "./OnlinePromptList";
 import { SourceManagerPanel } from "./SourceManagerPanel";
 import "../../styles/online.css";
-
-/** 仅在本地写入成功后通知仍打开的详情，查看动作绑定实际提交的本地 ID。 */
-export type DetailSaved = (message: string, view?: () => void) => void;
-
-/** 列表和详情共用的操作，复制及持久化都交回工作台已有的确认、锁定与历史逻辑。 */
-export interface OnlineActions {
-  online: OnlineLibrary;
-  onCheckUpdate?: () => void;
-  viewLocal?: (item: OnlineItem) => void;
-  status: (item: OnlineItem) => OnlineStatus;
-  save: (item: OnlineItem, saved?: DetailSaved) => void;
-  useItems: (
-    items: OnlinePrompt[],
-    append: boolean,
-    values?: Record<string, string>,
-    /** 只有真正使用成功时才关闭试填窗口，工作台校验失败和取消确认仍可返回修改。 */
-    applied?: () => void,
-  ) => void;
-  copy: (name: string, text: string, done?: () => void) => void;
-  busy: boolean;
-}
 
 interface Props extends OnlineActions {
   children: ReactNode;
@@ -164,6 +138,7 @@ export function PromptLibraryPage({
         aria-labelledby={prefix + "-tab-local"}
         hidden={active}
       >
+        {!active && actions.copyFeedback}
         {children}
       </div>
       <div

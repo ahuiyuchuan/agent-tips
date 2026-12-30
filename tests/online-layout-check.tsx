@@ -6,6 +6,9 @@
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { BookOpen } from "lucide-react";
+import { WindowBar } from "../src/components/WindowBar";
+import { createAppendPlanner } from "../src/lib/online/import";
 import { GlobalSearch } from "../src/components/GlobalSearch";
 import { PromptLibraryPage } from "../src/components/prompts/PromptLibraryPage";
 import { defaults } from "../src/data/defaults";
@@ -255,10 +258,11 @@ function measure(reduced: boolean) {
   const panel = document.querySelector(".source-panel");
   if (panel) {
     if (
-      panel.getBoundingClientRect().width !==
-        (document.documentElement.dataset.density === "comfortable"
-          ? 460
-          : 420) ||
+      panel.getBoundingClientRect().width !== Math.min(420, innerWidth) ||
+      // 来源抽屉自身占满右侧，只检查同层遮罩。上方二次确认仍保留自己的窗口按钮。
+      panel.getBoundingClientRect().top !== 0 ||
+      get(".source-panel-head").getBoundingClientRect().top !== 0 ||
+      panel.previousElementSibling?.querySelector(".modal-drag-strip") ||
       get(".source-panel-head").offsetHeight !== 52
     )
       errors.add("抽屉或标题区尺寸异常");
@@ -287,6 +291,18 @@ function measure(reduced: boolean) {
         : panel
           ? ".source-panel-footer button"
           : ".library-tools button,.online-recovery button,.online-row:first-child .online-actions button";
+  // 长组合里的问号说明和不可用按钮有独立的读屏文本。只量横向溢出或按钮中心，
+  // 发现不了读屏文本脱离内层滚动区后撑大的外框。初始、部分勾选和叠层确认都复核底层。
+  for (const detail of document.querySelectorAll<HTMLElement>(
+    ".modal > .prompt-detail",
+  )) {
+    const dialog = detail.parentElement!;
+    const overflow = dialog.scrollHeight - dialog.clientHeight;
+    if (overflow > 1 || dialog.scrollTop > 1)
+      errors.add(
+        `在线详情外框出现第二层滚动 ${overflow}px，偏移 ${dialog.scrollTop}px`,
+      );
+  }
   const layers = document.querySelectorAll(".modal");
   const buttons =
     layers.length > 1
@@ -326,9 +342,7 @@ async function run(
         <div className="shell">
           <aside />
           <main>
-            <header>
-              <h1>提示词库</h1>
-            </header>
+            <WindowBar title="提示词库" icon={BookOpen} />
             <div className="library-host">
               <PromptLibraryPage
                 active
@@ -530,6 +544,10 @@ async function run(
         useCombo={idle}
         appendCombo={idle}
         selectedIds={[rows[0].id]}
+        appendPlan={createAppendPlanner(
+          rows.slice(0, 1),
+          new Map(rows.map((p) => [p.id, p])),
+        )}
         appendScope="当前快捷组合"
         appendPrompt={idle}
       />

@@ -28,15 +28,52 @@
   width: 100%;
 }
 .backup-list {
-  max-height: min(14rem, 50dvh);
+  max-height: min(192px, 50dvh);
   margin-top: var(--panel-gap);
 }
 .backup-list .backup-item {
   padding: 8px 12px;
-  border-radius: var(--r-control);
+  border-radius: 12px;
   background: var(--bg-subtle);
   flex-wrap: wrap;
-  gap: var(--panel-gap);
+  gap: 8px;
+}
+/* 同一行的紧凑工具组和编辑态各占一行宽度，按实际可用空间折行。
+   备份别名按紧凑输入高度处理，校验原因和退出清理的后果紧邻输入，不撑宽外层。 */
+.backup-editor > div {
+  gap: 6px;
+}
+.backup-editor input.field {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
+}
+.backup-editor .icon {
+  width: 24px;
+  height: 24px;
+}
+.backup-editor .icon svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.backup-actions .icon {
+  width: 28px;
+  height: 28px;
+}
+.backup-actions .icon.danger {
+  color: var(--danger);
+}
+.settings-card .backup-actions .btn {
+  height: 28px;
+  padding-inline: 8px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
+}
+.backup-actions :is(.btn, .icon) svg.lucide {
+  width: 12px;
+  height: 12px;
 }
 .backup-item + .backup-item {
   margin-top: 6px;

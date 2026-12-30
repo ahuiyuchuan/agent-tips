@@ -4,6 +4,13 @@
   --fs-caption: 12px;
   --fs-body: 13px;
   --lh-body: 20px;
+  --fs-strong: 14px;
+  --lh-strong: 20px;
+  --fs-title: 16px;
+  --fs-page: 18px;
+  --lh-page: 26px;
+  --rail-item-width: 36px;
+  --lh-title: 24px;
   --fs-section: 15px;
   --lh-section: 22px;
   --nav-height: 28px;
@@ -14,6 +21,13 @@ html[data-density="comfortable"] {
   --fs-caption: 13px;
   --fs-body: 14px;
   --lh-body: 22px;
+  --fs-strong: 15px;
+  --lh-strong: 22px;
+  --fs-title: 18px;
+  --fs-page: 20px;
+  --lh-page: 28px;
+  --rail-item-width: 40px;
+  --lh-title: 26px;
   --fs-section: 16px;
   --lh-section: 24px;
   --control: 36px;
@@ -23,44 +37,19 @@ html[data-density="comfortable"] {
   --panel-inset: 14px;
   --panel-gap: 10px;
 }
-html[data-density="comfortable"] :is(.btn, .mini, .icon, .setting-row) {
+html[data-density="comfortable"] :is(.btn, .mini, .icon) {
   column-gap: 8px;
 }
-html[data-density="comfortable"]
-  :is(
-    .setting-note,
-    .settings-card p.muted,
-    .muted.text-caption,
-    .hover-tip,
-    .help-card,
-    .menu,
-    .select-popup
-  ) {
-  font-size: var(--fs-caption);
-}
-html[data-density="comfortable"] :is(.setting-row, .setting-stack) {
-  row-gap: var(--panel-gap);
-}
+/* 字体角色直接取根变量。按密度覆盖整行会让版本、弹层和菜单失去各自的层次。 */
 html[data-density="comfortable"] .side-list .combo {
   min-height: var(--nav-height);
 }
 html[data-density="comfortable"] :is(.page-tabs, .page-tabs button) {
   min-height: 40px;
 }
-html[data-density="comfortable"] .modal {
-  padding: 18px;
-}
-html[data-density="comfortable"] .source-panel {
-  width: min(460px, 100vw);
-}
-html[data-density="comfortable"] .settings-card > .setting-row {
-  padding-block: var(--panel-inset);
-}
-html[data-density="comfortable"] .segments button {
+/* 分类的文字和统计可以换行，首行必须容纳舒适密度的按钮和上下内边距。 */
+html[data-density="comfortable"] .library-categories button {
   min-height: var(--control-sm);
-}
-html[data-density="comfortable"] .rail .nav {
-  height: 36px;
 }
 html.app-theme-changing * {
   transition: none !important;
@@ -73,48 +62,52 @@ html[data-window-hidden] :is(.animate-spin, .animate-pulse) {
   flex: 1;
   min-width: 0;
 }
-.change-tag {
-  padding: 2px 6px;
-  border-radius: var(--r-control);
-  background: var(--bg-subtle);
-  color: var(--text-2);
-}
+/* 摘要正文占用弹窗标题与页脚之间的剩余空间。横向留白由公共弹窗提供。 */
 .whats-new-content {
+  min-height: 0;
+  flex: auto;
   display: grid;
-  gap: 12px;
-  max-height: min(62vh, 560px);
-  padding-right: 4px;
+  grid-auto-rows: max-content;
+  gap: 20px;
+  margin-inline: -24px;
+  padding: 16px 24px;
 }
 .whats-new-version {
   min-width: 0;
-}
-.whats-new-version-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .whats-new-release-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-width: 0;
 }
-.whats-new-release-heading .mini {
-  flex: 0 0 auto;
+.whats-new-release-heading h3 {
+  font-size: var(--fs-strong);
+  line-height: var(--lh-strong);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.whats-new-content button {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
   gap: 4px;
   color: var(--text-2);
 }
-.whats-new-release-heading .mini:hover {
-  color: var(--action-text);
+.whats-new-content button:hover {
+  color: var(--text-1);
 }
-.whats-new-release-heading .mini svg.lucide {
-  width: 13px;
-  height: 13px;
+.whats-new-content button svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.whats-new-content .whats-new-release-heading svg.lucide {
+  width: 12px;
+  height: 12px;
 }
 .whats-new-list {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   margin: 8px 0 0;
   padding: 0;
   list-style: none;
@@ -123,10 +116,16 @@ html[data-window-hidden] :is(.animate-spin, .animate-pulse) {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: start;
-  gap: 10px;
-  min-width: 0;
-  line-height: 1.5;
+  gap: 8px;
   overflow-wrap: anywhere;
+}
+.change-tag {
+  font-weight: 500;
+  margin-top: 2px;
+  padding-inline: 6px;
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+  color: var(--text-2);
 }
 .recovery-screen {
   height: 100dvh;

@@ -184,11 +184,11 @@ export function SourceEditor({
       if (hasRequest.current) cancel.current();
     };
   }, []);
-  // 外部恢复设置时，旧草稿和临时令牌不应复活。保存自身返回的新设置由 saved 统一处理。
-  useEffect(() => {
-    if (settings !== initialSettings.current && active.current !== "save")
-      back();
-  }, [settings, back]);
+  // 原生保存回执与查询订阅可能分两次提交。按本次渲染的状态判断，避免稍后执行的
+  // effect 看到已解锁的操作又调用普通返回，覆盖 saved 指定的来源行。外部替换仍立即清除临时令牌。
+  useLayoutEffect(() => {
+    if (settings !== initialSettings.current && pending !== "save") back();
+  }, [settings, pending, back]);
 
   /** 仅撤销这个表单的临时下载；原来源缓存和凭据由原生端按实际认证结果处理。 */
   const invalidate = (stopping = false) => {
@@ -757,6 +757,7 @@ export function SourceEditor({
       </div>
       {gate && (
         <Modal
+          confirmation={gate.kind === "discard" ? "danger" : "info"}
           title={
             gate.kind === "http"
               ? "使用 HTTP 连接？"

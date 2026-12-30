@@ -8,6 +8,8 @@ import { sourceOf, type Share } from "../packages";
 import { roleOf } from "../workflow";
 import {
   withCombos,
+  issueKind,
+  appendPromptIds,
   type Library,
   type Prompt,
   type Combo,
@@ -168,9 +170,30 @@ export function compareLibrary(
           ? "有更新"
           : "已添加";
   };
+  const combinationsById = new Map(
+    catalog?.combinations.map((item) => [item.id, item]),
+  );
   const members = (item: OnlineItem) =>
     "ids" in item ? item.ids.map((id) => onlineById.get(id)!) : [item];
-  return { status, find, members, onlineById, localById };
+  // 确认期间来源可能重用旧修订号。先比完整目录项，再按声明顺序核对依赖，
+  // 包括暂时取消勾选的成员；不以工作台临时 ID、名称或指纹代替原始条目。
+  const currentItem = (item: OnlineItem, original: OnlinePrompt[]) => {
+    const current =
+      "ids" in item ? combinationsById.get(item.id) : onlineById.get(item.id);
+    return (
+      !!current &&
+      (current === item || JSON.stringify(current) === JSON.stringify(item)) &&
+      original.length === ("ids" in current ? current.ids.length : 1) &&
+      original.every((p, index) => {
+        const id = "ids" in current ? current.ids[index] : current.id;
+        const now = onlineById.get(id);
+        return (
+          !!now && (p === now || JSON.stringify(p) === JSON.stringify(now))
+        );
+      })
+    );
+  };
+  return { status, find, members, onlineById, localById, currentItem };
 }
 
 export interface SaveRequest {
@@ -204,13 +227,19 @@ export function requestCurrent(
         !!current &&
         local?.origin === origin &&
         local.version === current.version &&
-        definition(current) === local.upstream
+        p.name === current.name &&
+        p.body === current.body &&
+        p.category === current.category &&
+        !!p.constraint === !!current.dependencyOnly &&
+        roleOf(p) === roleOf(current)
       );
     }) &&
     (!request.combo ||
       catalog.combinations.some(
         (c) =>
           c.id === request.combo?.online?.id &&
+          request.combo.online.origin === origin &&
+          request.combo.online.version === c.version &&
           c.name === request.combo.name &&
           c.ids.length === request.templates.length &&
           c.ids.every((id, i) => id === request.templates[i]?.online?.id),
@@ -466,20 +495,142 @@ export function reconcileSelection(
 }
 
 /**
- * @param selected 当前组合的有序内容。
- * @param incoming 当前来源中用户选择的快照。
- * @returns 去重后的待追加项和同一来源中版本不同的目标，已添加到本地的等价副本也能识别。
+ * 在菜单打开前和实际执行前按同一份工作台内容计算可追加项。原始顺序留给 reconcileSelection
+ * 复核换版，不能提前换掉快照的 ID，否则用户确认前就会丢失同来源差异。
+ * @param selected 当前编辑组的有序模板，含未保存的在线快照
+ * @param local 本地提示词索引，只有此索引中的模板可从本地入口追加
+ * @returns 接受有序模板 ID 和是否为整套组合的函数。count 仅计新增位置，versions 单独表示原位换版。
  */
-export function matchSnapshots(selected: Prompt[], incoming: Prompt[]) {
+export function createAppendPlanner(
+  selected: Prompt[],
+  local: ReadonlyMap<string, Prompt>,
+) {
+  const current = selected.map((p) => p.id);
+  const present = new Set(current);
+  const snapshots = selected.some((p) => p.online && !local.has(p.id));
+  const primary = selected[0];
+  const kind = primary && issueKind(primary);
+  return (incoming: string[], combo: boolean) => {
+    const additions: string[] = [];
+    let conflict = false;
+    let missing = false;
+    for (const [index, id] of incoming.entries()) {
+      const candidate = local.get(id);
+      if (!candidate) {
+        missing = true;
+        continue;
+      }
+      // 单条追加不擅自决定用途。组合主项按现有用途过滤，同一来源的快照交给换版确认。
+      const currentOrigin =
+        primary?.online &&
+        candidate.online &&
+        !local.has(primary.id) &&
+        identity(primary.online) === identity(candidate.online);
+      const different =
+        primary &&
+        !index &&
+        primary.id !== id &&
+        !currentOrigin &&
+        roleOf(candidate);
+      const type = issueKind(candidate);
+      if (combo && (different || (kind && type && kind !== type))) {
+        conflict = true;
+        continue;
+      }
+      if (!present.has(id)) additions.push(id);
+    }
+    const ids = appendPromptIds(current, additions);
+    const planned =
+      snapshots && additions.length
+        ? reconcileSelection(
+            [
+              ...selected,
+              ...ids.slice(current.length).map((id) => local.get(id)!),
+            ],
+            current,
+            local,
+          )
+        : undefined;
+    const count = (planned?.ids.length ?? ids.length) - current.length;
+    const versions = planned?.versions ?? 0;
+    const blocked = missing
+      ? "部分提示词已失效"
+      : count || versions
+        ? ""
+        : conflict
+          ? "无可追加项"
+          : "已选";
+    return { ids, count, versions, conflict, blocked };
+  };
+}
+
+/**
+ * 在线入口共用一份应用结果，避免根据显示名称或正文相同把另一个来源的引用当作当前版本。
+ * @param selected 当前正在编辑的工单组或工作台，按选择顺序排列。
+ * @param incoming 当前来源中用户选择的快照。单条使用时只换主项，整组选用时遵循目录顺序。
+ * @param append 是否原位更换同源不同内容的版本并追加新片段，默认为追加。
+ * @returns 追加的净增项、原位换版映射、实际应用顺序和版本是否完全未变。无输入时保留原组。
+ */
+export function matchSnapshots(
+  selected: Prompt[],
+  incoming: Prompt[],
+  append = true,
+) {
   const versions = new Map<string, Prompt>();
   const unique: Prompt[] = [];
-  for (const p of incoming) {
-    const current = selected.find(
-      (c) => c.online && p.online && identity(c.online) === identity(p.online),
-    );
-    if (current && !same(current, p)) versions.set(current.id, p);
-    else if (!current && ![...selected, ...unique].some((c) => same(c, p)))
-      unique.push(p);
+  const byOrigin = new Map<string, Prompt>();
+  // 用正文原字符串分桶，再比较影响生成的三项元数据。无需拼接整份长正文，也不用在每次追加时复制数组。
+  const byBody = new Map<string, Set<string>>();
+  const remember = (p: Prompt) => {
+    const kind = JSON.stringify([p.category, p.constraint, roleOf(p)]);
+    let kinds = byBody.get(p.body);
+    if (!kinds) {
+      kinds = new Set();
+      byBody.set(p.body, kinds);
+    }
+    if (kinds.has(kind)) return false;
+    kinds.add(kind);
+    return true;
+  };
+  for (const p of selected) {
+    remember(p);
+    if (p.online) {
+      const key = identity(p.online);
+      if (!byOrigin.has(key)) byOrigin.set(key, p);
+    }
   }
-  return { versions, unique };
+  for (const p of incoming) {
+    const current = p.online && byOrigin.get(identity(p.online));
+    if (current) {
+      if (!same(current, p)) versions.set(current.id, p);
+    } else if (remember(p)) unique.push(p);
+  }
+  const first = incoming[0];
+  const sameSource = (a: Prompt, b: Prompt) =>
+    !!a.online && !!b.online && identity(a.online) === identity(b.online);
+  // 单项使用时把原有等价附加项提升为主项。整套替换无需再对每个旧成员重复运行追加计划。
+  const proposed =
+    append || !first
+      ? [...selected.map((p) => versions.get(p.id) ?? p), ...unique]
+      : incoming.length > 1
+        ? incoming
+        : [
+            first,
+            ...selected
+              .slice(1)
+              .filter((p) => !sameSource(p, first) && !same(p, first)),
+          ];
+  const unchanged =
+    proposed.length === selected.length &&
+    proposed.every((p, i) => {
+      const old = selected[i];
+      return (
+        p === old ||
+        (sameSource(p, old) &&
+          p.online?.version === old.online?.version &&
+          p.name === old.name &&
+          same(p, old))
+      );
+    });
+  return { versions, unique, proposed, unchanged };
 }

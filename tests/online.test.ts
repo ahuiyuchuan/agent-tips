@@ -19,6 +19,7 @@ import {
   snapshot,
   matchSnapshots,
   reconcileSelection,
+  createAppendPlanner,
 } from "../src/lib/online/import";
 import {
   buildShare,
@@ -351,4 +352,111 @@ it("刷新按可见条目及有序依赖比较，首载、改日期、仅重排�
     skipped: 0,
   });
   expect(refreshMessage(base, empty)).toBe("目录已更新，移除 2 项。");
+});
+
+it("追加预告与实际去重同源，净增、旧位置换版及不同工单类型分别计数", () => {
+  const local = saved();
+  const temp = snapshot(first, "official");
+  const original = local.prompts.at(-1)!;
+  const index = new Map(local.prompts.map((p) => [p.id, p]));
+  const fromOnline = createAppendPlanner([temp], index);
+  expect(fromOnline([original.id], false)).toMatchObject({
+    count: 0,
+    versions: 0,
+    blocked: "已选",
+  });
+  original.body = "本地修订版";
+  expect(fromOnline([original.id], false)).toMatchObject({
+    count: 0,
+    versions: 1,
+    blocked: "",
+  });
+  expect(fromOnline([original.id, "scope", "scope"], true)).toMatchObject({
+    count: 1,
+    versions: 1,
+    blocked: "",
+  });
+  const group = createAppendPlanner([index.get("develop")!], index);
+  expect(group(["fix", "regression", "scope", "scope"], true)).toMatchObject({
+    count: 1,
+    conflict: true,
+    ids: ["develop", "scope"],
+  });
+  expect(group(["fix", "regression"], true)).toMatchObject({
+    count: 0,
+    blocked: "无可追加项",
+  });
+  expect(group(["develop"], true)).toMatchObject({ count: 0, blocked: "已选" });
+  expect(group(["missing"], true).blocked).toContain("失效");
+});
+
+it("保存整套组合时修订号相同也要核实组合版本、顺序及依赖类型", () => {
+  const request = requestFor(group, "official", [second, first], feed.revision);
+  expect(requestCurrent(request, "official", feed)).toBe(true);
+  const version = structuredClone(feed);
+  version.combinations[0].version++;
+  expect(requestCurrent(request, "official", version)).toBe(false);
+  const order = structuredClone(feed);
+  order.combinations[0].ids.reverse();
+  expect(requestCurrent(request, "official", order)).toBe(false);
+  const deps = structuredClone(feed);
+  delete deps.prompts[1].dependencyOnly;
+  expect(requestCurrent(request, "official", deps)).toBe(false);
+});
+
+it("单条提升主项、同文不同来源与追加版本分别按实际目标处理", () => {
+  const main = snapshot(first, "official");
+  const extra = snapshot(second, "official");
+  const owner = snapshot(first, "team");
+  const selection = [main, extra];
+  const promote = matchSnapshots(
+    selection,
+    [snapshot(second, "official")],
+    false,
+  );
+  expect(promote.proposed.map((p) => p.name)).toEqual([second.name]);
+  expect(promote.unchanged).toBe(false);
+  const source = matchSnapshots(selection, [owner], false);
+  expect(source.unchanged).toBe(false);
+  expect(source.proposed[0].online?.origin).toBe("team");
+  expect(source.proposed[1]).toBe(extra);
+  expect(
+    matchSnapshots(selection, [snapshot(first, "official")], false).unchanged,
+  ).toBe(true);
+  expect(
+    matchSnapshots(selection, [{ ...owner, constraint: true }], true).unique,
+  ).toHaveLength(1);
+  expect(matchSnapshots(selection, [owner], true).unchanged).toBe(true);
+  const update = snapshot({ ...second, body: "更新后的依赖" }, "official");
+  const add = matchSnapshots(
+    selection,
+    [update, snapshot(first, "official")],
+    true,
+  );
+  expect(add.proposed).toEqual([main, update]);
+  expect(add.versions.get(extra.id)).toBe(update);
+  expect(add.unique).toEqual([]);
+  expect(selection[1].body).toBe(second.body);
+});
+
+it("追加对现有内容及本次输入同时去重，正文相同但用途、分类或约束不同时保留", () => {
+  const sample = snapshot(first, "team");
+  const selected = snapshot(second, "official");
+  const extra = { ...sample, id: "local", online: undefined };
+  const items = [
+    sample,
+    extra,
+    { ...extra, id: "another-role", role: "analysis" as const },
+    { ...extra, id: "another-category", category: "规范" },
+    { ...extra, id: "another-constraint", constraint: true },
+  ];
+  const result = matchSnapshots([selected], items, true);
+  expect(result.proposed.map((p) => p.id)).toEqual([
+    selected.id,
+    sample.id,
+    "another-role",
+    "another-category",
+    "another-constraint",
+  ]);
+  expect(matchSnapshots([selected], items, false).proposed).toEqual(items);
 });

@@ -72,6 +72,32 @@ export function statusLabel({ kind, status }: Pick<Ticket, "kind" | "status">) {
     : status;
 }
 
+/** 筛选器、结果行和顶部选择摘要共用同一字段来源，不能把服务端总数当成当前可见数。 */
+export function ticketField(
+  ticket: Ticket,
+  key: "project" | "status" | "priority",
+) {
+  return key === "project"
+    ? ticket.project || ticket.product || ticket.execution || ""
+    : key === "status"
+      ? statusLabel(ticket)
+      : ticket.priority;
+}
+
+/** 只在已加载的当前类型查找。编号仍支持前缀和包含匹配，完全相等时仅作视觉强调。 */
+export function matchesTicket(
+  ticket: Ticket,
+  term: string,
+  filter: Record<"project" | "status" | "priority", string>,
+) {
+  return (
+    ("#" + ticket.id + " " + ticket.title).toLowerCase().includes(term) &&
+    (!filter.project || filter.project === ticketField(ticket, "project")) &&
+    (!filter.status || filter.status === ticketField(ticket, "status")) &&
+    (!filter.priority || filter.priority === ticket.priority)
+  );
+}
+
 /** 增量加载时，数量变化或跨页重叠均要求重刷，防止错误宣称数据完整。 */
 export function combinePage(
   old: Results | undefined,
@@ -96,34 +122,119 @@ export function combinePage(
   return result;
 }
 
+/**
+ * 工单所属账号来自当前窗口会话或恢复前核实过的草稿。部署子目录、实际类型和返回的 ID
+ * 一起参与匹配，避免同站点同号任务与 Bug，或相同地址的不同账号互相取消选择。
+ * @param owner 已经核实的来源，不能用尚未生效的设置表单代替。
+ * @param ticket 待比较的面板工单或工作台引用。
+ * @returns 仅供当前会话比较的键，不写入本地数据或导出包。
+ */
+export function ticketKey(
+  owner: { server: string; account: string },
+  ticket: Pick<Ticket, "kind" | "id" | "link">,
+) {
+  return JSON.stringify([
+    owner.server,
+    owner.account,
+    ticket.kind,
+    ticket.id,
+    identity(ticket.link),
+  ]);
+}
+
+const removedWarning = "已移出待办或失去权限，请移除";
+const pendingWarning = "尚未核实，请继续加载";
+const changedWarning = "信息变化，请确认";
+// 仍使用草稿已有的文字提示，不增加存储字段。分页缺口不能替用户确认尚未看过的变化，
+// 完整响应已撤下的内容也要等当前身份真正再次取到该工单，才能恢复展示。
+const pendingChange = "信息有变化，尚未核实，请继续加载";
+const pendingRemoved = "此前已移出待办，请继续加载核实";
+
+/** 只允许确认当前响应确实返回的工单。未加载、失权等提示不能直接清空。
+ * @param ticket 经过当前身份重新核实的记录。
+ * @returns 是否可以显式接受信息更新。
+ */
+export function changedTicket(ticket: Ticket) {
+  return ticket.warning === changedWarning;
+}
+
+/** 只在分页未覆盖原工单时提供下一页，不能用重新拉首屏替代加载后续页。 */
+export function pendingTicket(ticket: Ticket) {
+  return (
+    ticket.warning === pendingWarning ||
+    ticket.warning === pendingChange ||
+    ticket.warning === pendingRemoved
+  );
+}
+
+/**
+ * 只有完整列表明确不再包含该工单时才撤下它的远端展示。网络失败、未加载后续页和信息变化
+ * 仍走各自的核实流程。保留原身份以便移除和匹配，不凭标题或编号猜测另一条记录。
+ * @param ticket 当前用户选择或关联中的工单，未打开场景时可能为空。
+ * @returns 是否应隐藏标题、详情链接和包含它的生成结果。
+ */
+export function removedTicket(ticket?: Ticket) {
+  return (
+    ticket?.warning === removedWarning || ticket?.warning === pendingRemoved
+  );
+}
+
 /** 区分未加载、已移出列表、字段变化三种情况。保留用户备注，变化需主动认可。 */
 export function reconcile(items: Ticket[], data: Results) {
-  const index = new Map([...data.tasks, ...data.bugs].map((i) => [i.link, i]));
-  return items.map((t) => {
-    const fresh = index.get(t.link);
+  // 刷新不会跨会话。按类型分别索引，禁止一个链接意外命中另一类或不同编号的数据。
+  const index = {
+    task: new Map(data.tasks.map((issue) => [issue.link, issue])),
+    bug: new Map(data.bugs.map((issue) => [issue.link, issue])),
+  };
+  const next = items.map((t) => {
+    const fresh = index[t.kind].get(t.link);
     const complete =
       t.kind === "task"
         ? data.tasks.length === data.task_total
         : data.bugs.length === data.bug_total;
-    if (!fresh)
-      return {
-        ...t,
-        warning: complete
-          ? "已移出待办或失去权限，请移除"
-          : "尚未核实，请继续加载",
-      };
+    if (!fresh || fresh.id !== t.id) {
+      const warning = complete
+        ? removedWarning
+        : removedTicket(t)
+          ? pendingRemoved
+          : changedTicket(t) || t.warning === pendingChange
+            ? pendingChange
+            : pendingWarning;
+      return warning === t.warning ? t : { ...t, warning };
+    }
     const changed = Object.keys(fresh).some(
       (k) => fresh[k as keyof Issue] !== t[k as keyof Issue],
     );
-    return {
-      ...t,
-      ...fresh,
-      warning:
-        changed || t.warning?.startsWith("信息变化")
-          ? "信息变化，请确认"
-          : undefined,
-    };
+    // 列表重新出现并不等于用户已认可该记录。单纯的普通翻页不增加确认步骤。
+    const warning =
+      changed ||
+      changedTicket(t) ||
+      t.warning === pendingChange ||
+      removedTicket(t)
+        ? changedWarning
+        : undefined;
+    return !changed && warning === t.warning ? t : { ...t, ...fresh, warning };
   });
+  // 没有数据变化时沿用原数组。正在核对的本地编辑、展开和撤销不应因列表时间戳变化失效。
+  return next.every((t, i) => t === items[i]) ? items : next;
+}
+
+/**
+ * 为单条规则建立资料索引。变量归一化与本地库解析保持一致，路径则逐字比较。
+ * @param materials 同一工作区的资料，不接收多条规则拼接的候选结果。
+ * @returns 每个有效变量的第一条资料和首个异值冲突。遇到歧义必须先核对，不能自动选用任一条。
+ */
+export function indexMaterials(materials: Rule["materials"]) {
+  type Material = Rule["materials"][number];
+  const entries = new Map<string, { first: Material; conflict?: Material }>();
+  for (const row of materials) {
+    const key = row.variable.trim();
+    if (!key || !row.name.trim() || !row.value.trim()) continue;
+    const existing = entries.get(key);
+    if (!existing) entries.set(key, { first: row });
+    else if (existing.first.value !== row.value) existing.conflict ??= row;
+  }
+  return entries;
 }
 
 /** 明确映射优先于关键词。跨项目、未命中与多义结果都不能自动选择专属组合。 */
@@ -204,6 +315,7 @@ export function mergeTickets(current: Ticket[], added: Ticket[]) {
  * @param batch 已确认的选择快照。
  * @param library 当前可用模板。
  * @param mode 统一或分组复制视图。
+ * @returns 当前分组的正文与校验结果。独立场景只允许定位可见的手填项，工单链接由来源提供。
  */
 export function renderBatch(
   prompts: Prompt[],
@@ -294,6 +406,24 @@ export function renderBatch(
       result.errors.push("无法区分手动链接类型，请在说明中添加");
     if (items.some((t) => t.warning))
       result.errors.push("请先在我的禅道核实已选记录");
+    // 工单自带的链接由分组和来源决定。缺模板或模板用途不匹配时，改手填链接并不能修复。
+    // 手动追加的格式错误、资料错误仍指向原字段。只记录首个可操作原因，完整错误列表照旧提供。
+    if (
+      !group.length ||
+      group.some((p) => issueKind(p) && issueKind(p) !== kind)
+    ) {
+      result.issue = {
+        target: "main",
+        group: kind,
+        message: "请为" + names[kind] + "选择适用模板",
+      };
+    } else if (result.errors.length && !result.issue) {
+      const tickets =
+        items.some((t) => t.warning) && result.errors.length === 1;
+      result.issue = tickets
+        ? { target: "tickets", message: result.errors[0] }
+        : { target: "field", field: linkKey, message: result.errors[0] };
+    }
     outputs.push({ ...result, kind });
   }
   const union = (key: "fields" | "required" | "missing" | "errors") => [
@@ -333,6 +463,15 @@ export function renderBatch(
       })),
     );
   });
+  const issue = outputs.find((output) => output.issue)?.issue;
+  const missing = union("missing");
+  // 单条与批量独立预览都没有手动链接栏。出现工单、模板等问题时保留禁用，
+  // 仅用户能直接修复的字段允许点击定位。工作台有自己的追加链接与分组选择器。
+  const field = issue
+    ? issue.target === "field"
+      ? issue.field
+      : undefined
+    : missing[0];
   return {
     text,
     segments,
@@ -340,7 +479,9 @@ export function renderBatch(
     usesNotes: outputs.some((o) => o.usesNotes),
     // 有效工单已经为模板提供链接。手动栏只用于追加，移除关联后普通 compose 会重新判定。
     required: union("required").filter((key) => key !== linkKey),
-    missing: union("missing"),
+    missing,
+    issue,
+    editableIssue: field !== linkKey ? field : undefined,
     errors: union("errors"),
     conflict: outputs.some((o) => o.conflict),
   };
@@ -354,7 +495,12 @@ function formatTickets(
 ) {
   let text = "";
   const segments: PreviewSourceSegment[] = [];
-  const append = (part: string, kind: string, label: string) => {
+  const append = (
+    part: string,
+    kind: string,
+    label: string,
+    ticketLink?: string,
+  ) => {
     const start = text.length;
     text += part;
     // 插入模板变量时 compose 只取来源种类和标签，归属改由模板决定，避免嵌套底色。
@@ -364,6 +510,7 @@ function formatTickets(
       kind,
       label,
       standalone: "tickets",
+      ...(ticketLink ? { ticketLink } : {}),
       section,
     });
   };
@@ -377,7 +524,12 @@ function formatTickets(
     );
     append(ticket.link, "ticket-link", label + " 链接");
     if (ticket.note?.trim())
-      append("\n单项说明：" + ticket.note, "ticket-note", label + " 单项说明");
+      append(
+        "\n单项说明：" + ticket.note,
+        "ticket-note",
+        label + " 单项说明",
+        ticket.link,
+      );
   });
   for (const link of extra) {
     append("\n\n", "separator", "");

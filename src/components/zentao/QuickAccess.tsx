@@ -3,7 +3,8 @@
  * 使用非模态浮层保留标题栏切换、关闭和拖动窗口能力。
  * @author ahui
  */
-import { useEffect, useRef, type ReactNode } from "react";
+import { guardLayerEscape } from "../ui/menu-keys";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   ListChecks,
@@ -15,7 +16,7 @@ import {
 } from "lucide-react";
 import { SegmentedControl } from "../ui/segmented-control";
 import { IconButton, HoverTip } from "../ui/HoverTip";
-import { kinds, names, type Kind } from "../../lib/zentao";
+import { kinds, names, matchesTicket, type Kind } from "../../lib/zentao";
 import type { Zen } from "../../hooks/useZentao";
 
 /** 关闭面板不清选择，Esc 优先交给文本、下拉菜单及其余子浮层。 */
@@ -69,25 +70,68 @@ export function QuickAccess({
   ]
     .filter(Boolean)
     .join("\n");
+  // 按真实触发点回焦。页头分段展开时会卸载，另存原始类型作为后继，不能使用关闭时的筛选类型。
+  const purpose = useRef<{
+    kind: Kind;
+    manage: boolean;
+    trigger?: Element | null;
+  }>();
+  const focusTarget = (manage: boolean) => {
+    const root =
+      panel.current ?? document.querySelector<HTMLElement>(".zen-panel");
+    const target =
+      (manage && root?.querySelector<HTMLElement>(".ticket-edit textarea")) ||
+      root?.querySelector<HTMLElement>(".search input") ||
+      root;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
   const choose = (k: Kind, selected = false) => {
     z.setKind(k);
-    if (selected) {
-      z.setShowSelected(true);
+    if (selected) z.setShowSelected(true);
+    if (!full && !opened) {
+      purpose.current = {
+        kind: k,
+        manage: selected,
+        trigger: document.activeElement,
+      };
+      open();
+    } else if (selected) {
+      const trigger = document.activeElement;
       requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLElement>(".zen-details");
-        if (el) el.scrollTop = 0;
+        if (trigger === document.activeElement && panel.current)
+          focusTarget(true);
       });
-    }
-    if (!full && !opened) open();
-    else if (!selected)
-      document
-        .querySelector<HTMLInputElement>(".zen-panel .search input")
-        ?.focus({ preventScroll: true });
+    } else focusTarget(false);
   };
+  const view = z.views[kind];
+  // 可见数取当前分页和筛选的交集，不以服务端总数或标题猜测，也不按已选数反复扫描全部待办。
+  const selectedVisible = useMemo(() => {
+    const links = new Set(
+      data?.[kind === "task" ? "tasks" : "bugs"].map((row) => row.link),
+    );
+    const term = view.query.trim().toLowerCase();
+    return z.selected.filter(
+      (t) =>
+        t.kind === kind &&
+        links.has(t.link) &&
+        matchesTicket(t, term, view.filter),
+    ).length;
+  }, [data, kind, view, z.selected]);
+  const selectionSummary =
+    "管理已选 " +
+    z.selected.length +
+    " 条，当前可见 " +
+    selectedVisible +
+    "，需核实 " +
+    (error || expired
+      ? z.selected.length
+      : z.selected.filter((t) => t.warning).length);
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if (
         e.isComposing ||
+        e.keyCode === 229 ||
         e.repeat ||
         e.defaultPrevented ||
         !e.altKey ||
@@ -169,6 +213,7 @@ export function QuickAccess({
             <IconButton
               title={session ? "刷新任务和 Bug" : "前往任务来源"}
               disabled={busy || z.connecting}
+              aria-busy={busy || z.connecting}
               disabledHint={
                 z.connecting ? "正在认证，请稍候" : "正在刷新任务和 Bug"
               }
@@ -196,12 +241,12 @@ export function QuickAccess({
               </span>
             </HoverTip>
           )}
-          {!!z.selected.length && (
-            <HoverTip content={"管理已选 " + z.selected.length + " 条"}>
+          {!!z.selected.length && !z.restricted && (
+            <HoverTip content={selectionSummary}>
               <button
                 className="mini zen-selected"
                 onClick={() => choose(kind, true)}
-                aria-label={"管理已选 " + z.selected.length + " 条"}
+                aria-label={selectionSummary}
               >
                 <ListChecks />
                 {z.selected.length}
@@ -221,22 +266,40 @@ export function QuickAccess({
           className="zen-popover"
           onOpenAutoFocus={(e) => {
             e.preventDefault();
-            (
-              panel.current?.querySelector<HTMLInputElement>(".search input") ??
-              panel.current
-            )?.focus({ preventScroll: true });
+            purpose.current ??= {
+              kind,
+              manage: false,
+              trigger: document.activeElement,
+            };
+            focusTarget(purpose.current.manage);
           }}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
+            const origin = purpose.current;
+            purpose.current = undefined;
             if (
-              !document.querySelector("[role=dialog]:not(.zen-popover)") &&
-              (!document.activeElement ||
-                document.activeElement === document.body ||
-                panel.current?.contains(document.activeElement))
+              !origin ||
+              document.querySelector("[role=dialog]:not(.zen-popover)") ||
+              (document.activeElement &&
+                document.activeElement !== document.body &&
+                !panel.current?.contains(document.activeElement) &&
+                !anchor.current?.contains(document.activeElement))
             )
-              anchor.current
-                ?.querySelectorAll("button")
-                [kind === "task" ? 0 : 1]?.focus({ preventScroll: true });
+              return;
+            const trigger = origin.trigger;
+            const fallback =
+              anchor.current?.querySelectorAll<HTMLElement>(".zen-top button")[
+                origin.kind === "task" ? 0 : 1
+              ];
+            const target = origin.manage
+              ? anchor.current?.querySelector<HTMLElement>(".zen-selected")
+              : trigger instanceof HTMLElement &&
+                  trigger.isConnected &&
+                  trigger !== document.body &&
+                  !trigger.matches(":disabled")
+                ? trigger
+                : undefined;
+            (target ?? fallback)?.focus({ preventScroll: true });
           }}
           onInteractOutside={(e) => {
             const el = e.target;
@@ -252,7 +315,7 @@ export function QuickAccess({
           onEscapeKeyDown={(e) => {
             if (
               // Radix 在捕获阶段收到 Esc，先让手柄取消拖拽，保留面板及当前筛选。
-              e.isComposing ||
+              guardLayerEscape(e) ||
               panel.current?.querySelector("[data-dragging=true]") ||
               (e.target instanceof HTMLInputElement &&
                 e.target.closest(".search") &&

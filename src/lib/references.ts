@@ -103,9 +103,21 @@ export function insertReferences(
     caret: range.start + inserted.length,
   };
 }
-/** 只请求一次批量属性检查，网页调试不读取本机。检查失败必须明确展示未知状态。 */
+/** 与原生 check_references 的单批限制一致。超限时不拆分、不截断，也不把部分结果说成全部可用。 */
+export const referenceLimit = 256;
+
+/** 检查队列与最终复制按各自真实的去重数量报告，不能把多区域的超限直接当作正文超限。 */
+export function referenceLimitMessage(count: number) {
+  return count > referenceLimit
+    ? `共 ${count} 条不同路径，单次最多检查 ${referenceLimit} 条。请减少引用或关闭其他预览后再检查。`
+    : "";
+}
+
+/** 只请求一次批量属性检查，网页调试不读取本机。超限、通信失败时拒绝，调用处保留原文及提示。 */
 export async function inspect(paths: string[]) {
   if (!paths.length || !isTauri()) return new Map<string, FileState>();
+  const limit = referenceLimitMessage(paths.length);
+  if (limit) throw new Error(limit);
   const states = await invoke<FileState[]>("check_references", { paths });
   return new Map(
     paths.map((path, i) => [path, states[i] ?? "unknown"] as const),

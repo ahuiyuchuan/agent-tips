@@ -189,11 +189,6 @@
   text-align: left;
   gap: 1px;
 }
-.online-summary mark {
-  background: var(--action-soft);
-  color: var(--action-text);
-  border-radius: 2px;
-}
 .online-description {
   color: var(--text-2);
 }
@@ -341,7 +336,8 @@
   gap: 4px;
   min-height: 22px;
   color: var(--action-text);
-  font-size: 12px;
+  font-size: var(--fs-caption);
+  line-height: 18px;
   border-radius: var(--r-control);
   transition: color 150ms;
 }
@@ -413,6 +409,10 @@
   flex: 1;
   padding: 20px 24px;
 }
+.source-panel-head .icon {
+  width: 28px;
+  height: 28px;
+}
 .source-panel-body > *,
 .source-form-fields > * {
   flex: none;
@@ -455,6 +455,7 @@
 }
 .source-panel-footer {
   flex: none;
+  gap: 8px;
   border-top: 1px solid var(--border);
   padding: 12px 20px;
 }

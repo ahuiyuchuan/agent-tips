@@ -21,40 +21,68 @@ import {
   findFragments,
   type FragmentFilter,
 } from "../lib/fragmentSearch";
+import { builderViewport, revealItem } from "./ui/scroll";
+import { rowLabels } from "./ui/row-labels";
+import { useRowAnchor } from "../hooks/useRowAnchor";
 import { HoverTip, IconButton } from "./ui/HoverTip";
 import { Highlight, SearchInput } from "./ui/search-input";
 import { SegmentedControl } from "./ui/segmented-control";
 import { Select } from "./ui/select";
 
+/** 当前任务内的检索状态。只缓存选项值和稳定标识，不复制模板、填写或工单。 */
+export interface FragmentView {
+  query?: string;
+  filter?: FragmentFilter;
+  category?: string;
+  cursor?: number;
+  activeId?: string;
+}
+
 interface Props {
+  memory?: FragmentView;
   organization?: Library["organization"];
   prompts: Prompt[];
   history: Library["history"];
   chosen: Prompt[];
   input: RefObject<HTMLInputElement>;
   add: (prompt: Prompt) => void;
-  star: (prompt: Prompt) => void;
+  appendPlan?: (
+    ids: string[],
+    combo: boolean,
+  ) => { blocked: string; versions?: number };
+  scope?: string;
+  star: (prompt: Prompt) => void | Promise<boolean>;
   busy: boolean;
 }
 
 const tabs = (["全部", "收藏", "最近"] as const).map((value) => ({
   value,
   label: value,
+  hint:
+    value === "最近"
+      ? "来自复制历史的可用片段，同等相关度下收藏优先，组内按最近复制时间排列"
+      : undefined,
 }));
 /** 搜索框保持挂载。已选 ID 从结果中排除，追加后保留筛选条件并让下一项就位。 */
 export function FragmentPicker({
+  memory,
   prompts,
   organization,
   history,
   chosen,
   input,
   add,
+  appendPlan,
+  scope,
   star,
   busy,
 }: Props) {
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<FragmentFilter>("全部");
-  const [selectedCategory, setCategory] = useState("");
+  const [query, setQuery] = useState(memory?.query ?? "");
+  const rememberRow = useRowAnchor(prompts, busy);
+  const [filter, setFilter] = useState<FragmentFilter>(
+    memory?.filter ?? "全部",
+  );
+  const [selectedCategory, setCategory] = useState(memory?.category ?? "");
   const categories = useMemo(
     () => localCategories(prompts, organization),
     [prompts, organization],
@@ -66,7 +94,6 @@ export function FragmentPicker({
     ["", "全部分类"],
     ...categories.map((c): [string, string] => [c, c]),
   ];
-  const [cursor, setCursor] = useState(0);
   const [focused, setFocused] = useState(false);
   const toolbar = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -75,10 +102,42 @@ export function FragmentPicker({
     () => findFragments(prompts, history, primary, query, filter, category),
     [prompts, history, primary, query, filter, category],
   );
-  const selected = new Set(chosen.map((p) => p.id));
-  const candidates = ranked.filter((p) => !selected.has(p.id));
+  // 等价快照不能重复添加。换成本地修订版只在原位置替换，鼠标提示和回车说明必须说清这个区别。
+  const { candidates, versions } = useMemo(() => {
+    const selected = new Set(chosen.map((p) => p.id));
+    const versions = new Set<string>();
+    const candidates = ranked.filter((p) => {
+      if (selected.has(p.id)) return false;
+      const plan = appendPlan?.([p.id], false);
+      if (plan?.versions) versions.add(p.id);
+      return !plan?.blocked;
+    });
+    return { candidates, versions };
+  }, [ranked, appendPlan, chosen]);
+  const candidateName = useMemo(() => rowLabels(candidates), [candidates]);
+  const verb = (item?: Prompt) =>
+    item && versions.has(item.id)
+      ? "改用本地版本"
+      : primary
+        ? "添加片段"
+        : "设为主提示词";
+  const [cursor, setCursor] = useState(() => {
+    const restored = candidates.findIndex((p) => p.id === memory?.activeId);
+    return restored >= 0 ? restored : (memory?.cursor ?? 0);
+  });
   const index = Math.min(cursor, candidates.length - 1);
   const active = candidates[index];
+  useLayoutEffect(() => {
+    if (memory)
+      Object.assign(memory, {
+        query,
+        filter,
+        category,
+        cursor: Math.max(index, 0),
+        activeId: active?.id,
+      });
+    if (category !== selectedCategory) setCategory(category);
+  }, [memory, query, filter, category, selectedCategory, index, active?.id]);
   const pending = useRef<
     "reset" | "cursor" | { top: number; keyboard: boolean }
   >();
@@ -91,7 +150,7 @@ export function FragmentPicker({
   useLayoutEffect(() => {
     const action = pending.current;
     if (action === undefined) return;
-    const panel = list.current?.closest<HTMLElement>(".builder");
+    const panel = list.current && builderViewport(list.current);
     if (!panel || !list.current || !toolbar.current) return;
     pending.current = undefined;
     const bounds = panel.getBoundingClientRect();
@@ -100,8 +159,12 @@ export function FragmentPicker({
       if (!action.keyboard) return;
     }
     const top = list.current.getBoundingClientRect().top;
-    const ceiling = bounds.top + toolbar.current.offsetHeight;
-    const row = list.current.children[index]?.getBoundingClientRect();
+    const inset =
+      getComputedStyle(toolbar.current).position === "sticky"
+        ? toolbar.current.offsetHeight
+        : 0;
+    const ceiling = bounds.top + inset;
+    const row = list.current.children[index];
     if (action === "reset") {
       // 足够看清首批结果时不强制把输入区顶出视野。
       const last = list.current.children[Math.min(2, candidates.length - 1)];
@@ -113,14 +176,11 @@ export function FragmentPicker({
           ? top - ceiling
           : Math.max(0, Math.min(top - ceiling, bottom - bounds.bottom));
     } else if (row) {
-      panel.scrollTop +=
-        row.top < ceiling
-          ? row.top - ceiling
-          : Math.max(0, row.bottom - bounds.bottom);
+      revealItem(panel, row, inset);
     }
   });
   const pick = (p: Prompt, position: number, keyboard: boolean) => {
-    if (selected.has(p.id)) return;
+    if (chosen.some((item) => item.id === p.id)) return;
     // 保留原来指向的行，避免新增变量把候选区顶出视口。搜索后鼠标点选也可立即续输。
     if (list.current)
       pending.current = {
@@ -128,7 +188,7 @@ export function FragmentPicker({
         keyboard,
       };
     setCursor(Math.max(0, Math.min(position, candidates.length - 2)));
-    if (keyboard || query) input.current?.focus({ preventScroll: true });
+    input.current?.focus({ preventScroll: true });
     add(p);
   };
   const empty = ranked.length
@@ -150,7 +210,7 @@ export function FragmentPicker({
       >
         <SearchInput
           inputRef={input}
-          shortcut={focused ? "↑↓ 选择  ↵ 添加" : undefined}
+          shortcut={focused ? "↑↓ 选择  ↵ " + verb(active) : undefined}
           placeholder="搜索片段名称、分类或正文"
           value={query}
           onChange={(value) => {
@@ -179,6 +239,20 @@ export function FragmentPicker({
             if (!active) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
+              // 单条结果时游标不会变化，React 可以跳过布局副作用，仍需让该行回到眼前。
+              if (candidates.length === 1 && list.current && toolbar.current) {
+                const panel = builderViewport(list.current);
+                const row = list.current.firstElementChild;
+                if (panel && row)
+                  revealItem(
+                    panel,
+                    row,
+                    getComputedStyle(toolbar.current).position === "sticky"
+                      ? toolbar.current.offsetHeight
+                      : 0,
+                  );
+                return;
+              }
               pending.current = "cursor";
               setCursor(
                 (index +
@@ -214,7 +288,7 @@ export function FragmentPicker({
         </div>
         <span className="sr-only" role="status">
           {focused && active
-            ? `共 ${candidates.length} 项，第 ${index + 1} 项，${active.name}，上下键选择，回车添加`
+            ? `共 ${candidates.length} 项，第 ${index + 1} 项，${candidateName(active)}，上下键选择，回车${verb(active)}`
             : ""}
         </span>
       </div>
@@ -225,20 +299,17 @@ export function FragmentPicker({
         aria-label="待选片段"
       >
         {candidates.map((prompt, i) => {
-          const bodyTerm = query
+          const known = (prompt.name + " " + prompt.category).toLowerCase();
+          const bodyTerms = query
             .trim()
             .split(/\s+/)
-            .find(
-              (word) =>
-                ![prompt.name, prompt.category]
-                  .join(" ")
-                  .toLowerCase()
-                  .includes(word.toLowerCase()),
-            );
-          const summary = bodyTerm ? excerpt(prompt.body, bodyTerm) : "";
+            .filter((word) => !known.includes(word.toLowerCase()))
+            .join(" ");
+          const summary = bodyTerms ? excerpt(prompt.body, bodyTerms) : "";
           return (
             <div
               key={prompt.id}
+              data-row-id={prompt.id}
               className={
                 "fragment-row" + (focused && index === i ? " active" : "")
               }
@@ -247,12 +318,16 @@ export function FragmentPicker({
                 side="right"
                 delay={400}
                 content={() => {
-                  // 仅悬停时解析变量，复用实际生成规则，避免每次输入都解析整库。
+                  // 按悬停、键盘聚焦或禁用说明的实际需要解析变量，避免每次输入都扫描整库。
                   const { fields, required } = compose([prompt], {});
                   const variables = fields
                     .map((name) => name + (required.includes(name) ? " *" : ""))
                     .join("、");
                   return (
+                    verb(prompt) +
+                    " · " +
+                    (scope ?? "工作台") +
+                    "\n" +
                     prompt.name +
                     " · " +
                     prompt.category +
@@ -265,7 +340,9 @@ export function FragmentPicker({
                 <button
                   type="button"
                   className="option"
-                  aria-label={prompt.name + " " + prompt.category}
+                  data-row-action="open"
+                  aria-label={candidateName(prompt) + " " + prompt.category}
+                  aria-description={verb(prompt) + " · " + (scope ?? "工作台")}
                   onClick={(event) => pick(prompt, i, event.detail === 0)}
                 >
                   <Plus className="muted shrink-0" />
@@ -288,13 +365,15 @@ export function FragmentPicker({
                 title={
                   (prompt.star ? "取消收藏" : "收藏") +
                   "「" +
-                  prompt.name +
+                  candidateName(prompt) +
                   "」"
                 }
                 aria-pressed={prompt.star}
                 className={"icon " + (prompt.star ? "accent" : "muted")}
                 disabled={busy}
-                onClick={() => star(prompt)}
+                disabledHint="上一项操作尚未完成"
+                data-row-action="star"
+                onClick={(event) => rememberRow(event, star(prompt))}
               >
                 <Star fill={prompt.star ? "currentColor" : "none"} />
               </IconButton>

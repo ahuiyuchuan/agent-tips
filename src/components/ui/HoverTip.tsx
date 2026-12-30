@@ -13,6 +13,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactElement,
 } from "react";
+import { guardLayerEscape } from "./menu-keys";
 import { useTipFocus } from "./tip-focus";
 import { previewText } from "../../lib/privacy";
 
@@ -135,7 +136,10 @@ export function HoverTip({
             side={side}
             sideOffset={6}
             collisionPadding={8}
-            onEscapeKeyDown={(event) => event.stopPropagation()}
+            onEscapeKeyDown={(event) => {
+              guardLayerEscape(event);
+              event.stopPropagation();
+            }}
           >
             {text}
           </Tooltip.Content>

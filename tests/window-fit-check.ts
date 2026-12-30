@@ -174,6 +174,18 @@ async function check() {
           if (!cards.length || !Number.isFinite(gap))
             throw Error(name + "缺少样例或间距变量");
           for (const card of cards) {
+            // 流程可能同名。每个阶段入口必须报出所属行，避免键盘操作时选到其他流程。
+            if (name === "管理流程") {
+              const label = card.getAttribute("aria-label");
+              const stages = card.querySelector(
+                'button[aria-label^="管理阶段 · "]',
+              );
+              if (
+                !label?.trim() ||
+                stages?.getAttribute("aria-label") !== "管理阶段 · " + label
+              )
+                throw Error("管理阶段入口与所属流程不符");
+            }
             const box = card.getBoundingClientRect();
             if (Math.abs(box.top - bottom - gap) > 0.5)
               issues.add(
@@ -257,7 +269,7 @@ async function check() {
         await click('.zen-access [aria-label="关闭禅道选择"]');
         await click(".workflow > .btn");
         await checkManager("管理流程");
-        await click('.organization-row [aria-label="管理阶段"]');
+        await click('.organization-row button[aria-label^="管理阶段 · "]');
         await checkManager("管理阶段");
         await click('.modal button[aria-label="关闭"]');
         for (const [page, selector] of [
@@ -279,6 +291,20 @@ async function check() {
             // 禁用保存时，读屏提示即使只多出 1px 也会让可滚动表单出现横向滚动条。
             if (form.scrollWidth > form.clientWidth)
               issues.add([w, h, density, "新建提示词表单横向溢出"].join(" "));
+            // 外框与字段层都要容纳左右描边，不能靠裁切滚动条掩盖溢出。页脚要容纳主按钮焦点环。
+            const fields = name.closest(".scroll")!;
+            const save = form.querySelector(".buttons .primary")!;
+            const fieldBox = fields.getBoundingClientRect();
+            const formBox = form.getBoundingClientRect();
+            const saveBox = save.getBoundingClientRect();
+            const fieldLeft = name.getBoundingClientRect().left;
+            if (
+              fields.scrollWidth > fields.clientWidth ||
+              fieldLeft - Math.max(fieldBox.left, formBox.left) < 3 - 0.5 ||
+              formBox.right - saveBox.right < 4 - 0.5 ||
+              formBox.bottom - saveBox.bottom < 4 - 0.5
+            )
+              issues.add([w, h, density, "编辑区焦点框空间不足"].join(" "));
             const offset =
               name.getBoundingClientRect().top -
               get("#prompt-category")!.getBoundingClientRect().top;
@@ -295,7 +321,12 @@ async function check() {
           await probe(".settings-content button");
           if (
             page === "通用" &&
-            doc.querySelectorAll(".interface-choice").length !== 2
+            (doc.querySelectorAll('.segments-sm[aria-label="界面缩放"] button')
+              .length !== 4 ||
+              doc.querySelectorAll(".settings-card .segments-sm").length !==
+                3 ||
+              doc.querySelectorAll('.interface-choice[aria-label="启动页面"]')
+                .length !== 1)
           )
             throw Error("通用设置缺少界面缩放或启动页面");
           // 短标题可能被全宽下拉框挤到第二行，却不产生横向滚动。各设置分组分别核对文本行数。
@@ -312,10 +343,10 @@ async function check() {
               issues.add([w, h, density, page, name, "标签换行"].join(" "));
           }
           if (page === "关于") {
-            await click(".setting-row.links button");
+            await click('.setting-row.links [aria-haspopup="dialog"]');
             await probe(".modal .buttons .primary");
-            checkPage("版本变化");
-            await click('.modal button[aria-label="关闭"]');
+            checkPage("近期更新");
+            await click(".modal .buttons .primary");
           }
         }
         await click(".backup-path");
@@ -328,13 +359,20 @@ async function check() {
         await probe(".modal .buttons .danger");
         checkPage("双库恢复");
         await click(".modal .buttons [data-initial-focus]");
-        const menu = await probe('.backup-item [aria-haspopup="menu"]');
-        menu.focus();
-        menu.dispatchEvent(
-          new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
-        );
-        await draw();
-        await click('.menu [role="menuitem"].danger');
+        // 改名与删除都在原行，取消后应回到原按钮。只验证默认值和确认层，不写入或移除备份。
+        const rename = '.backup-item button[aria-label^="修改名称 · "]';
+        await click(rename);
+        const name = await probe("#backup-name");
+        if (
+          doc.activeElement !== name ||
+          !get('.backup-item button[aria-label="保存名称"]:disabled')
+        )
+          throw Error("备份改名未聚焦或允许原样保存");
+        checkPage("备份改名");
+        await click('.backup-item button[aria-label="取消改名"]');
+        if (get("#backup-name") || doc.activeElement !== get(rename))
+          throw Error("取消改名未回到原备份");
+        await click('.backup-item button.danger[aria-label^="删除备份 · "]');
         await probe(".modal .buttons .danger");
         await click(".modal .buttons [data-initial-focus]");
         await nav("返回");

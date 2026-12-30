@@ -17,6 +17,19 @@ export function currentDesktopWindow() {
 
 export type Registration = "off" | "enabled" | "moved" | "disabled" | "blocked";
 
+/**
+ * 首显命令还会尝试显示窗口及创建托盘。公开 IPC 继续沿用原来的字符串错误，
+ * 只认原生 desktop_zoom 的倍率错误；其它错误无法断定已保存的倍率应用失败。
+ * @param reason 首次显示返回的拒绝原因
+ * @returns 是否允许对同一个档位重新执行不带显示动作的缩放
+ */
+export function isZoomFailure(reason: unknown) {
+  return (
+    reason === "无法应用窗口缩放，请更新 WebView2 后重试。" ||
+    reason === "不支持该缩放比例。"
+  );
+}
+
 /** 首次绘制前在原生窗口应用缩放并显示窗口，此后重复调用不重新聚焦。 */
 export async function showDesktop(zoom: number) {
   if (isTauri()) await invoke<void>("desktop_zoom", { zoom, show: true });
@@ -39,9 +52,26 @@ export function trayPreference(enabled?: boolean, factory = false) {
   return invoke<boolean>("tray_preference", { enabled, factory });
 }
 
+// 原生命令在偏好页卸载后仍会完成。窗口级只保留未完成的这一笔，不保存上次读数或失败原因。
+let changing: Promise<unknown> | undefined;
+
+/**
+ * @param save 用户刚确定的开机或托盘写入。省略时只取当前等待中的操作，不额外访问系统。
+ * @returns 正在执行的系统写入，失败按原生原因拒绝。无写入且只查询时返回 undefined。
+ */
+export function windowPreferenceWrite(save?: () => Promise<unknown>) {
+  if (save && !changing)
+    changing = save().finally(() => {
+      changing = undefined;
+    });
+  return changing;
+}
+
 /** 默认恢复和出厂恢复都关闭自启并开启托盘，只有出厂恢复清理窗口几何。各项独立尝试，部分失败必须报告。 */
 export async function resetWindowPreferences(factory: boolean) {
   if (!isTauri()) return;
+  // 先前已提交的系统写入不能取消。即使它失败，本次明确的恢复仍须分别尝试两个目标。
+  if (changing) await changing.catch(() => undefined);
   const results = await Promise.allSettled([
     autoLaunch(false),
     trayPreference(true, factory),

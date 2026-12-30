@@ -19,6 +19,10 @@ import { toast } from "sonner";
 import { App } from "../src/App";
 import { defaults } from "../src/data/defaults";
 import { buildBackup, buildShare, encodePackage } from "../src/lib/packages";
+import { importPlan, importTargets } from "../src/lib/importPlan";
+import { pendingEditors } from "../src/hooks/useUnsaved";
+import { restoreImpact } from "../src/lib/drafts";
+import { restoredLibrary } from "../src/lib/packages";
 import * as api from "../src/lib/api";
 import * as transfer from "../src/hooks/useImportExport";
 
@@ -181,7 +185,9 @@ it("使用导入的单成员组合时先确认离开设置，再走原有工作�
   fireEvent.click(button("项目规则"));
   fireEvent.click(button("新增"));
   prepare(true);
-  fireEvent.click(await screen.findByRole("button", { name: "使用组合" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "使用组合「单成员示例」" }),
+  );
   fireEvent.click(button("放弃并前往工作台"));
   expect(
     screen.getByRole("dialog", { name: "替换工作台提示词？" }),
@@ -210,7 +216,7 @@ it("恢复前可以取消，安全副本失败后可重试，恢复成功只提�
     target: { files: [backupFile(source)] },
   });
   fireEvent.click(await screen.findByRole("button", { name: "恢复个人备份" }));
-  const confirm = screen.getByRole("dialog", { name: "确认完整恢复？" });
+  const confirm = screen.getByRole("dialog", { name: "恢复个人备份？" });
   fireEvent.click(within(confirm).getByRole("button", { name: "取消" }));
   expect((await api.loadLibrary()).revision).toBe(0);
   let fail!: (error: Error) => void;
@@ -234,7 +240,7 @@ it("恢复前可以取消，安全副本失败后可重试，恢复成功只提�
   fireEvent.click(button("备份并恢复"));
   const view = await screen.findByRole("button", { name: "查看提示词库" });
   expect(
-    screen.queryByRole("button", { name: /^使用(组合|提示词)$/ }),
+    screen.queryByRole("button", { name: /^使用(组合|提示词)/ }),
   ).toBeNull();
   fireEvent.click(view);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -291,3 +297,348 @@ it("个人 JSON 仅提醒历史偏好变化，重新读取内容改变时停止�
   expect(backup).not.toHaveBeenCalled();
   expect((await api.loadLibrary()).revision).toBe(0);
 }, 15000);
+
+/** 使用真实的选择、预览和表单，保留对入库结果的独立断言。 */
+async function manualImport(value: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "提示词库" }));
+  // 在实际工具组内找导入操作，避免每次遍历背景列表的所有按钮和可访问名称。
+  const tools = within(screen.getByRole("group", { name: "提示词导入导出" }));
+  fireEvent.click(tools.getByRole("button", { name: "导入" }));
+  const field = screen.getByPlaceholderText("粘贴分享内容或普通提示词");
+  fireEvent.change(field, { target: { value } });
+  return field;
+}
+
+it("手写导入经取消、Esc 和转新建都能回到原值，保存失败保留两层填写", async () => {
+  const raw = "  导入专用\n甲乙丙  ";
+  const original = await manualImport(raw);
+  expect(pendingEditors()).toContain("导入正文");
+  fireEvent.keyDown(original, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "放弃导入正文？" })).toBeTruthy();
+  expect(document.activeElement).toBe(button("继续编辑"));
+  fireEvent.click(button("继续编辑"));
+  fireEvent.click(button("作为新提示词创建"));
+  expect(screen.getByLabelText("提示词正文")).toHaveProperty("value", raw);
+  fireEvent.keyDown(screen.getByLabelText("提示词正文"), { key: "Escape" });
+  expect(
+    screen.getByPlaceholderText("粘贴分享内容或普通提示词"),
+  ).toHaveProperty("value", raw);
+  fireEvent.click(button("作为新提示词创建"));
+  fireEvent.change(screen.getByPlaceholderText("为提示词起个名字"), {
+    target: { value: "导入草稿" },
+  });
+  const save = vi
+    .spyOn(api, "saveLibrary")
+    .mockRejectedValueOnce(Error("磁盘不可用"));
+  fireEvent.click(button("保存提示词"));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(screen.getByLabelText("提示词正文")).toHaveProperty("value", raw);
+  expect(pendingEditors()).toContain("导入正文");
+  fireEvent.click(button("保存提示词"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(pendingEditors()).not.toContain("导入正文");
+  expect(
+    (await api.loadLibrary()).data.prompts.find((p) => p.name === "导入草稿")
+      ?.body,
+  ).toBe(raw);
+}, 15000);
+
+it("导入框手写值在外点、文件取消与读取失败时保留，明确确认后才替换或关闭", async () => {
+  const field = await manualImport("我的手写");
+  fireEvent.pointerDown(document.querySelector(".shade")!);
+  expect(field.isConnected).toBe(true);
+  vi.spyOn(transfer, "openPackage")
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(Error("无法读取"))
+    .mockResolvedValueOnce({ raw: "原样文件", reread: async () => "原样文件" });
+  const changeFile = async () =>
+    act(async () => {
+      fireEvent.change(document.querySelector("input[type=file]")!, {
+        target: { files: [{}] },
+      });
+    });
+  await changeFile();
+  await changeFile();
+  expect(screen.getByRole("alert").textContent).toMatch(/无法读取/);
+  expect(field).toHaveProperty("value", "我的手写");
+  await changeFile();
+  expect(screen.getByRole("dialog", { name: "替换导入正文？" })).toBeTruthy();
+  fireEvent.click(button("继续编辑"));
+  expect(field).toHaveProperty("value", "我的手写");
+  fireEvent.click(button("关闭"));
+  fireEvent.click(button("放弃正文"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(pendingEditors()).not.toContain("导入正文");
+});
+
+it("同一包返回保留勾选，换包采用默认追加追问，导入后只使用实际新增条目", async () => {
+  const input = buildShare(
+    { ...source, shortcutIds: ["example"] },
+    { prompts: ["generalFix"], combos: [], shortcuts: ["example"] },
+  );
+  const first = encodePackage(input);
+  const field = await manualImport(first);
+  fireEvent.click(button("预览导入"));
+  const pin = () => screen.getByRole("checkbox", { name: /追加到快捷追问/ });
+  fireEvent.click(pin());
+  fireEvent.click(button("返回选择"));
+  fireEvent.click(button("预览导入"));
+  expect(pin()).toHaveProperty("checked", false);
+  fireEvent.click(button("返回选择"));
+  expect(field.isConnected).toBe(false);
+  fireEvent.change(screen.getByPlaceholderText("粘贴分享内容或普通提示词"), {
+    target: { value: first.replace("验收示例", "下一份示例") },
+  });
+  fireEvent.click(button("预览导入"));
+  expect(pin()).toHaveProperty("checked", true);
+  fireEvent.click(button("确认导入"));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "使用提示词「下一份示例」" }),
+  );
+  expect(document.querySelector("button.picker")?.textContent).toContain(
+    "下一份示例",
+  );
+  expect(document.querySelector(".preview-text")?.textContent).toContain(
+    "请核实验收范围。",
+  );
+  const saved = (await api.loadLibrary()).data;
+  expect(saved.shortcutIds).toContain(
+    saved.prompts.find((p) => p.name === "下一份示例")?.id,
+  );
+  expect(pendingEditors()).not.toContain("导入正文");
+}, 15000);
+
+it("明确查看导入结果才清除挡住目标的旧搜索，按提交后的 ID 聚焦", async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "提示词库" }));
+  const search = () =>
+    screen.getByPlaceholderText("搜索提示词名称、分类或正文");
+  fireEvent.change(search(), { target: { value: "无结果关键词" } });
+  fireEvent.click(button("导入"));
+  const pack = buildShare(source, {
+    prompts: ["example"],
+    combos: [],
+    shortcuts: [],
+  });
+  fireEvent.change(screen.getByPlaceholderText("粘贴分享内容或普通提示词"), {
+    target: { value: encodePackage(pack) },
+  });
+  fireEvent.click(button("预览导入"));
+  fireEvent.click(button("确认导入"));
+  fireEvent.click(await screen.findByRole("button", { name: "查看提示词库" }));
+  await waitFor(() => expect(search()).toHaveProperty("value", ""));
+  expect(within(library()).getByText("验收示例").closest("button")).toBe(
+    document.activeElement,
+  );
+  expect((await api.loadLibrary()).revision).toBe(1);
+});
+
+it("个人恢复影响按合并结果比较，区分省略、显式清空、换值和规则停用，不暴露路径", () => {
+  const data = structuredClone(defaults);
+  data.integration.rules = [
+    {
+      name: "项目",
+      match: "甲",
+      exact: true,
+      enabled: true,
+      task: "",
+      bug: "",
+      materials: [
+        {
+          name: "合同",
+          variable: "资料",
+          id: crypto.randomUUID(),
+          value: "D:\\私有路径",
+        },
+      ],
+    },
+  ];
+  const pack = buildBackup(data);
+  const check = () => restoreImpact(data, restoredLibrary(data, pack), []);
+  expect(check()).toContain("保留 1 条");
+  pack.rules[0].materials = [];
+  expect(check()).toContain("移除 1 条");
+  expect(check()).not.toContain("私有路径");
+  pack.rules[0].materials = [
+    { ...data.integration.rules[0].materials[0], value: "D:\\新值" },
+  ];
+  expect(check()).toContain("替换 1 条");
+  delete pack.rules[0].materials;
+  pack.rules[0].enabled = false;
+  expect(check()).toContain("1 条项目默认规则受影响");
+  pack.rules[0].match = "乙";
+  expect(check()).toContain("移除 1 条");
+});
+
+it("安全副本成功而写库失败时保留副本及预览，再试不重复生成同版副本", async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+  fireEvent.click(button("数据"));
+  fireEvent.click(button("从备份恢复"));
+  const backup = vi.spyOn(transfer, "safetyBackup");
+  const save = vi
+    .spyOn(api, "saveLibrary")
+    .mockRejectedValueOnce(Error("写入失败"));
+  fireEvent.change(document.querySelector("input[type=file]")!, {
+    target: { files: [backupFile(source)] },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "恢复个人备份" }));
+  fireEvent.click(button("备份并恢复"));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "恢复未完成",
+  );
+  expect((await api.loadLibrary()).revision).toBe(0);
+  fireEvent.click(button("恢复个人备份"));
+  fireEvent.click(button("备份并恢复"));
+  await screen.findByRole("button", { name: "完成" });
+  expect(backup).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledTimes(2);
+  expect((await api.loadLibrary()).revision).toBe(1);
+});
+
+it("多组合导入只查看已写入的组合，直接定位管理行，不自动使用新依赖或打开编辑", async () => {
+  const name = "组合样例甲";
+  const book = {
+    ...source,
+    combos: [
+      { id: "first", name, ids: ["example"] },
+      { id: "second", name: "组合样例乙", ids: ["example", "generalFix"] },
+    ],
+  };
+  const pack = buildShare(book, {
+    prompts: [],
+    combos: ["first", "second"],
+    shortcuts: [],
+  });
+  await manualImport(encodePackage(pack));
+  const transferPanel = within(
+    screen.getByRole("dialog", { name: "导入提示词及组合" }),
+  );
+  fireEvent.click(transferPanel.getByRole("button", { name: "预览导入" }));
+  fireEvent.click(transferPanel.getByRole("button", { name: "确认导入" }));
+  const view = await transferPanel.findByRole("button", {
+    name: "查看常用组合",
+  });
+  expect(
+    screen.queryByRole("button", { name: /^使用(组合|提示词)「/ }),
+  ).toBeNull();
+  expect(document.activeElement).toBe(
+    transferPanel.getByRole("button", { name: "完成" }),
+  );
+  fireEvent.click(view);
+  const manage = await screen.findByRole("dialog", { name: "管理常用组合" });
+  const row = within(manage).getByRole("button", { name });
+  await waitFor(() => expect(document.activeElement).toBe(row));
+  const stored = (await api.loadLibrary()).data;
+  expect(row.closest("[data-row-id]")?.getAttribute("data-row-id")).toBe(
+    stored.combos.find((c) => c.name === name)?.id,
+  );
+  expect(
+    within(manage).getByRole("button", { name: "组合样例乙" }),
+  ).toBeTruthy();
+  fireEvent.click(within(manage).getByRole("button", { name: "完成" }));
+  expect(library()).toBeTruthy();
+  fireEvent.click(button("快捷组合"));
+  expect(button("通用需求开发")).toBeTruthy();
+  expect((await api.loadLibrary()).revision).toBe(1);
+});
+
+it("跳过组合依赖后只可查看已经落库的剩余成员，不以单条替代原组合", async () => {
+  await screen.findByText("主提示词");
+  const book = {
+    ...source,
+    combos: [{ id: "demo", name: "组合示例", ids: ["example", "generalFix"] }],
+  };
+  const pack = buildShare(book, {
+    prompts: [],
+    combos: ["demo"],
+    shortcuts: [],
+  });
+  const plan = importPlan(defaults, pack, { [pack.combos[0].refs[1]]: "skip" });
+  expect(plan.rows.at(-1)?.decision).toBe("blocked");
+  const targets = importTargets(plan);
+  expect(targets.reveal.prompts).toEqual([
+    plan.next.prompts.find((p) => p.name === "验收示例")?.id,
+  ]);
+  expect(targets.use).toBeUndefined();
+});
+
+it("预览先看本包摘要，返回定位正文，误按回车不直接提交", async () => {
+  const value = encodePackage(
+    buildShare(source, { prompts: ["example"], combos: [], shortcuts: [] }),
+  );
+  const field = await manualImport(value);
+  const body = field.closest<HTMLElement>(".transfer")!;
+  body.scrollTop = 50;
+  fireEvent.click(button("预览导入"));
+  expect(body.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(body.querySelector(".transfer-summary"));
+  fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+  fireEvent.click(button("返回选择"));
+  expect(document.activeElement).toBe(
+    screen.getByPlaceholderText("粘贴分享内容或普通提示词"),
+  );
+  expect(document.activeElement).toHaveProperty("value", value);
+  expect((await api.loadLibrary()).revision).toBe(0);
+});
+
+it("预览无效内容后回到原分享包，仍沿用上次有效预览的选择", async () => {
+  // 只把真正展示过的包视为换包。误删一个字符再恢复不能重新勾选已取消的追问。
+  const raw = encodePackage(
+    buildShare(
+      { ...source, shortcutIds: ["example"] },
+      { prompts: [], combos: [], shortcuts: ["example"] },
+    ),
+  );
+  await manualImport(raw);
+  const pin = () => screen.getByRole("checkbox", { name: /追加到快捷追问/ });
+  fireEvent.click(button("预览导入"));
+  fireEvent.click(pin());
+  fireEvent.click(button("返回选择"));
+  const field = screen.getByPlaceholderText("粘贴分享内容或普通提示词");
+  fireEvent.change(field, { target: { value: raw.trim().slice(0, -1) } });
+  fireEvent.click(button("预览导入"));
+  expect(screen.getByRole("alert").textContent).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "确认导入" })).toBeNull();
+  fireEvent.change(field, { target: { value: raw } });
+  fireEvent.click(button("预览导入"));
+  expect(pin()).toHaveProperty("checked", false);
+  fireEvent.click(button("确认导入"));
+  await screen.findByRole("button", { name: "完成" });
+  const { data, revision } = await api.loadLibrary();
+  expect(revision).toBe(1);
+  expect(data.shortcutIds).toEqual(defaults.shortcutIds);
+});
+
+it("恢复预览逐条比对同规则重复标识的旧资料，换序、缺项与替换都不多报", () => {
+  // 旧数据允许两行同时使用同一 UUID，不能把最后一行重复当成前一行。
+  const data = structuredClone(defaults);
+  const id = crypto.randomUUID();
+  const materials = ["验收", "合同", "测试"].map((name) => ({
+    id,
+    name,
+    variable: name,
+    value: "D:\\仅供本地\\" + name,
+  }));
+  data.integration.rules = [
+    {
+      name: "项目",
+      match: "甲",
+      exact: false,
+      enabled: true,
+      task: "",
+      bug: "",
+      materials,
+    },
+  ];
+  const pack = buildBackup(data);
+  const impact = () => restoreImpact(data, restoredLibrary(data, pack), []);
+  expect(impact()).toContain("保留 3 条，替换 0 条，移除 0 条，新增 0 条");
+  pack.rules[0].materials = [materials[1], materials[2]];
+  expect(impact()).toContain("保留 2 条，替换 0 条，移除 1 条，新增 0 条");
+  pack.rules[0].materials = [
+    materials[2],
+    { ...materials[0], value: "新地址" },
+    materials[1],
+  ];
+  expect(impact()).toContain("保留 2 条，替换 1 条，移除 0 条，新增 0 条");
+  expect(impact()).not.toContain("仅供本地");
+});

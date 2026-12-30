@@ -12,6 +12,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { guardLayerEscape, guardMenuAction } from "../ui/menu-keys";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { HoverTip } from "../ui/HoverTip";
 import { useSidebarCollapsed } from "../../hooks/useSidebarCollapsed";
@@ -56,8 +57,10 @@ export function Sidebar({
       <div className="brand" data-tauri-drag-region>
         {!collapsed && (
           <>
-            <img src={logo} alt="" width={23} height={23} />
-            <span data-tauri-drag-region>Agent Tips</span>
+            <img src={logo} alt="" draggable={false} width={22} height={22} />
+            <span data-tauri-drag-region className="truncate">
+              Agent Tips
+            </span>
           </>
         )}
         <HoverTip side={collapsed ? "right" : "left"} content={title}>
@@ -127,28 +130,32 @@ export function NavItem({
 /** 名称各异的组合和追问放在独立菜单中，避免一列重复的书签图标无法区分。 */
 export function RailMenu({
   label,
+  hint,
   icon: Icon,
   items,
   add,
   manage,
-  managementLabel = "管理快捷追问",
 }: {
   label: string;
+  /** 菜单说明由发起方提供，避免用显示名称判断业务类型。 */
+  hint?: string;
   icon: LucideIcon;
   items: {
     name: string;
     id: string;
     run: () => void;
+    /** 与展开列表共用动作说明与等待状态。图标只作视觉补充。 */
+    description: string;
+    disabled?: boolean;
     active?: boolean;
     fill?: boolean;
   }[];
   add: () => void;
-  managementLabel?: string;
   manage?: () => void;
 }) {
   return (
     <Menu.Root>
-      <HoverTip content={label} side="right">
+      <HoverTip content={hint ?? label} side="right">
         <Menu.Trigger className="nav" aria-label={label}>
           <Icon />
         </Menu.Trigger>
@@ -156,6 +163,8 @@ export function RailMenu({
       <Menu.Portal>
         <Menu.Content
           className="menu rail-menu"
+          onEscapeKeyDown={guardLayerEscape}
+          onKeyDownCapture={guardMenuAction}
           side="right"
           align="start"
           sideOffset={12}
@@ -165,11 +174,17 @@ export function RailMenu({
             {label}
           </Menu.Label>
           {items.map((item) => (
-            <Menu.Item key={item.id} onSelect={item.run}>
+            <Menu.Item
+              key={item.id}
+              onSelect={item.run}
+              disabled={item.disabled}
+              aria-label={item.name}
+              aria-description={item.description}
+            >
               <span className="min-w-0 grow whitespace-normal [overflow-wrap:anywhere]">
                 {item.name}
               </span>
-              {item.fill && <TextCursorInput aria-label="填写后复制" />}
+              {item.fill && <TextCursorInput aria-hidden />}
               {item.active && <Check />}
             </Menu.Item>
           ))}
@@ -177,12 +192,12 @@ export function RailMenu({
           {manage && (
             <Menu.Item onSelect={manage}>
               <ListOrdered />
-              {managementLabel}
+              管理{label}
             </Menu.Item>
           )}
           <Menu.Item onSelect={add}>
             <Plus />
-            {label === "快捷追问" ? "新建快捷追问" : "新建常用组合"}
+            新建{label}
           </Menu.Item>
         </Menu.Content>
       </Menu.Portal>

@@ -96,3 +96,21 @@ export function roleOf(p?: { id: string; role?: Role }) {
     p?.role ?? (p && roles.includes(p.id as Role) ? (p.id as Role) : undefined)
   );
 }
+
+// 优先沿用工作台阶段名称。旧模板和独立片段没有阶段按钮，但用途仍影响冲突判断。
+const purposes = new Map<Role, string>(Object.values(flows).flat());
+purposes.set("bugReview", "Bug 复核");
+purposes.set("taskReview", "任务复核");
+purposes.set("optimize", "代码优化");
+purposes.set("style", "界面调整");
+purposes.set("accept", "验收检查");
+
+/**
+ * 编辑器上一版、分享导入和在线差异使用相同的用途名称，避免把内部枚举当成产品文案。
+ * @param prompt 本地或待导入模板，旧内置模板仍通过 roleOf 识别用途。
+ * @returns 仅用于对比展示的中文名称，无专用角色时显示通用。
+ */
+export function purposeLabel(prompt: { id: string; role?: Role }) {
+  const role = roleOf(prompt);
+  return (role && purposes.get(role)) || "通用";
+}

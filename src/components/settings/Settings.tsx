@@ -2,6 +2,9 @@
  * 独立设置页与主窗口共享标题栏、主题与快照写入入口。连接表单的口令仅在本页内存中存在。
  * @author ahui
  */
+import { flushSync } from "react-dom";
+import { focusFieldError } from "../ui/scroll";
+import { useListFocus } from "../../hooks/useRowAnchor";
 import { useUnsaved } from "../../hooks/useUnsaved";
 import { Checkbox } from "../ui/checkbox";
 import { Sidebar } from "../shell/Sidebar";
@@ -12,6 +15,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useState,
   useRef,
   type Ref,
@@ -38,13 +42,18 @@ import { Switch } from "../ui/switch";
 import { WindowBar } from "../WindowBar";
 import { About } from "./About";
 import { InterfaceRows } from "./InterfaceRows";
-import { BackupStorageSection, BackupListSection } from "./BackupSections";
+import {
+  BackupStorageSection,
+  BackupListSection,
+  useBackupListState,
+} from "./BackupSections";
 import type { BackupManager } from "../../hooks/useBackupManager";
 import { useDesktopKeys } from "../../hooks/useDesktopKeys";
 import { ResetSection } from "./ResetSection";
-import type { ResetKind } from "../../lib/reset";
+import type { ResetKind, BuiltinsPlan } from "../../lib/reset";
 import type { useUpdates } from "../../hooks/useUpdates";
-import { issueKind } from "../../lib/prompts";
+import { indexMaterials } from "../../lib/zentao";
+import { issueKind, snapshotSchema } from "../../lib/prompts";
 import { desktop, type Zen } from "../../hooks/useZentao";
 import { historyLimit, validUrl, type Library } from "../../lib/prompts";
 import type { WorkspaceDraft } from "../../lib/prompts";
@@ -65,12 +74,25 @@ export type LeaveSettings = (target: {
 }) => void;
 interface Base {
   data: Library;
-  save: (next: Library, done?: () => void) => Promise<boolean> | boolean | void;
+  /** 需要合并反馈时在原控件显示失败原因；其他保存仍按工作台的统一提示处理。 */
+  save: (
+    next: Library,
+    done?: () => void,
+    feedback?: { onFailure: (message: string) => void },
+  ) => Promise<boolean> | boolean | void;
   zen: Zen;
+  /** 只在操作确实要结束当前会话且会丢失内容时，交由工作台合并既有保护。 */
+  guardSession?: (run: () => void, formRisk?: string) => void;
   busy: boolean;
 }
 interface Props extends Base {
+  /** 统一搜索独立复制后仅历史写入失败，返回设置页时仍可补记。 */
+  copyFeedback?: React.ReactNode;
   backups?: BackupManager;
+  /** 只接收受影响的填写类型，不传递工单正文或备注内容。 */
+  panelNotes?: string;
+  /** 补齐只对正式保存顺序计算，不能使用设置下拉框的收藏置顶顺序。 */
+  resetSource?: Library;
   tab: Tab;
   change: (t: Tab) => void;
   back: () => void;
@@ -81,9 +103,11 @@ interface Props extends Base {
   requestLeave?: Ref<LeaveSettings>;
   shortcutStatus: "off" | "registering" | "active" | "failed" | "unavailable";
   drafts: WorkspaceDraft[];
+  /** 独立的工作台保存点不占暂存位，关闭持久化时也可能仍在本次会话。 */
+  hasCheckpoint?: boolean;
   saveDrafts: (enabled: boolean, drafts: WorkspaceDraft[]) => void;
   /** 由工作台先完成自动备份并执行恢复。成功返回备份位置，拒绝时保留确认窗口和错误。 */
-  reset?: (kind: ResetKind) => Promise<string>;
+  reset?: (kind: ResetKind, preview?: BuiltinsPlan) => Promise<string>;
 }
 
 /** 连接测试不发送账号。登录始终使用当前输入的服务器地址。 */
@@ -91,6 +115,7 @@ function Connection({
   data,
   save,
   zen,
+  guardSession = (run) => run(),
   busy,
   open,
   server,
@@ -129,13 +154,23 @@ function Connection({
   }, [passwordDraft, savedPassword, markSecret]);
   // 开启只修改本次表单意图，直到用户认证成功才落库，避免误恢复上一个账号的凭据。
   const [rememberOverride, setRememberOverride] = useState<boolean>();
-  const remember = rememberOverride ?? config.remember;
+  const { connectionIssue, setConnectionIssue } = zen;
+  const connectionRetry =
+    connectionIssue?.kind === "save" ? connectionIssue.patch : undefined;
+  const forgetRetry =
+    connectionIssue?.kind === "forget" ? connectionIssue : undefined;
+  // 保留本窗口尚未完成的选择。尝试关闭后再次进入时，不能因原偏好写入失败而重新回填。
+  const remember =
+    rememberOverride ??
+    (forgetRetry ? false : (connectionRetry?.remember ?? config.remember));
   const credentialEdited = useRef(false);
   useEffect(() => {
     if (
       !config.enabled ||
       !config.remember ||
       !remember ||
+      // 旧偏好还没有绑定刚认证的新身份，不能用它把当前会话账号改回去。
+      connectionRetry ||
       !isTauri() ||
       server.trim() !== config.server
     )
@@ -160,36 +195,89 @@ function Connection({
     config.enabled,
     config.remember,
     remember,
+    connectionRetry,
     config.server,
     config.binding,
     server,
   ]);
   const [allow, setAllow] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  // 一个操作只在对应区域展示错误。不要靠匹配成功文案中的关键词推断认证或保存结果。
+  type FailureArea = "integration" | "server" | "session" | "login";
+  const [failure, setFailure] = useState<{
+    area: FailureArea;
+    reason: string;
+  }>();
+  const [writeFailure, setWriteFailure] = useState("");
+  const signedOut = useRef(false);
   const lock = useRef(false);
   const changed = server.trim() !== config.server;
   const insecure = /^http:/i.test(server.trim());
-  // 测试和保存使用同一站点约束。输入中不报错，保存失败后错误留在字段旁。
+  // 输入时不打断用户。站点失焦后把校验原因关联到输入框，即使登录按钮还不可用。
   const validServer = validUrl(server.trim()) && !/[?#]/.test(server);
   const invalidServer = submitted && changed && !validServer;
-  const run = async (action: () => Promise<string | void>, success: string) => {
+  const run = async (
+    action: () => Promise<string | void | { reason: string }>,
+    success = "",
+    area: FailureArea = "login",
+  ) => {
     if (lock.current) return;
     lock.current = true;
     setPending(true);
+    setFailure(undefined);
     try {
       const result = (await action()) || success;
-      if (result) {
-        if (/已登录，但/.test(result)) toast.warning(result);
-        else if (/失败|无法|不能|未能|请检查|异常/.test(result))
-          toast.error(result);
-        else toast.success(result);
-      }
+      if (typeof result === "object")
+        setFailure({ area, reason: result.reason });
+      else if (result) toast.success(result);
     } catch (e) {
-      toast.error(typeof e === "string" ? e : "连接失败，请重试");
+      setFailure({
+        area,
+        reason: typeof e === "string" ? e : "连接失败，请重试",
+      });
     } finally {
       lock.current = false;
       setPending(false);
     }
+  };
+  // 只有工作台库写入失败才补充存储原因。原生登录、清理失败不能把凭据或原生异常详情拼进来。
+  const persistConnection = async (patch: Partial<typeof config>) => {
+    setWriteFailure("");
+    try {
+      return (
+        (await save(
+          { ...data, integration: { ...config, ...patch } },
+          undefined,
+          { onFailure: setWriteFailure },
+        )) !== false
+      );
+    } catch {
+      return false;
+    }
+  };
+  // 偏好和系统清理各只执行尚未成功的一步。再次进入的表单也保留关闭意图，
+  // 即使外层库快照要到下一次渲染才更新，也不能在结束重试时重新读取凭据。
+  const forget = async (steps = { preference: true, credentials: true }) => {
+    credentialEdited.current = true;
+    setRememberOverride(false);
+    const preference =
+      steps.preference &&
+      !(await persistConnection({ remember: false, binding: undefined }));
+    let credentials = steps.credentials;
+    if (credentials && isTauri()) {
+      try {
+        await desktop("zen_forget_credentials");
+        credentials = false;
+      } catch {
+        // 保持待重试状态，界面不回显系统凭据或原生异常的原文。
+      }
+    }
+    setConnectionIssue(
+      preference || credentials
+        ? { kind: "forget", preference, credentials }
+        : undefined,
+    );
+    return preference || credentials ? "" : "已关闭账号和密码记忆";
   };
   const update = (patch: Partial<Library["integration"]>, reset = false) => {
     const persist = () =>
@@ -207,18 +295,35 @@ function Connection({
         },
       );
     if (reset) {
-      setPasswordDraft(undefined);
-      credentialEdited.current = false;
-      setAllow(false);
-      if (!config.remember) {
-        setSavedLogin(undefined);
-        setAccount("");
-      }
-      setRememberOverride(undefined);
-      void run(async () => {
-        await zen.logout(config.remember);
-        persist();
-      }, "");
+      // 停用先结束会话，再尝试落库。保存失败时保留输入，重试不重复执行已成功的注销。
+      void run(
+        async () => {
+          if (!signedOut.current) {
+            try {
+              await zen.logout(config.remember);
+              signedOut.current = true;
+            } catch {
+              return {
+                reason: "已结束窗口会话，但系统注销失败。请重试停用集成。",
+              };
+            }
+          }
+          if (!(await persistConnection(patch)))
+            return {
+              reason: "当前会话已结束，停用设置未保存。请重试关闭集成。",
+            };
+          setPasswordDraft(undefined);
+          credentialEdited.current = false;
+          setAllow(false);
+          setSavedLogin(undefined);
+          setAccount("");
+          setRememberOverride(undefined);
+          setServer(config.server);
+          return "已停用禅道集成";
+        },
+        "",
+        "integration",
+      );
     } else persist();
   };
   const login = () => {
@@ -246,6 +351,7 @@ function Connection({
     };
     void run(async () => {
       const session = await zen.login(input);
+      signedOut.current = false;
       // 认证通过后即结束编辑。即使绑定未变化、系统没有再次回填，也保留同一目标的掩码。
       setSavedLogin(
         remember
@@ -261,28 +367,37 @@ function Connection({
         config.remember !== remember ||
         config.binding !== session.binding
       ) {
-        const stored = await save({
-          ...data,
-          integration: {
-            ...config,
-            server: server.trim(),
-            remember,
-            binding: session.binding,
-          },
-        });
+        const patch = {
+          server: input.server,
+          remember,
+          binding: session.binding,
+        };
+        const stored = await persistConnection(patch);
+        setConnectionIssue(stored ? undefined : { kind: "save", patch });
         setRememberOverride(remember);
         if (session.warning)
-          return stored === false
-            ? "已登录，但系统凭据与本机连接设置均未保存，请重新认证"
-            : session.warning;
-        return stored === false
-          ? "已登录，但本机地址或记忆偏好未保存，请重试保存设置"
-          : "登录成功，连接设置已保存";
+          return {
+            reason: stored
+              ? session.warning
+              : "已登录，但系统凭据更新失败，旧凭据可能仍在。可单独重试保存本机连接设置。",
+          };
+        return stored
+          ? "登录成功，连接设置已保存"
+          : { reason: "已登录，但本机地址或记忆偏好未保存，请重试保存设置。" };
       }
-      return session.warning || "登录成功，可以打开我的禅道";
-    }, "登录成功，可以打开我的禅道");
+      return session.warning
+        ? { reason: session.warning }
+        : "登录成功，可以打开我的禅道";
+    });
   };
   const disabled = pending || busy || zen.connecting;
+  const showFailure = (area: FailureArea) =>
+    failure?.area === area && (
+      <p role="alert" className="danger text-caption w-full">
+        {failure.reason}
+        {area === "integration" && writeFailure}
+      </p>
+    );
   return (
     <section className="settings-card" aria-busy={pending || zen.connecting}>
       <div className="setting-row">
@@ -301,9 +416,19 @@ function Connection({
           label="启用禅道集成"
           checked={config.enabled}
           disabled={disabled}
-          onChange={(enabled) => update({ enabled }, !enabled)}
+          onChange={(enabled) =>
+            enabled
+              ? update({ enabled })
+              : guardSession(
+                  () => update({ enabled }, true),
+                  passwordDraft && passwordDraft !== savedPassword
+                    ? "停用成功后会清除尚未提交的口令输入。"
+                    : "",
+                )
+          }
         />
       </div>
+      {showFailure("integration")}
       {config.enabled && (
         <>
           <fieldset disabled={disabled} className="setting-row flex-wrap">
@@ -323,8 +448,10 @@ function Connection({
                 autoComplete="off"
                 className="field mt-2"
                 value={server}
+                onBlur={() => setSubmitted(true)}
                 onChange={(e) => {
                   setServer(e.target.value);
+                  setFailure(undefined);
                   setSubmitted(false);
                   setAllow(false);
                 }}
@@ -344,14 +471,16 @@ function Connection({
                 disabled={!isTauri() || !validServer}
                 onClick={() =>
                   run(
-                    () => desktop("zen_test", { server: server.trim() }),
+                    () => desktop<void>("zen_test", { server: server.trim() }),
                     "服务器可访问，尚未验证账号权限",
+                    "server",
                   )
                 }
               >
                 测试连接
               </button>
             </HoverTip>
+            {showFailure("server")}
             {invalidServer && (
               <p
                 id="zen-server-error"
@@ -364,78 +493,106 @@ function Connection({
             )}
             {changed && (
               <p className="muted w-full">
-                登录成功后会自动保存当前服务器地址。
+                {zen.session && zen.session.server !== server.trim()
+                  ? "待办仍来自原会话，登录成功后才切换站点。"
+                  : "登录成功后会自动保存当前服务器地址。"}
               </p>
             )}
           </fieldset>
+          {/* 会话和地址按设置行的标签、说明分组。查看和退出共同换行，长地址不挤散按钮。 */}
           <div className="setting-row">
-            <strong className="grow" role="status">
-              {zen.session
-                ? "已登录 · " +
-                  zen.session.name +
-                  "（" +
-                  zen.session.account +
-                  "）"
-                : zen.connecting
-                  ? "正在认证，请稍候…"
-                  : "未连接 · 账号密码认证"}
-            </strong>
+            <div className="grow">
+              <strong role="status">
+                {zen.session
+                  ? "已登录 · " +
+                    zen.session.name +
+                    "（" +
+                    zen.session.account +
+                    "）"
+                  : zen.connecting
+                    ? "正在认证，请稍候…"
+                    : "未连接 · 账号密码认证"}
+              </strong>
+              {zen.session && (
+                <p className="muted">
+                  当前会话 · {zen.session.server} · {zen.session.account}
+                  {zen.restored && " · 已用保存的登录信息恢复"}
+                </p>
+              )}
+            </div>
             {zen.session && (
-              <span className="muted text-caption">
-                当前会话 · {zen.session.server} · {zen.session.account}
-              </span>
-            )}
-            {zen.session && (
-              <button disabled={disabled} className="btn" onClick={open}>
-                我的禅道
-              </button>
-            )}
-            {zen.session && (
-              <button
-                disabled={disabled}
-                className="btn"
-                onClick={() =>
-                  run(async () => {
-                    let removal = "";
-                    try {
-                      await zen.logout(config.remember);
-                    } catch (e) {
-                      removal = typeof e === "string" ? e : "凭据删除失败";
-                    }
-                    // 已关闭记忆时没有待清除的偏好，不额外写入主库，避免退出
-                    // 账号时产生无意义的 IPC 请求。仍清除残留绑定标识，兼容旧库。
-                    const stored =
-                      !config.remember && config.binding
-                        ? await save({
-                            ...data,
-                            integration: {
-                              ...config,
-                              remember: false,
-                              binding: undefined,
-                            },
-                          })
-                        : true;
-                    setAllow(false);
-                    if (!config.remember) {
-                      setPasswordDraft(undefined);
-                      setSavedLogin(undefined);
-                      setAccount("");
-                      setRememberOverride(false);
-                    }
-                    return removal
-                      ? "已退出，自动恢复已关闭，但" + removal
-                      : stored === false
-                        ? "已退出，连接设置保存失败。请保持记忆开关关闭并重新保存"
-                        : config.remember
-                          ? "已退出登录，账号和密码仍保存在 Windows 凭据管理器"
-                          : "已退出并关闭账号和密码记忆";
-                  }, "")
-                }
-              >
-                退出登录
-              </button>
+              <div className="buttons shrink-0">
+                <button disabled={disabled} className="btn" onClick={open}>
+                  我的禅道
+                </button>
+                <button
+                  disabled={disabled}
+                  className="btn"
+                  onClick={() =>
+                    guardSession(
+                      () =>
+                        run(
+                          async () => {
+                            let removal = "";
+                            try {
+                              await zen.logout(config.remember);
+                            } catch (e) {
+                              removal =
+                                typeof e === "string" ? e : "凭据删除失败";
+                            }
+                            // 已关闭记忆时没有待清除的偏好，不额外写入主库，避免退出
+                            // 账号时产生无意义的 IPC 请求。仍清除残留绑定标识，兼容旧库。
+                            const stored =
+                              !config.remember && config.binding
+                                ? await save({
+                                    ...data,
+                                    integration: {
+                                      ...config,
+                                      remember: false,
+                                      binding: undefined,
+                                    },
+                                  })
+                                : true;
+                            setAllow(false);
+                            if (!config.remember) {
+                              setPasswordDraft(undefined);
+                              setSavedLogin(undefined);
+                              setAccount("");
+                              setRememberOverride(false);
+                            }
+                            if (removal)
+                              return { reason: "已退出，但" + removal };
+                            if (stored === false)
+                              return {
+                                reason:
+                                  "已退出，连接设置保存失败。请保持记忆开关关闭并重新保存",
+                              };
+                            if (config.remember && forgetRetry)
+                              return {
+                                reason:
+                                  "已退出登录，但记忆偏好未保存，请重试关闭记忆",
+                              };
+                            return config.remember
+                              ? "已退出登录，账号和密码仍保存在 Windows 凭据管理器"
+                              : "已退出并关闭账号和密码记忆";
+                          },
+                          "",
+                          "session",
+                        ),
+                      !config.remember &&
+                        passwordDraft &&
+                        passwordDraft !== savedPassword
+                        ? "退出后会清除尚未提交的口令输入。"
+                        : "",
+                    )
+                  }
+                >
+                  退出登录
+                </button>
+              </div>
             )}
           </div>
+          {showFailure("session")}
           <fieldset disabled={disabled} className="setting-stack">
             {!isTauri() && (
               <p className="muted">
@@ -508,43 +665,50 @@ function Connection({
                 disabled={disabled}
                 onChange={(next) => {
                   setRememberOverride(next);
+                  setConnectionIssue(undefined);
                   if (!next) {
                     // 关闭持久记忆只删除系统凭据，保留当前表单内容，避免用户重新输入。
-                    // 先把可能来自系统凭据的密码转入本次表单状态，再清除其持久化来源。
-                    setPasswordDraft(password);
-                    setSavedLogin(undefined);
+                    // 回填保留在本次原站点和账号对应的掩码中，切换目标不可复用。
+                    // 不转入手工草稿，避免单纯关闭记忆也触发离开保护。
                     credentialEdited.current = true;
                   }
                   if (next && zen.session) {
                     toast.info("请填写密码并重新认证一次，成功后将自动记住");
                     document.getElementById("login-password")?.focus();
                   }
-                  if (!next && config.remember)
-                    void run(async () => {
-                      const saved = await save({
-                        ...data,
-                        integration: {
-                          ...config,
-                          remember: false,
-                          binding: undefined,
-                        },
-                      });
-                      let deletion = "";
-                      try {
-                        if (isTauri()) await desktop("zen_forget_credentials");
-                      } catch (e) {
-                        deletion =
-                          typeof e === "string" ? e : "系统凭据删除失败";
-                      }
-                      return deletion
-                        ? "记忆开关已关闭，但" + deletion
-                        : saved === false
-                          ? "记忆开关保存失败，凭据已尝试清理"
-                          : "已关闭账号和密码记忆";
-                    }, "");
+                  // 新认证可能已保存系统凭据，但本机偏好仍为关闭。显式取消时也要清理本次授权，
+                  // 不重复写入本就关闭且没有旧绑定的偏好。
+                  if (!next && (config.remember || connectionRetry?.remember))
+                    void run(
+                      () =>
+                        forget({
+                          preference: config.remember || !!config.binding,
+                          credentials: true,
+                        }),
+                      "",
+                    );
                 }}
               />
             </div>
+            {forgetRetry && (
+              <div className="flex gap-2 items-center">
+                <span className="text-caption danger" role="alert">
+                  {forgetRetry.preference
+                    ? "关闭意图尚未生效，偏好未保存。"
+                    : "已关闭本机记忆偏好。"}
+                  {forgetRetry.credentials
+                    ? "系统凭据未删除。"
+                    : "系统凭据已删除。"}
+                  {forgetRetry.preference && writeFailure}
+                </span>
+                <button
+                  className="btn"
+                  onClick={() => run(() => forget(forgetRetry), "")}
+                >
+                  重试关闭记忆
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <label htmlFor="pref-cache">
                 <strong>复用待办列表</strong>
@@ -595,12 +759,49 @@ function Connection({
                     !password ||
                     (insecure && !allow)
                   }
-                  onClick={() => login()}
+                  onClick={() => {
+                    if (
+                      zen.session &&
+                      (zen.session.server !== server.trim() ||
+                        zen.session.account !== account.trim())
+                    )
+                      guardSession(login);
+                    else login();
+                  }}
                 >
                   {zen.session ? "重新认证" : "登录"}
                 </button>
               </HoverTip>
             </div>
+            {(failure?.area === "login" || connectionRetry) && (
+              <div className="flex gap-2 items-center">
+                <span className="danger text-caption break-words" role="alert">
+                  {(failure?.area === "login" && failure.reason) ||
+                    (connectionRetry && connectionRetry.server !== server.trim()
+                      ? "本机连接设置尚未保存，改回当前会话地址后可重试。"
+                      : "当前会话有效，本机连接设置尚未保存。")}
+                  {connectionRetry && writeFailure}
+                </span>
+                {connectionRetry && (
+                  <button
+                    className="btn"
+                    disabled={connectionRetry.server !== server.trim()}
+                    onClick={() =>
+                      run(async () => {
+                        if (!(await persistConnection(connectionRetry)))
+                          return {
+                            reason: "连接设置保存失败，当前会话仍有效。",
+                          };
+                        setConnectionIssue(undefined);
+                        return "连接设置已保存";
+                      }, "")
+                    }
+                  >
+                    重试保存连接设置
+                  </button>
+                )}
+              </div>
+            )}
           </fieldset>
         </>
       )}
@@ -617,9 +818,12 @@ function Rules({
   setRules,
 }: Base & {
   rules: Library["integration"]["rules"];
-  setRules: (rules: Library["integration"]["rules"]) => void;
+  setRules: (rules: Library["integration"]["rules"] | undefined) => void;
 }) {
   const [submitted, setSubmitted] = useState(false);
+  // 旧备份允许资料标识重复。DOM 位置只在当前表单内有效，与持久化 ID 分开，
+  // 同一份规则下相同 ID 的各次出现分别保留组件身份。普通行删除后不重建相邻输入框。
+  const position = (rule: number, row: number) => rule + "-" + row;
   // 只在保存后显示首个错误。沿用现有校验顺序，修正字段后立即重算，不让底部操作遮住输入框。
   const firstIssue = () => {
     const unnamed = rules.findIndex((r) => !r.match.trim() || !r.name.trim());
@@ -628,34 +832,30 @@ function Rules({
         id: (!rules[unnamed].match.trim() ? "match-" : "name-") + unnamed,
         message: "请补全匹配内容和工作区",
       };
-    for (const rule of rules) {
-      for (const item of rule.materials) {
+    for (const [i, rule] of rules.entries()) {
+      const indexed = indexMaterials(rule.materials);
+      for (const [index, item] of rule.materials.entries()) {
+        const row = position(i, index);
         if (!item.name.trim())
           return {
-            id: "material-name-" + item.id,
+            id: "material-name-" + row,
             message: "请填写项目资料名称",
           };
         if (!item.variable.trim() || /[{}\r\n]/.test(item.variable))
           return {
-            id: "material-variable-" + item.id,
+            id: "material-variable-" + row,
             message: "请填写对应变量名，不含花括号或换行",
           };
         if (!item.value.trim())
           return {
-            id: "material-value-" + item.id,
+            id: "material-value-" + row,
             message: "请填写资料路径或链接",
           };
-        if (
-          rule.materials.some(
-            (other) =>
-              other !== item &&
-              other.variable === item.variable &&
-              other.value !== item.value,
-          )
-        )
+        const conflict = indexed.get(item.variable.trim())?.conflict;
+        if (conflict)
           return {
-            id: "material-variable-" + item.id,
-            message: "同一规则内的同名变量对应了不同资料，请检查",
+            id: "material-variable-" + row,
+            message: `同一规则内的同名变量「${item.variable.trim()}」对应了不同资料，请核对「${item.name}」和「${conflict.name}」`,
           };
       }
     }
@@ -669,15 +869,24 @@ function Rules({
     "aria-describedby": errorId === id ? "rule-error" : undefined,
   });
   // 文件选择器返回时，原设置页可能已离开、资料可能已删除或被手动编辑。不以旧快照覆盖新规则。
-  const current = useRef<typeof rules>();
+  // 写入中仍须识别已经提交的表单，只有选择器回写需要同时检查是否可编辑。
+  const current = useRef<{ rules: typeof rules; busy: boolean }>();
+  const returnTo = useListFocus();
+  const focusField = (id: string) =>
+    returnTo(() => document.getElementById(id));
   useLayoutEffect(() => {
-    current.current = rules;
+    current.current = { rules, busy };
     return () => {
       current.current = undefined;
     };
-  }, [rules]);
+  }, [rules, busy]);
   return (
-    <section className="settings-card rules">
+    <fieldset
+      className="settings-card rules"
+      disabled={busy}
+      aria-label="项目规则"
+      aria-busy={busy}
+    >
       <div className="setting-row">
         <div className="flex items-center gap-1 grow">
           <strong>项目规则</strong>
@@ -697,7 +906,9 @@ function Rules({
         </div>
         <button
           className="btn"
-          onClick={() =>
+          id="add-rule"
+          onClick={() => {
+            focusField("match-" + rules.length);
             setRules([
               ...rules,
               {
@@ -709,14 +920,20 @@ function Rules({
                 bug: "",
                 materials: [],
               },
-            ])
-          }
+            ]);
+          }}
         >
           <Plus />
           新增
         </button>
       </div>
       {rules.map((r, i) => {
+        const repeats = new Map<string, number>();
+        const keys = r.materials.map(({ id }) => {
+          const order = repeats.get(id) ?? 0;
+          repeats.set(id, order + 1);
+          return id + "-" + order;
+        });
         const patch = (changes: Partial<typeof r>) =>
           setRules(rules.map((v, j) => (i === j ? { ...v, ...changes } : v)));
         return (
@@ -774,7 +991,22 @@ function Rules({
               <IconButton
                 className="icon"
                 title="移除这条项目规则及其资料"
-                onClick={() => setRules(rules.filter((v) => v !== r))}
+                aria-label={
+                  "移除这条项目规则及其资料 · 第 " +
+                  (i + 1) +
+                  " 条" +
+                  (r.name ? " · " + r.name : "")
+                }
+                onClick={() => {
+                  const next = rules.filter((v) => v !== r);
+                  // 规则没有独立持久 ID，移除后按当前表单的新顺序定位，不使用可能重复的工作区名称。
+                  focusField(
+                    next.length
+                      ? "match-" + Math.min(i, next.length - 1)
+                      : "add-rule",
+                  );
+                  setRules(next);
+                }}
               >
                 <Trash2 />
               </IconButton>
@@ -818,7 +1050,8 @@ function Rules({
                 <div>
                   <strong>项目常用资料</strong>
                   <p className="muted text-caption">
-                    只保存路径或链接文本。仅在提示词存在同名变量时提供手动填入，不自动读取或附加文件。
+                    只保存路径或链接文本，不自动读取或附加文件。模板中的{" "}
+                    {"{{资料?}}"} 对应变量「资料」，问号表示可选。
                   </p>
                 </div>
                 <HoverTip
@@ -829,37 +1062,47 @@ function Rules({
                   <button
                     className="btn"
                     disabled={r.materials.length >= 30}
-                    onClick={() =>
+                    id={"add-material-" + i}
+                    aria-description={
+                      r.materials.length >= 30
+                        ? "每条规则最多添加 30 条资料"
+                        : undefined
+                    }
+                    onClick={() => {
+                      const id = crypto.randomUUID();
+                      focusField(
+                        "material-name-" + position(i, r.materials.length),
+                      );
                       patch({
                         materials: [
                           ...r.materials,
                           {
-                            id: crypto.randomUUID(),
+                            id,
                             name: "",
                             variable: "",
                             value: "",
                           },
                         ],
-                      })
-                    }
+                      });
+                    }}
                   >
                     <Plus />
                     添加资料
                   </button>
                 </HoverTip>
               </div>
-              {r.materials.map((material) => (
-                <div className="material-row" key={material.id}>
+              {r.materials.map((material, index) => (
+                <div className="material-row" key={keys[index]}>
                   <div>
                     <FieldLabel
                       className="field-name field-label-block"
-                      htmlFor={"material-name-" + material.id}
+                      htmlFor={"material-name-" + position(i, index)}
                       required
                     >
                       资料名称
                     </FieldLabel>
                     <input
-                      {...field("material-name-" + material.id)}
+                      {...field("material-name-" + position(i, index))}
                       aria-required="true"
                       className="field"
                       aria-label="资料名称"
@@ -868,8 +1111,8 @@ function Rules({
                       maxLength={80}
                       onChange={(event) =>
                         patch({
-                          materials: r.materials.map((item) =>
-                            item.id === material.id
+                          materials: r.materials.map((item, j) =>
+                            j === index
                               ? { ...item, name: event.target.value }
                               : item,
                           ),
@@ -880,34 +1123,49 @@ function Rules({
                   <div>
                     <FieldLabel
                       className="field-name field-label-block"
-                      htmlFor={"material-variable-" + material.id}
+                      htmlFor={"material-variable-" + position(i, index)}
                       required
                     >
                       对应变量
                     </FieldLabel>
                     <input
-                      {...field("material-variable-" + material.id)}
+                      {...field("material-variable-" + position(i, index))}
                       aria-required="true"
                       className="field"
                       aria-label="对应变量"
                       placeholder="对应变量名"
                       value={material.variable}
+                      aria-describedby={
+                        errorId === "material-variable-" + position(i, index)
+                          ? "rule-error"
+                          : material.variable.trim().endsWith("?")
+                            ? "variable-help-" + position(i, index)
+                            : undefined
+                      }
                       maxLength={80}
                       onChange={(event) =>
                         patch({
-                          materials: r.materials.map((item) =>
-                            item.id === material.id
+                          materials: r.materials.map((item, j) =>
+                            j === index
                               ? { ...item, variable: event.target.value }
                               : item,
                           ),
                         })
                       }
                     />
+                    {material.variable.trim().endsWith("?") && (
+                      <p
+                        className="muted text-caption"
+                        id={"variable-help-" + position(i, index)}
+                      >
+                        请核对变量名。可选标记「?」只写在模板内。
+                      </p>
+                    )}
                   </div>
                   <div>
                     <div className="label field-heading">
                       <FieldLabel
-                        htmlFor={"material-value-" + material.id}
+                        htmlFor={"material-value-" + position(i, index)}
                         required
                       >
                         资料路径或链接
@@ -916,16 +1174,18 @@ function Rules({
                         <MaterialButton
                           value={material.value}
                           change={(value) => {
-                            if (rules !== current.current) return;
+                            if (
+                              rules !== current.current?.rules ||
+                              current.current.busy
+                            )
+                              return;
                             if (value.length > 4096)
                               return toast.error(
                                 "资料路径不能超过 4096 个字符",
                               );
                             patch({
-                              materials: r.materials.map((item) =>
-                                item.id === material.id
-                                  ? { ...item, value }
-                                  : item,
+                              materials: r.materials.map((item, j) =>
+                                j === index ? { ...item, value } : item,
                               ),
                             });
                           }}
@@ -933,7 +1193,7 @@ function Rules({
                       </div>
                     </div>
                     <input
-                      {...field("material-value-" + material.id)}
+                      {...field("material-value-" + position(i, index))}
                       aria-required="true"
                       className="field"
                       aria-label="资料路径或链接"
@@ -942,8 +1202,8 @@ function Rules({
                       maxLength={4096}
                       onChange={(event) =>
                         patch({
-                          materials: r.materials.map((item) =>
-                            item.id === material.id
+                          materials: r.materials.map((item, j) =>
+                            j === index
                               ? { ...item, value: event.target.value }
                               : item,
                           ),
@@ -953,13 +1213,25 @@ function Rules({
                   </div>
                   <IconButton
                     title="移除项目资料"
-                    onClick={() =>
-                      patch({
-                        materials: r.materials.filter(
-                          (item) => item.id !== material.id,
-                        ),
-                      })
+                    aria-label={
+                      "移除项目资料 · 规则 " +
+                      (i + 1) +
+                      " 第 " +
+                      (index + 1) +
+                      " 条" +
+                      (material.name ? " · " + material.name : "")
                     }
+                    onClick={() => {
+                      const neighbor = Math.min(index, r.materials.length - 2);
+                      focusField(
+                        neighbor >= 0
+                          ? "material-name-" + position(i, neighbor)
+                          : "add-material-" + i,
+                      );
+                      patch({
+                        materials: r.materials.filter((_, j) => j !== index),
+                      });
+                    }}
                   >
                     <Trash2 />
                   </IconButton>
@@ -968,7 +1240,9 @@ function Rules({
                       "material-name-",
                       "material-variable-",
                       "material-value-",
-                    ].some((prefix) => issue.id === prefix + material.id) && (
+                    ].some(
+                      (prefix) => issue.id === prefix + position(i, index),
+                    ) && (
                       <p
                         id="rule-error"
                         className="danger text-caption col-span-full"
@@ -990,20 +1264,30 @@ function Rules({
           onClick={() => {
             const issue = firstIssue();
             if (issue) {
-              setSubmitted(true);
-              document.getElementById(issue.id)?.focus();
+              // 只在主动提交时移动焦点。先让错误行参与布局，再按实际高度避让保存区。
+              flushSync(() => setSubmitted(true));
+              focusFieldError(
+                document.getElementById(issue.id),
+                document.getElementById("rule-error"),
+              );
               return;
             }
             setSubmitted(false);
-            save({ ...data, integration: { ...data.integration, rules } }, () =>
-              toast.success("已保存规则"),
+            // 名称与变量在入库时会去除首尾空格。只有提交的仍是本次草稿才退出编辑，
+            // 避免成功后把格式差异误认为未保存，也不能清空等待期间新增的资料。
+            save(
+              { ...data, integration: { ...data.integration, rules } },
+              () => {
+                if (current.current?.rules === rules) setRules(undefined);
+                toast.success("已保存规则");
+              },
             );
           }}
         >
           保存规则
         </button>
       </div>
-    </section>
+    </fieldset>
   );
 }
 
@@ -1012,6 +1296,8 @@ export function Settings(props: Props) {
   const { data, save, tab, change, back, updates, clear, busy } = props;
   // 仅在有未保存修改时使用本地规则草稿。恢复内置组合可能将原组合的项目映射调整到副本，
   // 直接读最新快照可以避免下次保存时用旧 ID 覆盖这些调整。
+  const backupState = useBackupListState();
+  const returnTo = useListFocus();
   const [draftRules, setRules] = useState<Library["integration"]["rules"]>();
   const rules = draftRules ?? data.integration.rules;
   const [pending, setPending] = useState(false);
@@ -1021,18 +1307,32 @@ export function Settings(props: Props) {
   const [secret, markSecret] = useState(false);
   const [switchTo, setSwitchTo] = useState<Tab>();
   const [disableDrafts, setDisableDrafts] = useState(false);
-  const dirtyRules =
-    !!draftRules &&
-    JSON.stringify(rules) !== JSON.stringify(data.integration.rules);
+  // 按写入时同一份结构解析，字段顺序和资料名两端空格不会制造编辑差异。
+  // 未填完的规则也要受离开保护，不能因为无法解析就退回到已保存值。
+  const dirtyRules = useMemo(() => {
+    if (!draftRules) return false;
+    const parsed = snapshotSchema.shape.integration.safeParse({
+      ...data.integration,
+      rules: draftRules,
+    });
+    return (
+      !parsed.success ||
+      JSON.stringify(parsed.data.rules) !==
+        JSON.stringify(data.integration.rules)
+    );
+  }, [draftRules, data.integration]);
   useEffect(() => {
-    if (draftRules && !dirtyRules) setRules(undefined);
-  }, [draftRules, dirtyRules]);
+    // 在编辑页内继续保留原始输入。逐键去掉多余空格会让用户无法给已有名称补第二个词。
+    // 切到其他设置页时再释放与库中等价的草稿，后续重置仍从最新映射读取。
+    if (tab !== "项目规则" && draftRules && !dirtyRules) setRules(undefined);
+  }, [tab, draftRules, dirtyRules]);
   const dirtyServer =
     data.integration.enabled && server.trim() !== data.integration.server;
   useUnsaved(dirtyRules || dirtyServer, "禅道地址或项目规则");
   useUnsaved(secret, "尚未提交的登录口令");
   const leave: LeaveSettings = (target) => {
-    if (secret || dirtyRules || dirtyServer) setLeaving(target);
+    if (secret || dirtyRules || dirtyServer || backupState.changed)
+      setLeaving(target);
     else target.run();
   };
   useImperativeHandle(props.requestLeave, () => leave);
@@ -1051,7 +1351,11 @@ export function Settings(props: Props) {
     <div
       className="shell settings"
       data-search-blocked={
-        dirtyRules || dirtyServer || pending || tab === "任务来源"
+        dirtyRules ||
+        dirtyServer ||
+        backupState.changed ||
+        pending ||
+        tab === "任务来源"
       }
     >
       <Sidebar
@@ -1073,6 +1377,7 @@ export function Settings(props: Props) {
       />
       {switchTo && (
         <Modal
+          confirmation="danger"
           title="放弃尚未提交的登录口令？"
           close={() => setSwitchTo(undefined)}
         >
@@ -1097,13 +1402,18 @@ export function Settings(props: Props) {
         </Modal>
       )}
       {leaving && (
-        <Modal title="设置尚未保存" close={() => setLeaving(undefined)}>
+        <Modal
+          confirmation="danger"
+          title="设置尚未保存"
+          close={() => setLeaving(undefined)}
+        >
           <p className="muted mb-4">
             离开后将放弃对
             {[
               secret ? "登录口令" : "",
               dirtyServer ? "禅道地址" : "",
               dirtyRules ? "项目规则" : "",
+              backupState.changed ? "备份名称" : "",
             ]
               .filter(Boolean)
               .join("和")}
@@ -1114,7 +1424,16 @@ export function Settings(props: Props) {
               className="btn"
               data-initial-focus
               onClick={() => {
-                change(secret || dirtyServer ? "任务来源" : "项目规则");
+                // 优先回到有未提交口令的当前页，其余编辑仍由设置会话保留。
+                const next =
+                  secret || dirtyServer
+                    ? "任务来源"
+                    : backupState.changed
+                      ? "数据"
+                      : "项目规则";
+                if (next === "数据")
+                  returnTo(() => document.getElementById("backup-name"));
+                change(next);
                 setLeaving(undefined);
               }}
             >
@@ -1127,7 +1446,11 @@ export function Settings(props: Props) {
         </Modal>
       )}
       {disableDrafts && (
-        <Modal title="关闭本机草稿保存？" close={() => setDisableDrafts(false)}>
+        <Modal
+          confirmation="danger"
+          title="关闭本机草稿保存？"
+          close={() => setDisableDrafts(false)}
+        >
           <p className="muted mb-4">
             将从本机清除 {props.drafts.length}{" "}
             份暂存草稿和已保存的工作台版本。本次会话仍可使用，退出后不再保留。已有备份、提示词、禅道待办缓存和复制历史不受影响。
@@ -1157,12 +1480,14 @@ export function Settings(props: Props) {
         <WindowBar title={tab} icon={tabs[tab]} />
         <div className="scroll grow" key={tab}>
           <div className="settings-content">
+            {props.copyFeedback}
             {tab === "通用" && (
               <section className="settings-card">
                 <div className="setting-row">
                   <strong className="grow">外观</strong>
                   <SegmentedControl
                     label="外观"
+                    size="sm"
                     className="filters"
                     value={data.theme}
                     items={(
@@ -1203,18 +1528,44 @@ export function Settings(props: Props) {
                   展开或收起侧栏 <kbd className="ml-auto">Ctrl + \</kbd>
                 </div>
                 <div className="setting-row">
-                  保存为常用组合 <kbd className="ml-auto">Ctrl + S</kbd>
+                  <span className="flex items-center gap-1">
+                    保存为常用组合
+                    <HelpTip title="保存组合的快捷键范围">
+                      在快捷组合页保存提示词和顺序。编辑预览正文或打开弹窗时不触发。
+                    </HelpTip>
+                  </span>
+                  <kbd className="ml-auto">Ctrl + S</kbd>
                 </div>
                 <div className="setting-row">
-                  <span>统一搜索</span>
+                  <span className="flex items-center gap-1">
+                    统一搜索
+                    <HelpTip title="统一搜索中的键盘操作">
+                      在搜索框用 ↑ ↓ 选择，Enter 执行当前提示的操作，Shift +
+                      Enter 追加可用项。Esc
+                      先清空关键词。搜索不会触发工作台复制。
+                    </HelpTip>
+                  </span>
                   <kbd className="ml-auto">双击 Shift</kbd>
                 </div>
                 <div className="setting-row">
-                  复制工作台预览 <kbd className="ml-auto">Ctrl + Enter</kbd>
+                  <span className="flex items-center gap-1">
+                    复制当前结果
+                    <HelpTip title="会复制哪一份内容">
+                      在工作台或完整预览复制当前预览。在独立填写、在线试填或工单复制窗口只复制该窗口的结果。多行输入直接按
+                      Enter 换行。
+                    </HelpTip>
+                  </span>
+                  <kbd className="ml-auto">Ctrl + Enter</kbd>
                 </div>
                 {data.integration.enabled && (
                   <div className="setting-row">
-                    禅道任务 / Bug <kbd className="ml-auto">Alt + 1 / 2</kbd>
+                    <span className="flex items-center gap-1">
+                      禅道任务 / Bug
+                      <HelpTip title="切换禅道类型">
+                        在主界面打开或切换类型，再按同一组键收起面板。输入框、编辑区或其他弹窗中不触发。
+                      </HelpTip>
+                    </span>
+                    <kbd className="ml-auto">Alt + 1 / 2</kbd>
                   </div>
                 )}
               </section>
@@ -1309,8 +1660,11 @@ export function Settings(props: Props) {
                     </div>
                     <p className="muted">
                       {data.persistDrafts
-                        ? `已启用本机保存 · ${props.drafts.length} 份暂存草稿`
-                        : "仅保留到退出应用。启用后可在重启后继续使用。"}
+                        ? `已启用本机保存 · ${props.drafts.length} 份暂存草稿` +
+                          (props.hasCheckpoint ? " · 另有工作台保存点" : "")
+                        : props.hasCheckpoint || props.drafts.length
+                          ? "仅限本次会话。重新启用会把仍保留的暂存草稿和工作台保存点写回本机。"
+                          : "仅保留到退出应用。启用后可在重启后继续使用。"}
                     </p>
                   </div>
                   <Switch
@@ -1371,15 +1725,18 @@ export function Settings(props: Props) {
             )}
             {tab === "数据" && props.backups && (
               <BackupListSection
+                state={backupState}
                 manager={props.backups}
+                panelNotes={props.panelNotes}
                 busy={busy || pending}
                 dirty={dirtyRules || dirtyServer}
               />
             )}
             {tab === "数据" && (
               <ResetSection
-                data={data}
+                data={props.resetSource ?? data}
                 reset={props.reset}
+                panelNotes={props.panelNotes}
                 dirtySettings={dirtyRules || dirtyServer}
                 dirtyRules={dirtyRules}
                 editRules={() => change("项目规则")}

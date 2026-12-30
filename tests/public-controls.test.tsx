@@ -485,6 +485,8 @@ it("说明卡点击固定、不提交表单也不抢输入焦点，支持外部�
   act(() => field.focus());
   tabTo(target);
   expect(tip()).toContain("填写后复制");
+  fireEvent.keyDown(target, { key: "Escape", shiftKey: true });
+  expect(tip()).toContain("填写后复制");
   fireEvent.keyDown(target, { key: "Escape" });
   expect(tip()).toBeUndefined();
   expect(close).not.toHaveBeenCalled();
@@ -518,6 +520,18 @@ it("菜单打开时关闭提示，Esc 回焦不再弹出；菜单项打开确认
   fireEvent.keyDown(trigger, { key: "Enter" });
   const first = await screen.findByRole("menuitem");
   expect(tip()).toBeUndefined();
+  for (const patch of [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { altKey: true },
+    { ctrlKey: true },
+    { shiftKey: true },
+    { metaKey: true },
+  ]) {
+    fireEvent.keyDown(first, { key: "Escape", ...patch });
+    expect(screen.getByRole("menuitem")).toBe(first);
+  }
   fireEvent.keyDown(first, { key: "Escape" });
   await waitFor(() => expect(document.activeElement).toBe(trigger));
   expect(tip()).toBeUndefined();
@@ -624,4 +638,130 @@ it("页签与分段各自具有正确语义，键盘跳过禁用项和附加按�
   expect(document.activeElement).toBe(button("在线"));
   fireEvent.keyDown(button("在线"), { key: "ArrowLeft" });
   expect(document.activeElement).toBe(button("本地"));
+});
+
+it("长分段只在组内显露切换后的项，短组不带动外层滚动", () => {
+  const items = ["开发", "暂不可用", "收尾"].map((value) => ({
+    value,
+    label: value,
+    disabled: value === "暂不可用",
+  }));
+  const Example = () => {
+    const [value, set] = useState("开发");
+    return (
+      <div data-testid="outer">
+        <SegmentedControl
+          label="阶段"
+          items={items}
+          value={value}
+          onValueChange={set}
+        />
+      </div>
+    );
+  };
+  render(<Example />);
+  const list = screen.getByRole("group", { name: "阶段" });
+  const outer = screen.getByTestId("outer");
+  outer.scrollTop = 40;
+  Object.defineProperties(list, {
+    clientHeight: { value: 60 },
+    scrollHeight: { value: 220 },
+    clientWidth: { value: 200 },
+    scrollWidth: { value: 200 },
+  });
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 100, 200, 60),
+  );
+  vi.spyOn(button("收尾"), "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 280, 200, 30),
+  );
+  vi.spyOn(button("开发"), "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 100 - list.scrollTop, 200, 30),
+  );
+  fireEvent.keyDown(button("开发"), { key: "End" });
+  expect(list.scrollTop).toBe(150);
+  expect(document.activeElement).toBe(button("收尾"));
+  fireEvent.keyDown(button("收尾"), { key: "Home" });
+  expect(list.scrollTop).toBe(0);
+  expect(outer.scrollTop).toBe(40);
+});
+
+it("已经展开的更多菜单也遵守刷新期间的禁用状态，恢复后只能执行当前可用项", async () => {
+  const run = vi.fn();
+  const view = (disabled: boolean) => (
+    <TooltipProvider>
+      <Actions
+        name="数据副本"
+        disabled={disabled}
+        items={[
+          ["修改名称", Pencil, run],
+          ["删除不可用", Trash2, run, "disabled"],
+        ]}
+      />
+    </TooltipProvider>
+  );
+  const { rerender } = render(view(false));
+  const trigger = button("数据副本的更多操作");
+  tabTo(trigger);
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  const before = await screen.findByRole("menuitem", { name: "修改名称" });
+  rerender(view(true));
+  // 操作员正在浏览时可能发生自动备份或来源刷新，原入口失效后鼠标和键盘都不能再提交。
+  expect(before.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(before, { key: "Enter" });
+  fireEvent.click(before);
+  expect(run).not.toHaveBeenCalled();
+  rerender(view(false));
+  expect(
+    screen
+      .getByRole("menuitem", { name: "删除不可用" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  fireEvent.click(screen.getByRole("menuitem", { name: "修改名称" }));
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+/** Radix 在卸载后才请求回焦。上一窗口的回调可能刚好落在新窗口的子层正在退出时。 */
+it("旧弹窗迟到的回焦不能把新窗口的输入焦点拉回标题", async () => {
+  const previous = render(
+    <TooltipProvider>
+      <Modal title="前一窗口" close={vi.fn()}>
+        <p>上一条</p>
+      </Modal>
+    </TooltipProvider>,
+  );
+  previous.unmount();
+  function Next() {
+    const [check, setCheck] = useState(false);
+    return (
+      <Modal title="后一窗口" close={vi.fn()}>
+        <input
+          aria-label="阶段名称"
+          onKeyDown={(event) => {
+            if (event.key === "Enter") setCheck(true);
+          }}
+        />
+        {check && (
+          <Modal
+            title="放弃编辑"
+            confirmation="danger"
+            close={() => setCheck(false)}
+          >
+            <button data-initial-focus>继续编辑</button>
+          </Modal>
+        )}
+      </Modal>
+    );
+  }
+  render(
+    <TooltipProvider>
+      <Next />
+    </TooltipProvider>,
+  );
+  const field = screen.getByLabelText("阶段名称");
+  expect(document.activeElement).toBe(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(document.activeElement).toBe(button("继续编辑"));
+  fireEvent.keyDown(button("继续编辑"), { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(field));
 });

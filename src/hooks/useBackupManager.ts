@@ -150,7 +150,13 @@ export function useBackupManager(workspace: Workspace) {
   }, []);
 
   const refresh = useCallback(() => {
-    void client.invalidateQueries({ queryKey: backupListKey });
+    const filter = { queryKey: backupListKey, exact: true };
+    const listing = client.getQueryState(backupListKey);
+    // 写入后必须读取新目录。首次加载尚无缓存时，失效通知会与提交前的首读合并。
+    // 只让旧查询结果失效，不取消已交给系统的操作。已有列表沿用查询库的后台刷新和旧行保留规则。
+    if (listing?.fetchStatus === "fetching" && listing.data === undefined)
+      void client.cancelQueries(filter);
+    void client.invalidateQueries(filter);
   }, [client]);
   const exclusive = useCallback(
     async <T>(action: (context: Workspace) => Promise<T>) => {

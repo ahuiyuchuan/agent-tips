@@ -2,6 +2,7 @@
  * 统一测量分段选择和页面页签。首帧、恢复选择和尺寸调整直接定位，仅相邻操作间的选项切换启用滑动。
  * @author ahui
  */
+import { revealItem } from "./scroll";
 import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
 
 /** 只在同组可用选项之间循环。忽略附加按钮、输入法和修饰键，Home / End 在边界不触发重复操作。 */
@@ -65,6 +66,8 @@ export function useSlidingIndicator(
     indicator.hidden = false;
     // 按钮始终透明，白底仅来自下方的滑块。使用布局坐标避免文字在缩放比例下随合成图层跳动。
     const place = (move: boolean) => {
+      // 选中项或密度变化后仅调整本组内部；分段与下划线均使用未滚动的布局坐标。
+      revealItem(bar, target);
       const next = {
         left: target.offsetLeft + "px",
         top: target.offsetTop + "px",

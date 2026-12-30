@@ -21,6 +21,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical } from "lucide-react";
 import { useId, type ReactNode } from "react";
+import { rowLabels } from "./row-labels";
 import { HoverTip } from "./HoverTip";
 
 type Item = { id: string; name: string; star?: boolean };
@@ -70,12 +71,15 @@ export function SortableList<T extends Item>({
   move,
   children,
   disabled = false,
+  locked = false,
   groupBy,
 }: {
   items: T[];
   move: (from: string, to: string) => void;
-  children: (item: T, index: number) => ReactNode;
+  children: (item: T, index: number, label: string) => ReactNode;
   disabled?: boolean;
+  /** 写入等待只停用手柄，不改变分组树，避免卸载当前行及其焦点。 */
+  locked?: boolean;
   /** 默认把收藏和未收藏分组；指定后按业务键隔离拖拽范围。 */
   groupBy?: (item: T) => string;
 }) {
@@ -86,14 +90,16 @@ export function SortableList<T extends Item>({
     }),
   );
   // 只读库筛选按原始可见顺序展示。业务分组暂停排序时保留同一行，避免异步刷新卸载输入框。
-  if (disabled && !groupBy)
+  if (disabled && !groupBy) {
+    const label = rowLabels(items);
     return (
       <>
         {items.map((i, index) => (
-          <div key={i.id}>{children(i, index)}</div>
+          <div key={i.id}>{children(i, index, label(i))}</div>
         ))}
       </>
     );
+  }
   const groups = groupBy
     ? Array.from(
         items.reduce((map, item) => {
@@ -108,6 +114,7 @@ export function SortableList<T extends Item>({
         ["starred", items.filter((item) => !!item.star)],
         ["regular", items.filter((item) => !item.star)],
       ] as [string, T[]][]);
+  const label = rowLabels(groups.flatMap(([, group]) => group));
   return (
     <>
       {groups.map(([key, group]) => {
@@ -125,7 +132,9 @@ export function SortableList<T extends Item>({
                   const item = group.find((entry) => entry.id === active.id);
                   return (
                     item &&
-                    "已拾取" + item.name + "，上下键移动，空格放下，Esc 取消。"
+                    "已拾取" +
+                      label(item) +
+                      "，上下键移动，空格放下，Esc 取消。"
                   );
                 },
                 onDragOver: ({ over }) => {
@@ -145,8 +154,9 @@ export function SortableList<T extends Item>({
                   const index = group.findIndex(
                     (entry) => entry.id === over?.id,
                   );
-                  if (!item || disabled || index < 0) return "已取消排序。";
-                  return item.name + "已放在组内第 " + (index + 1) + " 项。";
+                  if (!item || disabled || locked || index < 0)
+                    return "已取消排序。";
+                  return label(item) + "已放在组内第 " + (index + 1) + " 项。";
                 },
                 onDragCancel: () => "已取消排序。",
               },
@@ -158,6 +168,7 @@ export function SortableList<T extends Item>({
             onDragEnd={({ active, over }) => {
               if (
                 disabled ||
+                locked ||
                 !over ||
                 active.id === over.id ||
                 group.length < 2 ||
@@ -168,7 +179,7 @@ export function SortableList<T extends Item>({
               move(String(active.id), String(over.id));
             }}
           >
-            <Group items={group} disabled={disabled}>
+            <Group label={label} items={group} disabled={disabled || locked}>
               {children}
             </Group>
           </DndContext>
@@ -180,13 +191,15 @@ export function SortableList<T extends Item>({
 
 /** 独立分组边界同时用于指针释放检测。 */
 function Group<T extends Item>({
+  label,
   disabled,
   items,
   children,
 }: {
+  label: (item: T) => string;
   disabled: boolean;
   items: T[];
-  children: (item: T, index: number) => ReactNode;
+  children: (item: T, index: number, label: string) => ReactNode;
 }) {
   const id = useId();
   return (
@@ -197,8 +210,13 @@ function Group<T extends Item>({
         strategy={verticalListSortingStrategy}
       >
         {items.map((i, index) => (
-          <Row key={i.id} item={i} disabled={disabled || items.length < 2}>
-            {children(i, index)}
+          <Row
+            key={i.id}
+            label={label(i)}
+            item={i}
+            disabled={disabled || items.length < 2}
+          >
+            {children(i, index, label(i))}
           </Row>
         ))}
       </SortableContext>
@@ -207,10 +225,12 @@ function Group<T extends Item>({
 }
 function Row({
   item,
+  label,
   disabled,
   children,
 }: {
   item: Item;
+  label: string;
   disabled: boolean;
   children: ReactNode;
 }) {
@@ -237,7 +257,7 @@ function Row({
           ref={setActivatorNodeRef}
           {...attributes}
           {...listeners}
-          aria-label={"排序 " + item.name}
+          aria-label={"排序 " + label}
           disabled={disabled}
         >
           <GripVertical />
